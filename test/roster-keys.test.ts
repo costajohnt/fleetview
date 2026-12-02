@@ -34,6 +34,11 @@ test('arrows move the selection on an empty prompt and the caret on a non-empty 
   expect(rosterKey(state({ navSel: 2 }), '', k({ downArrow: true }))).toEqual({ type: 'select', key: 'b' }) // clamped
   expect(rosterKey(state({ navRows: [] }), '', k({ upArrow: true }))).toBeNull()
   expect(rosterKey(state({ input: 'hi' }), '', k({ leftArrow: true }))).toEqual({ type: 'caret', motion: 'left' })
+  // ↑/↓ as in agent view: with text they move the caret between lines, not the selection…
+  expect(rosterKey(state({ input: 'a\nb' }), '', k({ upArrow: true }))).toEqual({ type: 'caret', motion: 'up' })
+  expect(rosterKey(state({ input: 'hi' }), '', k({ downArrow: true }))).toEqual({ type: 'caret', motion: 'down' })
+  // …and ⇧↑ still reorders rather than moving the caret.
+  expect(rosterKey(state({ input: 'hi' }), '', k({ shift: true, upArrow: true }))).not.toEqual({ type: 'caret', motion: 'up' })
   // → attaches only on an empty prompt
   expect(rosterKey(state(), '', k({ rightArrow: true }))).toEqual({ type: 'attach', row: row('a') })
 })

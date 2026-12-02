@@ -74,6 +74,9 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
   if (!empty) {
     const motion = motionOf(ch, key)
     if (motion) return { type: 'caret', motion }
+    // ↑/↓ too, as in agent view: with text they move the caret between the prompt's lines, and
+    // only an empty prompt hands them to the roster. Plain arrows only — ⇧↑/⇧↓ still reorder rows.
+    if ((key.upArrow || key.downArrow) && !key.shift && !key.meta && !key.ctrl) return { type: 'caret', motion: key.upArrow ? 'up' : 'down' }
   }
 
   if (key.ctrl) {
@@ -146,8 +149,9 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
       }),
     }
   }
-  // Arrows live in the roster; the input needs no cursor stop — typing anything, any time,
-  // populates it (John's polish pass, reverting the input-as-arrow-stop experiment).
+  // With an empty prompt the arrows live in the roster; the input needs no cursor stop — typing
+  // anything, any time, populates it (John's polish pass, reverting the input-as-arrow-stop
+  // experiment).
   if (key.upArrow) return navRows.length ? { type: 'select', key: navRows[Math.max(0, navSel - 1)].key } : null
   if (key.downArrow) return navRows.length ? { type: 'select', key: navRows[Math.min(navRows.length - 1, navSel + 1)].key } : null
   if (key.return) {

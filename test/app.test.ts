@@ -2346,6 +2346,27 @@ test('shift+enter adds a line to the prompt; kitty-spelled alt+enter still dispa
   await waitFor(() => onAction.mock.calls.some(([a]) => a.type === 'enter'))
 })
 
+// Agent view: with text in the prompt ↑/↓ move the caret between its lines; only an empty prompt
+// gives them to the roster.
+test('↑ in a multi-line prompt moves the caret up a line instead of changing the selection', async () => {
+  const deps = withVocab(makeDeps())
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('one')
+  await tick()
+  stdin.write('\x1b[13;2u') // shift+enter
+  await tick()
+  stdin.write('two')
+  await tick()
+  stdin.write('\x1b[A') // ↑: column 3 on line two → end of line one
+  await tick()
+  stdin.write('X')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
+  expect(deps.client.promptAsync).toHaveBeenCalledWith('s9', 'oneX\ntwo', '/x/alpha')
+})
+
 // "Ctrl+G opens the dispatch prompt in $VISUAL or $EDITOR." The host owns the terminal handover.
 test('^g hands the prompt to the host editor and takes back what it returns', async () => {
   const deps = withVocab(makeDeps())

@@ -46,8 +46,8 @@ an open pull request, and the row you have selected never fold.
 The input at the bottom is always focused. Type a task, press ⏎, and a new session starts on it.
 Type another and you get a second session alongside the first, not a follow-up to it.
 
-The input decides what ⏎, space and `?` mean: with text they act on the input, empty they act on
-the selected row (attach, peek, shortcuts). Sessions go to the directory fleetview was launched
+The input decides what ⏎, space, `?` and the arrows mean: with text they act on the input, empty
+they act on the selected row (attach, peek, shortcuts, moving the selection). Sessions go to the directory fleetview was launched
 from when opencode already knows it as a project, otherwise to the selected row's project.
 
 | Input | What it does |
@@ -136,7 +136,7 @@ without skip-permissions, so it denies by default.
 
 ## Keys
 
-↑↓ move (rows and group headers) · ⏎ attach, dispatch if there's text, or collapse a group
+↑↓ move (rows and group headers; with text typed, the caret between lines) · ⏎ attach, dispatch if there's text, or collapse a group
 header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
 caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·

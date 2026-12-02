@@ -1,5 +1,5 @@
 [1mShortcuts[22m
-[36m↑ / ↓    [39m [2mmove between rows[22m
+[36m↑ / ↓    [39m [2mmove between rows (with text in the input, move its caret between lines)[22m
 [36m⏎        [39m [2mattach to the selected session, or dispatch if there is text in the input[22m
 [36m⌥⏎       [39m [2mdispatch and attach (opencode; claude/copilot: attach when done)[22m
 [36m⇧⏎ / ^j  [39m [2minsert a newline in the input (⇧⏎ needs a kitty-protocol terminal)[22m
