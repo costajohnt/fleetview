@@ -52,9 +52,18 @@ test('^x targets the selected header before the selected row; unknown ctrl keys 
   expect(rosterKey(state({ current: undefined }), 't', k({ ctrl: true }))).toBeNull()
 })
 
-test('roster updates: ^a toggles membership, ^t toggles the pin, ^s flips the grouping', () => {
+test('^a no longer touches the roster: a reflexive start-of-line press must not drop a row', () => {
+  expect(rosterKey(state(), 'a', k({ ctrl: true }))).toBeNull()
+})
+
+test('^a / ^e move the caret to the start / end of the line while the prompt has text', () => {
+  expect(rosterKey(state({ input: 'fix' }), 'a', k({ ctrl: true }))).toEqual({ type: 'caret', motion: 'line-start' })
+  expect(rosterKey(state({ input: 'fix' }), 'e', k({ ctrl: true }))).toEqual({ type: 'caret', motion: 'line-end' })
+})
+
+test('roster updates: ^o toggles membership, ^t toggles the pin, ^s flips the grouping', () => {
   const roster: Roster = { groupBy: 'state', sessions: [], collapsed: [] }
-  const add = rosterKey(state(), 'a', k({ ctrl: true }))
+  const add = rosterKey(state(), 'o', k({ ctrl: true }))
   if (add?.type !== 'roster') throw new Error('expected a roster update')
   const added = add.update(roster)
   expect(added.sessions.map((m) => [m.worktree, m.id])).toEqual([['/repo', 'a']])

@@ -10,7 +10,7 @@ import { graphemes, truncateGraphemes } from './text-utils.ts'
 
 export type TextCursor = { readonly text: string; readonly cursor: number }
 
-export type Motion = 'left' | 'right' | 'word-left' | 'word-right'
+export type Motion = 'left' | 'right' | 'word-left' | 'word-right' | 'line-start' | 'line-end'
 
 export const EMPTY: TextCursor = { text: '', cursor: 0 }
 
@@ -59,6 +59,14 @@ export const move = (s: TextCursor, motion: Motion): TextCursor => {
       return { text: s.text, cursor: wordLeft(s.text, cursor) }
     case 'word-right':
       return { text: s.text, cursor: wordRight(s.text, cursor) }
+    // The current line's ends, not the whole text's: `^j` makes the prompt multi-line, and readline
+    // and every textarea take ^a/^e to mean the line the caret is on.
+    case 'line-start':
+      return { text: s.text, cursor: s.text.lastIndexOf('\n', cursor - 1) + 1 }
+    case 'line-end': {
+      const end = s.text.indexOf('\n', cursor)
+      return { text: s.text, cursor: end < 0 ? s.text.length : end }
+    }
   }
 }
 
@@ -106,6 +114,7 @@ export const withCaret = (s: TextCursor, caret = CARET): string => {
 //   `\x1bb` / `\x1bf`           Terminal.app and iTerm2 defaults: the readline word keys
 // Ink reports the first two as leftArrow/rightArrow with `meta`, the third as `meta` with the
 // letter as input. Ctrl+Arrow (`\x1b[1;5D`) is the same motion on Linux terminals.
+// ^a / ^e are the readline start/end-of-line keys, as near-universal as the arrows.
 export const motionOf = (
   input: string,
   key: Pick<Key, 'leftArrow' | 'rightArrow' | 'meta' | 'ctrl'>,
@@ -115,5 +124,7 @@ export const motionOf = (
   if (key.rightArrow) return word ? 'word-right' : 'right'
   if (key.meta && input === 'b') return 'word-left'
   if (key.meta && input === 'f') return 'word-right'
+  if (key.ctrl && !key.meta && input === 'a') return 'line-start'
+  if (key.ctrl && !key.meta && input === 'e') return 'line-end'
   return null
 }

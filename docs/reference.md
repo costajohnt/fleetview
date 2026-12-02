@@ -11,7 +11,7 @@ screen-by-screen tour see the [guide](guide.md).
     fleetview --json [--all]     the same list as JSON
     fleetview attach <id>        attach in this terminal
     fleetview logs <id> [--all]  recent output
-    fleetview add <id>           put an existing session on the roster (the ^a key, scripted)
+    fleetview add <id>           put an existing session on the roster (the ^o key, scripted)
     fleetview answer <id> <r>    answer a waiting session: y/a/d, an option number, or text
     fleetview watch <id>         stream its output until it goes idle
     fleetview status             one counts line; exits 0 when something awaits input

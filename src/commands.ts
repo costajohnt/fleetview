@@ -390,7 +390,7 @@ export async function runRm(
 }
 
 // `fleetview add <id>`: adopt an existing opencode session into the roster without opening the TUI.
-// Counterpart to the ^a key in browse view — scripted roster setup, tmux bindings, or a
+// Counterpart to the ^o key in browse view — scripted roster setup, tmux bindings, or a
 // one-keypress "background this session" flow from inside opencode.
 export async function runAdd(
   args: ParsedArgs,

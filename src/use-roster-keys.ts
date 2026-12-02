@@ -98,7 +98,9 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
       }
     }
     if (ch === 'b') return { type: 'toggleView' }
-    if (ch === 'a' && current) {
+    // ^o, not ^a: ^a is start-of-line in almost every text field (readline, emacs keys, macOS), and
+    // a reflexive press while typing silently dropped a row that only browse (^b) could bring back.
+    if (ch === 'o' && current) {
       return {
         type: 'roster',
         update: (prev) =>

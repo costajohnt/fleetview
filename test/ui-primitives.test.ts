@@ -46,7 +46,7 @@ test('hints swap the Enter verb on whether the input holds text', () => {
 })
 
 test('hints offer roster membership only in browse', () => {
-  expect(hints({ empty: true, view: 'browse' } as any)).toContain('^a add/remove')
+  expect(hints({ empty: true, view: 'browse' } as any)).toContain('^o add/remove')
   expect(hints({ empty: true, view: 'main' } as any)).toContain('^b browse')
 })
 
