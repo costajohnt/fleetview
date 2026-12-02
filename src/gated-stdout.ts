@@ -17,6 +17,13 @@ import { MOUSE_ON, MOUSE_OFF } from './ui/mouse.ts'
 // a visible cursor is left blinking after the hints line for the rest of the run.
 const CURSOR_HIDE = '\x1b[?25l'
 const CURSOR_SHOW = '\x1b[?25h'
+// `keys: true` ties the kitty keyboard protocol's "disambiguate escape codes" flag to the gate the
+// same way: pushed while fleetview owns the terminal, popped for the child on close. Without it a
+// terminal sends Shift+Enter as a bare CR, indistinguishable from Enter, so the dispatch input
+// could only submit — opencode's TUI asks for the same flag, which is why ⇧⏎ is a newline there.
+// A terminal without the protocol ignores both sequences; Ink parses the CSI-u keys either way.
+export const KEYS_ON = '\x1b[>1u'
+export const KEYS_OFF = '\x1b[<u'
 
 type Gate = {
   write(chunk: string | Uint8Array, ...rest: unknown[]): boolean
@@ -24,7 +31,7 @@ type Gate = {
   readonly columns: number
   readonly rows: number
   readonly isTTY: boolean
-  open(): void
+  open(prelude?: string): void
   close(): void
   readonly isOpen: boolean
   on(...a: Parameters<EventEmitter['on']>): Gate
@@ -36,11 +43,12 @@ type Gate = {
   dispose?: () => void
 }
 
-export function gatedStdout(target: NodeJS.WriteStream = process.stdout, { mouse = false, cursor = false }: { mouse?: boolean; cursor?: boolean } = {}) {
+export function gatedStdout(target: NodeJS.WriteStream = process.stdout, { mouse = false, cursor = false, keys = false }: { mouse?: boolean; cursor?: boolean; keys?: boolean } = {}) {
   const emitter = new EventEmitter()
   let open = true
   if (mouse) target.write(MOUSE_ON)
   if (cursor) target.write(CURSOR_HIDE)
+  if (keys) target.write(KEYS_ON)
 
   const gate: Gate = {
     write(chunk, ...rest) {
@@ -62,14 +70,19 @@ export function gatedStdout(target: NodeJS.WriteStream = process.stdout, { mouse
     get isTTY() {
       return target.isTTY
     },
-    open() {
+    // `prelude` is written first, before the modes are re-sent — for a reset of whatever a child
+    // left behind, which must not undo the modes this gate is about to turn back on.
+    open(prelude) {
+      if (prelude) target.write(prelude)
       if (!open && mouse) target.write(MOUSE_ON)
       if (!open && cursor) target.write(CURSOR_HIDE)
+      if (!open && keys) target.write(KEYS_ON)
       open = true
     },
     close() {
       if (open && mouse) target.write(MOUSE_OFF)
       if (open && cursor) target.write(CURSOR_SHOW)
+      if (open && keys) target.write(KEYS_OFF)
       open = false
     },
     get isOpen() {
@@ -90,6 +103,7 @@ export function gatedStdout(target: NodeJS.WriteStream = process.stdout, { mouse
   target.on?.('resize', forward)
   gate.dispose = () => {
     if (mouse) target.write(MOUSE_OFF)
+    if (keys && open) target.write(KEYS_OFF)
     target.off?.('resize', forward)
     emitter.removeAllListeners()
   }

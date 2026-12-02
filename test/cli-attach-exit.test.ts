@@ -55,8 +55,10 @@ test('resuming from an attachment reopens the gate, drops Ink’s frame memory, 
   expect(o.write).toHaveBeenCalledWith('\x1b[2J\x1b[3J\x1b[H')
   // The order is the fix: a clear written before the gate reopens is swallowed, and one written
   // before Ink's own clear() would be undone by the erase sequences that clear() emits.
-  // Two writes: the input-mode resets the dead child left behind (#20), then the wipe.
-  expect(order).toEqual(['open', 'clear', 'write', 'write'])
+  // The input-mode resets the dead child left behind (#20) ride in on open(), ahead of the modes the
+  // gate turns back on; the one write is the wipe.
+  expect(o.open).toHaveBeenCalledWith('\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[>4;0m\x1b[<u')
+  expect(order).toEqual(['open', 'clear', 'write'])
 })
 
 // #50: an attached `claude --resume` runs the same session on the same attacker-influenced history
