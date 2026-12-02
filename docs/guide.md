@@ -230,8 +230,8 @@ existing `keybinds` block rather than replacing it, keeping `app_exit`'s stock k
 }
 ```
 
-Then restart the opencode server (`fleetview server stop`; the next fleetview start brings it back
-up) — the keybind is loaded by the **server**, not the attach client, so it takes effect on the
+Then restart the opencode server (on opencode 2.x `opencode service restart`; on 1.x
+`fleetview server stop`, and the next fleetview start brings it back up) — the keybind is loaded by the **server**, not the attach client, so it takes effect on the
 next server start, not the next attach.
 
 Two things to know. This changes standalone `opencode` too: `←` on an empty prompt there exits the

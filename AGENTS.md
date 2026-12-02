@@ -35,8 +35,9 @@ input context.
    { "keybinds": { "app_exit": "ctrl+c,ctrl+d,left" } }
    ```
 
-3. Restart the opencode server: `fleetview server stop`, then start `fleetview` once (it
-   respawns the server). The keybind is loaded by the **server**, not the attach client — editing
+3. Restart the opencode server: on opencode 2.x `opencode service restart` (fleetview uses
+   opencode's background service); on 1.x `fleetview server stop`, then start `fleetview` once
+   (it respawns the server). The keybind is loaded by the **server**, not the attach client — editing
    the config without a server restart changes nothing.
 4. Verify without a human: spawn `opencode attach <server-url> -s <session-id> --dir <dir>`
    under a pty, wait ~5s for the TUI, write `\x1b[D`, and confirm the process exits within a
