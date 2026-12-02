@@ -154,10 +154,14 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
     // On a group header Enter collapses instead of dispatching — but only with an empty input,
     // because text in the prompt means the user is dispatching and the highlighted row is
     // incidental.
+    // Shift+Enter inserts a newline, as it does in agent view's dispatch prompt and in opencode's
+    // (and as ^j does here).
+    // Only reaches here as its own key under extended key reporting (gated-stdout.ts `keys`).
+    // Above the header check: a newline is text, not a collapse.
+    if (key.shift && !key.meta && !key.ctrl) return { type: 'insert', text: '\n' }
     if (selectedHeader && empty) return { type: 'toggleCollapsed', projectKey: selectedHeader }
-    // Shift+Enter is only distinguishable in terminals with extended key reporting; Alt+Enter
-    // (reported as meta) is the fallback the majority of terminals do send.
-    return { type: 'submit', thenAttach: Boolean(key.shift || key.meta) }
+    // Alt+Enter (reported as meta) dispatches and attaches.
+    return { type: 'submit', thenAttach: Boolean(key.meta) }
   }
   // "Tab: On an empty input, browse all subagents. Otherwise apply the highlighted suggestion"
   if (key.tab && empty) return { type: 'setInput', value: '@' }

@@ -88,6 +88,15 @@ test('Enter and space collapse a selected header only on an empty prompt', () =>
   expect(rosterKey(state(), '', k({ return: true, meta: true }))).toEqual({ type: 'submit', thenAttach: true })
 })
 
+test('shift+enter inserts a newline — with text, on an empty prompt, and on a group header', () => {
+  expect(rosterKey(state({ input: 'fix' }), '\r', k({ return: true, shift: true }))).toEqual({ type: 'insert', text: '\n' })
+  expect(rosterKey(state(), '\r', k({ return: true, shift: true }))).toEqual({ type: 'insert', text: '\n' })
+  const header = state({ selectedHeader: 'state:completed', current: undefined })
+  expect(rosterKey(header, '\r', k({ return: true, shift: true }))).toEqual({ type: 'insert', text: '\n' })
+  // Alt+Enter keeps dispatch-and-attach, with or without shift held too.
+  expect(rosterKey(state({ input: 'fix' }), '\r', k({ return: true, shift: true, meta: true }))).toEqual({ type: 'submit', thenAttach: true })
+})
+
 test('space peeks, but says a ghost is gone; ? opens help', () => {
   expect(rosterKey(state(), ' ', k())).toEqual({ type: 'peek', row: row('a') })
   const ghost = row('g', { ghost: true })

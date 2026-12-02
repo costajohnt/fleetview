@@ -71,10 +71,15 @@ from when opencode already knows it as a project, otherwise to the selected row'
 `^t` pins or unpins the selected session — pinned sessions sit in their own group on top, in
 bold. `⇧↑`/`⇧↓` move a row within its group and the order sticks from then on.
 
-The prompt is not one line: `^j` inserts a newline, `^g` opens it in `$VISUAL`/`$EDITOR` and
-takes back whatever you save, and it scrolls past five rows. A paste over 800 characters or two
-lines collapses to a `[Pasted text #1]` placeholder so it can't push the roster off screen; the
-session still receives the full text.
+The prompt is not one line: `⇧⏎` inserts a newline, as it does in opencode, and `^j` does too.
+`^g` opens the prompt in `$VISUAL`/`$EDITOR` and takes back whatever you save, and the prompt
+scrolls past five rows. A paste over 800 characters or two lines collapses to a
+`[Pasted text #1]` placeholder so it can't push the roster off screen; the session still
+receives the full text.
+
+`⇧⏎` needs a terminal that speaks the kitty keyboard protocol (kitty, WezTerm, Ghostty, foot,
+recent iTerm2), which fleetview turns on while it owns the screen. Elsewhere the terminal sends
+it as a plain `⏎`, so use `^j`.
 
 A shell job (`! cmd`) cleans up after itself: about five minutes after it finishes its session is
 deleted and the row goes with it (`fleetview logs` reads its output before then).
@@ -132,11 +137,11 @@ without skip-permissions, so it denies by default.
 ## Keys
 
 ↑↓ move (rows and group headers) · ⏎ attach, dispatch if there's text, or collapse a group
-header · ⇧⏎ (or ⌥⏎) dispatch and attach (opencode; a claude or copilot
+header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
 caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·
 ^s state/project grouping · ^t pin · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
-again within 2s to delete (on a group header: the whole group) · ^j newline · ^g edit the
+again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
 

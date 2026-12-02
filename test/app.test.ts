@@ -2325,6 +2325,27 @@ test('^j adds a line to the prompt instead of sending it', async () => {
   expect(deps.client.promptAsync).toHaveBeenCalledWith('s9', 'line one\nline two', '/x/alpha')
 })
 
+// Shift+Enter is a newline, as in opencode's own prompt. It arrives as its own key only under the
+// kitty keyboard protocol the gate turns on (`\x1b[13;2u`); Alt+Enter in the same spelling still
+// dispatches and attaches.
+test('shift+enter adds a line to the prompt; kitty-spelled alt+enter still dispatches and attaches', async () => {
+  const deps = withVocab(makeDeps())
+  const onAction = vi.fn()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('line one')
+  await tick()
+  stdin.write('\x1b[13;2u') // shift+enter
+  await tick()
+  stdin.write('line two')
+  await waitFor(() => lastFrame().includes('line two█'))
+  expect(deps.client.createSession).not.toHaveBeenCalled()
+  stdin.write('\x1b[13;3u') // alt+enter
+  await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
+  expect(deps.client.promptAsync).toHaveBeenCalledWith('s9', 'line one\nline two', '/x/alpha')
+  await waitFor(() => onAction.mock.calls.some(([a]) => a.type === 'enter'))
+})
+
 // "Ctrl+G opens the dispatch prompt in $VISUAL or $EDITOR." The host owns the terminal handover.
 test('^g hands the prompt to the host editor and takes back what it returns', async () => {
   const deps = withVocab(makeDeps())

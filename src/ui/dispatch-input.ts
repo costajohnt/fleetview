@@ -17,10 +17,10 @@ import type { SuggestionList } from './view-types.ts'
 // of the roster out of the repaint region. The full list lives behind `?`, which is where agent
 // view puts it too.
 // `attachable` false: the dispatch goes to a process backend, whose headless run can't be attached
-// to until it finishes, so ⇧⏎ is not offered.
+// to until it finishes, so ⌥⏎ is not offered.
 export function hints({ empty, view, kind, attachable = true }: { empty: boolean; view: string; kind?: string; attachable?: boolean }) {
   if (kind === 'filter') return 'filtering · esc clears'
-  const verb = kind === 'shell' ? '⏎ run shell job' : attachable ? '⏎ dispatch · ⇧⏎ +attach' : '⏎ dispatch'
+  const verb = kind === 'shell' ? '⏎ run shell job' : attachable ? '⏎ dispatch · ⌥⏎ +attach' : '⏎ dispatch'
   const primary = empty ? '⏎ attach · space peek' : verb
   const fleetviewOnly = view === 'browse' ? '^a add/remove · ^b back' : '^b browse'
   return `${primary} · ↑↓ move · ${fleetviewOnly} · ^x stop · ? help`
@@ -47,7 +47,7 @@ export type DispatchInputProps = {
   // What parseInput made of the text — 'dispatch' | 'shell' | 'filter' | 'empty'. Optional because
   // the hints have a default reading ("⏎ dispatch") for an unclassified input.
   kind?: string
-  // Whether ⇧⏎ can attach to what this text would dispatch (see hints). Defaults to true.
+  // Whether ⌥⏎ can attach to what this text would dispatch (see hints). Defaults to true.
   attachable?: boolean
   suggestions?: SuggestionList | null
   columns?: number
