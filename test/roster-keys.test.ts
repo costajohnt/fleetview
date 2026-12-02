@@ -56,6 +56,11 @@ test('^a no longer touches the roster: a reflexive start-of-line press must not 
   expect(rosterKey(state(), 'a', k({ ctrl: true }))).toBeNull()
 })
 
+test('^a / ^e move the caret to the start / end of the line while the prompt has text', () => {
+  expect(rosterKey(state({ input: 'fix' }), 'a', k({ ctrl: true }))).toEqual({ type: 'caret', motion: 'line-start' })
+  expect(rosterKey(state({ input: 'fix' }), 'e', k({ ctrl: true }))).toEqual({ type: 'caret', motion: 'line-end' })
+})
+
 test('roster updates: ^o toggles membership, ^t toggles the pin, ^s flips the grouping', () => {
   const roster: Roster = { groupBy: 'state', sessions: [], collapsed: [] }
   const add = rosterKey(state(), 'o', k({ ctrl: true }))

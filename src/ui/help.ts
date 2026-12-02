@@ -17,6 +17,7 @@ const SHORTCUTS = [
   ['tab', 'in peek, fill the reply with the choice the session offered'],
   ['→', 'attach to the selected session (with text in the input, ← → move its caret)'],
   ['⌥← ⌥→', 'move the caret a word at a time in any text input (ctrl+arrow works too)'],
+  ['^a ^e', 'move the caret to the start / end of the line in any text input'],
   ['^z', 'detach from an attached session and come back here'],
   ['⌥1..9', 'while attached, jump to that row (best-effort; see FLEETVIEW_NO_ALT_SWITCH)'],
   ['←', 'while attached, back on empty prompt (opencode app_exit keybind, see docs/guide.md)'],
