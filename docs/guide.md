@@ -139,7 +139,7 @@ without skip-permissions, so it denies by default.
 ↑↓ move (rows and group headers; with a prompt typed, its caret — a filter keeps them on the rows unless it spans lines) · ⏎ attach, dispatch if there's text, or collapse a group
 header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
-caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·
+caret, ⌥← ⌥→ move it a word, ^a ^e to the start / end of the line) · ^z detach and come back ·
 ^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
 again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to

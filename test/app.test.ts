@@ -4673,6 +4673,47 @@ test('#134: → on an empty input still attaches', async () => {
   await pressUntil(stdin, '\x1B[C', () => onAction.mock.calls.some((c: any) => c[0].type === 'enter'))
 })
 
+// ^a / ^e are the readline line keys in the dispatch prompt — and ^a no longer removes the selected
+// row from the roster, which is what a reflexive press used to do mid-sentence.
+test('^a / ^e move the dispatch caret to the start / end, and leave the roster alone', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('middle')
+  await waitFor(() => lastFrame().includes('middle█'))
+  stdin.write('\x01') // ^a
+  await tick()
+  stdin.write('start ')
+  await tick()
+  stdin.write('\x05') // ^e
+  await tick()
+  stdin.write(' end')
+  await waitFor(() => lastFrame().includes('start middle end█'))
+  expect(lastFrame()).toContain('fix tests') // the selected row is still on the roster
+  stdin.write('\r')
+  await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
+  expect(deps.client.promptAsync.mock.calls[0][1]).toBe('start middle end')
+})
+
+test('^a / ^e move the caret in the rename dialog too', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\x12') // ^r opens rename on s1, prefilled with its title
+  await waitFor(() => lastFrame().includes('Rename: fix tests█'))
+  stdin.write('\x01') // ^a
+  await tick()
+  stdin.write('please ')
+  await tick()
+  stdin.write('\x05') // ^e
+  await tick()
+  stdin.write(' now')
+  await waitFor(() => lastFrame().includes('Rename: please fix tests now█'))
+  stdin.write('\r')
+  await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
+  expect(deps.client.renameSession.mock.calls[0][1]).toBe('please fix tests now')
+})
+
 test('#134: the rename dialog has the same caret and word motion', async () => {
   const deps = makeDeps()
   const { stdin, lastFrame, rawFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
