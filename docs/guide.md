@@ -136,7 +136,7 @@ without skip-permissions, so it denies by default.
 
 ## Keys
 
-↑↓ move (rows and group headers; with text typed, the caret between lines) · ⏎ attach, dispatch if there's text, or collapse a group
+↑↓ move (rows and group headers; with a prompt typed, its caret — a filter keeps them on the rows unless it spans lines) · ⏎ attach, dispatch if there's text, or collapse a group
 header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
 caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·

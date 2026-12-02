@@ -2038,6 +2038,47 @@ test('typing a filter narrows the list instead of dispatching', async () => {
   expect(deps.client.createSession).not.toHaveBeenCalled()
 })
 
+// Agent view's filter mode: once the input is a filter, ↑/↓ pick among the rows it narrowed to
+// rather than moving the caret. Rename (^r) opens on the selected row, which shows which one it is.
+test('while a filter is typed, ↓ moves the selection among the filtered rows', async () => {
+  const deps = makeDeps()
+  deps.roster = {
+    groupBy: 'state',
+    sessions: [
+      { worktree: '/x/alpha', id: 's1', addedAt: 1 },
+      { worktree: '/x/alpha', id: 's2', addedAt: 2 },
+      { worktree: '/x/alpha', id: 's3', addedAt: 3 },
+    ],
+  }
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'busy one', time: { updated: 3 } },
+      { id: 's2', title: 'busy two', time: { updated: 2 } },
+      { id: 's3', title: 'the idle one', time: { updated: 1 } },
+    ]),
+  )
+  // Busy from the status seed itself, not from events: an event can lose the race with the seed's
+  // own (idle) answer under load, and a filter that then matches nothing leaves rename no row.
+  deps.client.sessionStatus = vi.fn(() => Promise.resolve({ s1: { type: 'busy' }, s2: { type: 'busy' } }))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('the idle one') && lastFrame().includes('busy two'))
+  stdin.write('s:working')
+  await waitFor(() => !lastFrame().includes('the idle one') && lastFrame().includes('busy one') && lastFrame().includes('busy two'))
+  const renamed = async () => {
+    stdin.write('\x12') // ^r opens rename on the selected row
+    await waitFor(() => /Rename: busy (one|two)/.test(lastFrame()))
+    const title = /Rename: (busy (?:one|two))/.exec(lastFrame())![1]
+    stdin.write('\x1B') // esc cancels rename; the filter stays
+    await waitFor(() => !lastFrame().includes('Rename:'))
+    return title
+  }
+  const before = await renamed()
+  stdin.write(before === 'busy one' ? '\x1B[B' : '\x1B[A') // toward the other filtered row
+  await tick()
+  expect(await renamed()).not.toBe(before)
+  expect(lastFrame()).toContain('s:working█') // the caret never moved
+})
+
 test('/model sets the dispatch model for later sessions and shows it in the header', async () => {
   const deps = withVocab(makeDeps())
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))

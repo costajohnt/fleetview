@@ -909,6 +909,7 @@ export function App({
     navSel,
     unfoldedGroups,
     suggestions,
+    filtering: parsed.kind === 'filter',
     view,
     setView,
     allMembers,

@@ -26,6 +26,9 @@ export type RosterKeyState = {
   // The groups before fold/slice, which Shift+↑/↓ ranks across.
   unfoldedGroups: { sessions: RosterSession[] }[]
   suggestions: { partial: string; matches: { name: string }[] } | null | undefined
+  // Whether the input parses as a filter (`s:blocked`, `a:name`, `#12`, a URL): ↑/↓ then walk the
+  // filtered rows instead of moving the caret (see the ↑/↓ branch in rosterKey).
+  filtering?: boolean
   view: string
   backgrounded: { id: string; projectKey: string; notice: boolean } | null
   allMembers: RosterSession[]
@@ -75,8 +78,11 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
     const motion = motionOf(ch, key)
     if (motion) return { type: 'caret', motion }
     // ↑/↓ too, as in agent view: with text they move the caret between the prompt's lines, and
-    // only an empty prompt hands them to the roster. Plain arrows only — ⇧↑/⇧↓ still reorder rows.
-    if ((key.upArrow || key.downArrow) && !key.shift && !key.meta && !key.ctrl) return { type: 'caret', motion: key.upArrow ? 'up' : 'down' }
+    // only an empty prompt hands them to the roster. A filter is agent view's filter mode, where
+    // ↑/↓ pick among the rows it narrowed to — unless the input spans lines, when they move the
+    // caret until it is one line again. Plain arrows only — ⇧↑/⇧↓ still reorder rows.
+    const caretLines = !s.filtering || s.input.includes('\n')
+    if ((key.upArrow || key.downArrow) && !key.shift && !key.meta && !key.ctrl && caretLines) return { type: 'caret', motion: key.upArrow ? 'up' : 'down' }
   }
 
   if (key.ctrl) {
@@ -252,6 +258,7 @@ export function useRosterKeys({
   navSel,
   unfoldedGroups,
   suggestions,
+  filtering,
   view,
   setView,
   allMembers,
@@ -291,6 +298,7 @@ export function useRosterKeys({
   navSel: number
   unfoldedGroups: { sessions: RosterSession[] }[]
   suggestions: RosterKeyState['suggestions']
+  filtering: boolean
   view: string
   setView: Dispatch<SetStateAction<string>>
   allMembers: RosterSession[]
@@ -407,7 +415,7 @@ export function useRosterKeys({
       }
       const action = rosterKey(
         {
-          input, current, selectedHeader, navRows, navSel, unfoldedGroups, suggestions, view, backgrounded, allMembers,
+          input, current, selectedHeader, navRows, navSel, unfoldedGroups, suggestions, filtering, view, backgrounded, allMembers,
           now: Date.now(), resumedAt: resumedAt.current, resumeQuietMs, ctrlCArmedAt: ctrlCArmed.current,
         },
         ch,
