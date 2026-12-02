@@ -79,6 +79,21 @@ test('gatedStdout keys: pushes the kitty flag while open, pops it for a child, r
   expect(target.frames.at(-1)).toBe(KEYS_OFF)
 })
 
+// editPrompt reclaims twice when reading the edited file back throws: the second prelude lands on
+// an already-open gate and pops the flag the first reclaim pushed, so it has to be pushed again.
+test('gatedStdout keys: a prelude on an already-open gate re-pushes the flag it pops', () => {
+  const target = new FakeTerminal()
+  const gate = gatedStdout(target as any, { keys: true })
+  gate.close()
+  gate.open('\x1b[<u')
+  gate.open('\x1b[<u') // the second reclaim
+  expect(target.frames.slice(-2)).toEqual(['\x1b[<u', KEYS_ON])
+  // A plain open() on an open gate still writes nothing: no reset happened, nothing to undo.
+  const count = target.frames.length
+  gate.open()
+  expect(target.frames.length).toBe(count)
+})
+
 test('gatedStdout without keys never touches the kitty stack', () => {
   const target = new FakeTerminal()
   const gate = gatedStdout(target as any)

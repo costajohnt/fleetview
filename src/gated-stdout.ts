@@ -71,12 +71,15 @@ export function gatedStdout(target: NodeJS.WriteStream = process.stdout, { mouse
       return target.isTTY
     },
     // `prelude` is written first, before the modes are re-sent — for a reset of whatever a child
-    // left behind, which must not undo the modes this gate is about to turn back on.
+    // left behind, which must not undo the modes this gate is about to turn back on. The keys flag
+    // is re-pushed after a prelude even when the gate was already open: the reset pops the kitty
+    // stack whatever the gate's state, and editPrompt's catch reclaims a second time when reading
+    // the edited file back throws after the first reclaim already opened the gate.
     open(prelude) {
       if (prelude) target.write(prelude)
       if (!open && mouse) target.write(MOUSE_ON)
       if (!open && cursor) target.write(CURSOR_HIDE)
-      if (!open && keys) target.write(KEYS_ON)
+      if ((!open || prelude) && keys) target.write(KEYS_ON)
       open = true
     },
     close() {
