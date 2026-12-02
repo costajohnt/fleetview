@@ -140,7 +140,7 @@ without skip-permissions, so it denies by default.
 header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
 caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·
-^s state/project grouping · ^t pin · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
+^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
 again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
@@ -151,7 +151,7 @@ from, so it can't drift from this one.
 ![The shortcut list opened with ?, showing the key bindings and input grammar](images/help.png)
 
 Two keys are fleetview's own, with no agent-view equivalent: `^b` browses every opencode session,
-including ones started from opencode's own TUI, and `^a` adds or removes the selected one from
+including ones started from opencode's own TUI, and `^o` adds or removes the selected one from
 the roster. That matters because the main list only shows sessions you dispatched from fleetview
 or added yourself; removing one from the roster doesn't stop it. A member whose session has gone
 for good (deleted elsewhere, or its worktree removed) still gets a dim row under `completed` so

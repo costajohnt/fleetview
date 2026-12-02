@@ -56,7 +56,7 @@ const GRAMMAR = [
 // started outside fleetview (including from opencode's own TUI) exist and are worth adopting.
 const FLEETVIEW_ONLY = [
   ['^b', 'browse every opencode session, including ones fleetview did not start'],
-  ['^a', 'add or remove the selected session from the roster (browse)'],
+  ['^o', 'add or remove the selected session from the roster'],
   ['bold', 'the session you were last inside'],
 ]
 
