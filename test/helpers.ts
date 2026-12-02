@@ -23,3 +23,10 @@ export const waitFor = async (fn: () => unknown, timeoutMs = WAIT_MS, stepMs = 1
 // waitFor for a callback that asserts (expect) rather than returns a boolean, so a timeout still
 // reports the failed expectation. Same 15s ceiling: vi.waitFor's own default is 1s.
 export const waitForExpect = <T>(fn: () => T) => vi.waitFor(fn, { timeout: WAIT_MS, interval: 10 })
+
+// A block caret (ui/caret.ts) is the character under it in inverse video, which a plain-text match
+// can't see. This spells it as `[x]` so a test can assert where the caret is, then strips the rest
+// of the SGR codes so the match stays contiguous. Takes the RAW frame — once stripped, the caret
+// is gone.
+export const showCaret = (frame: string | undefined) =>
+  (frame ?? '').replace(/\x1b\[7m([\s\S]*?)\x1b\[27m/g, '[$1]').replace(/\x1b\[[0-9;]*m/g, '')

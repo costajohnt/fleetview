@@ -94,9 +94,21 @@ export const killWordBack = (s: TextCursor): TextCursor => {
 // A solid block caret, no blink (John's polish pass — the animation earned nothing).
 export const CARET = '█'
 
-export const withCaret = (s: TextCursor, caret = CARET): string => {
+// A block cursor, as opencode's prompt and Claude Code's draw it: the caret sits ON a character —
+// the one it would insert before — drawn highlighted, rather than as a glyph wedged between two
+// characters that pushes the rest of the line one cell right on every move. Only past the end of
+// the text (or of a line) is there no character to sit on; there the caret takes the empty cell
+// after it, which shifts nothing either. `at` is the highlighted grapheme, or the caret glyph when
+// `onText` is false. Rendering is the UI's job (ui/caret.ts); this only decides the split.
+export type CaretParts = { before: string; at: string; after: string; onText: boolean }
+
+export const caretParts = (s: TextCursor, caret = CARET): CaretParts => {
   const cursor = clamp(s.text, s.cursor)
-  return s.text.slice(0, cursor) + caret + s.text.slice(cursor)
+  const n = graphemeAfter(s.text, cursor)
+  const at = s.text.slice(cursor, cursor + n)
+  // A newline under the caret is the end of a line: block in the empty cell, newline kept after.
+  if (!at || at === '\n') return { before: s.text.slice(0, cursor), at: caret, after: s.text.slice(cursor), onText: false }
+  return { before: s.text.slice(0, cursor), at, after: s.text.slice(cursor + n), onText: true }
 }
 
 // What a keypress means for the caret, decoded from the shapes Ink's parse-keypress hands a
