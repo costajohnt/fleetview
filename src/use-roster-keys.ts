@@ -161,15 +161,17 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
   if (key.upArrow) return navRows.length ? { type: 'select', key: navRows[Math.max(0, navSel - 1)].key } : null
   if (key.downArrow) return navRows.length ? { type: 'select', key: navRows[Math.min(navRows.length - 1, navSel + 1)].key } : null
   if (key.return) {
-    // On a group header Enter collapses instead of dispatching — but only with an empty input,
-    // because text in the prompt means the user is dispatching and the highlighted row is
-    // incidental.
     // Shift+Enter inserts a newline, as it does in agent view's dispatch prompt and in opencode's
     // (and as ^j does here).
     // Only reaches here as its own key under extended key reporting (gated-stdout.ts `keys`).
     // Above the header check: a newline is text, not a collapse.
     if (key.shift && !key.meta && !key.ctrl) return { type: 'insert', text: '\n' }
-    if (selectedHeader && empty) return { type: 'toggleCollapsed', projectKey: selectedHeader }
+    // On a group header Enter collapses instead of dispatching — but only when there is nothing to
+    // dispatch, because text in the prompt means the user is dispatching and the highlighted row is
+    // incidental. "Nothing" is trimmed: a stray newline (⇧⏎ or ^j on an empty prompt) is not a
+    // prompt, and agent view collapses the header then too. The other keys keep treating that
+    // newline as text, as agent view's do (↑/↓ move the caret, space types).
+    if (selectedHeader && !s.input.trim()) return { type: 'toggleCollapsed', projectKey: selectedHeader }
     // Alt+Enter (reported as meta) dispatches and attaches.
     return { type: 'submit', thenAttach: Boolean(key.meta) }
   }

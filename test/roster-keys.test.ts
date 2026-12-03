@@ -95,6 +95,10 @@ test('Enter and space collapse a selected header only on an empty prompt', () =>
   expect(rosterKey(s, '', k({ return: true }))).toEqual({ type: 'toggleCollapsed', projectKey: 'state:completed' })
   expect(rosterKey(s, ' ', k())).toEqual({ type: 'toggleCollapsed', projectKey: 'state:completed' })
   expect(rosterKey({ ...s, input: 'fix' }, '', k({ return: true }))).toEqual({ type: 'submit', thenAttach: false })
+  // A stray newline is nothing to dispatch: Enter still collapses the header, as in agent view…
+  expect(rosterKey({ ...s, input: '\n' }, '\r', k({ return: true }))).toEqual({ type: 'toggleCollapsed', projectKey: 'state:completed' })
+  // …while space keeps treating it as text and types, as agent view's does.
+  expect(rosterKey({ ...s, input: '\n' }, ' ', k())).toEqual({ type: 'insert', text: ' ' })
   expect(rosterKey(state(), '', k({ return: true, meta: true }))).toEqual({ type: 'submit', thenAttach: true })
 })
 
