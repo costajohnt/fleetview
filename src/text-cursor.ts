@@ -10,7 +10,7 @@ import { graphemes, truncateGraphemes } from './text-utils.ts'
 
 export type TextCursor = { readonly text: string; readonly cursor: number }
 
-export type Motion = 'left' | 'right' | 'word-left' | 'word-right'
+export type Motion = 'left' | 'right' | 'word-left' | 'word-right' | 'up' | 'down'
 
 export const EMPTY: TextCursor = { text: '', cursor: 0 }
 
@@ -48,6 +48,25 @@ export const wordRight = (text: string, cursor: number): number => {
   return i
 }
 
+// ↑/↓ inside a multi-line prompt: to the same column (in graphemes) on the line above or below,
+// or the end of that line when it is shorter. On the first line ↑ goes to the start of the text and
+// on the last line ↓ to the end — the usual textarea fallback, so the key always visibly does
+// something. No remembered "goal column" across presses; the column is re-read from the caret.
+const lineMove = (text: string, cursor: number, dir: -1 | 1): number => {
+  const lineStart = text.lastIndexOf('\n', cursor - 1) + 1
+  const column = graphemes(text.slice(lineStart, cursor)).length
+  if (dir < 0) {
+    if (lineStart === 0) return 0
+    const prevStart = text.lastIndexOf('\n', lineStart - 2) + 1
+    return prevStart + truncateGraphemes(text.slice(prevStart, lineStart - 1), column).length
+  }
+  const lineEnd = text.indexOf('\n', cursor)
+  if (lineEnd < 0) return text.length
+  const nextEnd = text.indexOf('\n', lineEnd + 1)
+  const next = text.slice(lineEnd + 1, nextEnd < 0 ? text.length : nextEnd)
+  return lineEnd + 1 + truncateGraphemes(next, column).length
+}
+
 export const move = (s: TextCursor, motion: Motion): TextCursor => {
   const cursor = clamp(s.text, s.cursor)
   switch (motion) {
@@ -59,6 +78,10 @@ export const move = (s: TextCursor, motion: Motion): TextCursor => {
       return { text: s.text, cursor: wordLeft(s.text, cursor) }
     case 'word-right':
       return { text: s.text, cursor: wordRight(s.text, cursor) }
+    case 'up':
+      return { text: s.text, cursor: lineMove(s.text, cursor, -1) }
+    case 'down':
+      return { text: s.text, cursor: lineMove(s.text, cursor, 1) }
   }
 }
 

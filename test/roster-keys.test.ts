@@ -34,6 +34,16 @@ test('arrows move the selection on an empty prompt and the caret on a non-empty 
   expect(rosterKey(state({ navSel: 2 }), '', k({ downArrow: true }))).toEqual({ type: 'select', key: 'b' }) // clamped
   expect(rosterKey(state({ navRows: [] }), '', k({ upArrow: true }))).toBeNull()
   expect(rosterKey(state({ input: 'hi' }), '', k({ leftArrow: true }))).toEqual({ type: 'caret', motion: 'left' })
+  // ↑/↓ as in agent view: with text they move the caret between lines, not the selection…
+  expect(rosterKey(state({ input: 'a\nb' }), '', k({ upArrow: true }))).toEqual({ type: 'caret', motion: 'up' })
+  expect(rosterKey(state({ input: 'hi' }), '', k({ downArrow: true }))).toEqual({ type: 'caret', motion: 'down' })
+  // A filter is filter mode: ↑/↓ walk the rows it narrowed to…
+  expect(rosterKey(state({ input: 's:blocked', filtering: true }), '', k({ downArrow: true }))).toEqual({ type: 'select', key: 'b' })
+  expect(rosterKey(state({ input: 's:blocked', filtering: true, navSel: 2 }), '', k({ upArrow: true }))).toEqual({ type: 'select', key: 'a' })
+  // …unless the input spans lines, when they move the caret until it is one line again.
+  expect(rosterKey(state({ input: 's:blocked\n', filtering: true }), '', k({ upArrow: true }))).toEqual({ type: 'caret', motion: 'up' })
+  // …and ⇧↑ still reorders rather than moving the caret.
+  expect(rosterKey(state({ input: 'hi' }), '', k({ shift: true, upArrow: true }))).not.toEqual({ type: 'caret', motion: 'up' })
   // → attaches only on an empty prompt
   expect(rosterKey(state(), '', k({ rightArrow: true }))).toEqual({ type: 'attach', row: row('a') })
 })
@@ -85,7 +95,20 @@ test('Enter and space collapse a selected header only on an empty prompt', () =>
   expect(rosterKey(s, '', k({ return: true }))).toEqual({ type: 'toggleCollapsed', projectKey: 'state:completed' })
   expect(rosterKey(s, ' ', k())).toEqual({ type: 'toggleCollapsed', projectKey: 'state:completed' })
   expect(rosterKey({ ...s, input: 'fix' }, '', k({ return: true }))).toEqual({ type: 'submit', thenAttach: false })
+  // A stray newline is nothing to dispatch: Enter still collapses the header, as in agent view…
+  expect(rosterKey({ ...s, input: '\n' }, '\r', k({ return: true }))).toEqual({ type: 'toggleCollapsed', projectKey: 'state:completed' })
+  // …while space keeps treating it as text and types, as agent view's does.
+  expect(rosterKey({ ...s, input: '\n' }, ' ', k())).toEqual({ type: 'insert', text: ' ' })
   expect(rosterKey(state(), '', k({ return: true, meta: true }))).toEqual({ type: 'submit', thenAttach: true })
+})
+
+test('shift+enter inserts a newline — with text, on an empty prompt, and on a group header', () => {
+  expect(rosterKey(state({ input: 'fix' }), '\r', k({ return: true, shift: true }))).toEqual({ type: 'insert', text: '\n' })
+  expect(rosterKey(state(), '\r', k({ return: true, shift: true }))).toEqual({ type: 'insert', text: '\n' })
+  const header = state({ selectedHeader: 'state:completed', current: undefined })
+  expect(rosterKey(header, '\r', k({ return: true, shift: true }))).toEqual({ type: 'insert', text: '\n' })
+  // Alt+Enter keeps dispatch-and-attach, with or without shift held too.
+  expect(rosterKey(state({ input: 'fix' }), '\r', k({ return: true, shift: true, meta: true }))).toEqual({ type: 'submit', thenAttach: true })
 })
 
 test('space peeks, but says a ghost is gone; ? opens help', () => {

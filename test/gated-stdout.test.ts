@@ -3,7 +3,7 @@ import { test, expect, vi, afterEach } from 'vitest'
 import { waitFor } from './helpers.ts'
 import { EventEmitter } from 'node:events'
 import { render } from 'ink'
-import { gatedStdout } from '../src/gated-stdout.ts'
+import { gatedStdout, KEYS_ON, KEYS_OFF } from '../src/gated-stdout.ts'
 import { App } from '../src/app.ts'
 
 // A stand-in for the real terminal: an EventEmitter that records what Ink wrote and whose
@@ -62,6 +62,45 @@ test('gatedStdout stops forwarding on dispose and leaves no listener on the wrap
   // rosterLoop builds a fresh gate per attach cycle, so a listener left behind here would pile up
   // on the real stdout until Node warns about a leak.
   expect(target.listenerCount('resize')).toBe(before)
+})
+
+// The kitty keyboard flag that makes ⇧⏎ its own key belongs to fleetview, not to an attached
+// child: pushed while the gate is open, popped as it closes, and pushed again on reopen — after any
+// prelude, since the reset cli.ts sends there pops the kitty stack itself.
+test('gatedStdout keys: pushes the kitty flag while open, pops it for a child, re-pushes after a prelude', () => {
+  const target = new FakeTerminal()
+  const gate = gatedStdout(target as any, { keys: true })
+  expect(target.frames).toEqual([KEYS_ON])
+  gate.close()
+  expect(target.frames.at(-1)).toBe(KEYS_OFF)
+  gate.open('\x1b[<u')
+  expect(target.frames.slice(-2)).toEqual(['\x1b[<u', KEYS_ON])
+  gate.dispose!()
+  expect(target.frames.at(-1)).toBe(KEYS_OFF)
+})
+
+// editPrompt reclaims twice when reading the edited file back throws: the second prelude lands on
+// an already-open gate and pops the flag the first reclaim pushed, so it has to be pushed again.
+test('gatedStdout keys: a prelude on an already-open gate re-pushes the flag it pops', () => {
+  const target = new FakeTerminal()
+  const gate = gatedStdout(target as any, { keys: true })
+  gate.close()
+  gate.open('\x1b[<u')
+  gate.open('\x1b[<u') // the second reclaim
+  expect(target.frames.slice(-2)).toEqual(['\x1b[<u', KEYS_ON])
+  // A plain open() on an open gate still writes nothing: no reset happened, nothing to undo.
+  const count = target.frames.length
+  gate.open()
+  expect(target.frames.length).toBe(count)
+})
+
+test('gatedStdout without keys never touches the kitty stack', () => {
+  const target = new FakeTerminal()
+  const gate = gatedStdout(target as any)
+  gate.close()
+  gate.open()
+  gate.dispose!()
+  expect(target.frames.filter((f) => f === KEYS_ON || f === KEYS_OFF)).toEqual([])
 })
 
 // Regression for #23: resizing the terminal used to leave the roster laid out for the old width

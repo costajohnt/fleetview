@@ -1,7 +1,8 @@
 [1mShortcuts[22m
-[36m↑ / ↓    [39m [2mmove between rows[22m
+[36m↑ / ↓    [39m [2mmove between rows; with a prompt typed, move its caret (a filter keeps them on the rows)[22m
 [36m⏎        [39m [2mattach to the selected session, or dispatch if there is text in the input[22m
-[36m⇧⏎ / ⌥⏎  [39m [2mdispatch and attach (opencode; claude/copilot: attach when done)[22m
+[36m⌥⏎       [39m [2mdispatch and attach (opencode; claude/copilot: attach when done)[22m
+[36m⇧⏎ / ^j  [39m [2minsert a newline in the input (⇧⏎ needs a kitty-protocol terminal)[22m
 [36mspace    [39m [2mpeek at the selected session (types a space when the input has text)[22m
 [36m1..9     [39m [2min peek, answer the pending question with that choice[22m
 [36my / a / d[39m [2min peek, allow once / always allow / deny a permission[22m
@@ -26,5 +27,4 @@
 [36m@repo    [39m [2mrun the session in that repository[22m
 [36m@agent   [39m [2mrun the session as that subagent (also works as the first word)[22m
 [36m@backend [39m [2mdispatch on a backend — @claude, @copilot (a subagent or repo of the same name wins)[22m
-[36m/command [39m [2mrun one of opencode's commands as the session's first prompt[22m
 [2many key to close · ↓ more (1/2)[22m

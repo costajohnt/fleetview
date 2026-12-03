@@ -118,7 +118,7 @@ export function useDispatch({
     on: string
     // The empty-target notice when no project is known at all.
     noProjects: string
-    // Whether ⇧⏎ attaches straight after. A process backend's headless run is still working, and an
+    // Whether ⌥⏎ attaches straight after. A process backend's headless run is still working, and an
     // interactive --resume beside it is a second writer (audit 2026-11-07 H1), so it only says so.
     attaches: boolean
     // Whether a failure flags the project offline. A process backend's failure is its CLI, not
