@@ -4687,3 +4687,98 @@ test('#134: the rename dialog has the same caret and word motion', async () => {
   await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
   expect(deps.client.renameSession.mock.calls[0][1]).toBe('fix the tests')
 })
+
+// Launch latency: rows must not wait on `gh pr list`, a network round trip per repository that
+// used to sit between listProjects and the first seed, holding every row behind GitHub.
+test('sessions render before the pull-request fetch settles, and the tick still waits for it', async () => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  const calls: string[] = []
+  const deps = makeDeps()
+  const { lastFrame, stdin } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      projectPollMs: 20,
+      branchOfImpl: () => 'opencode/fix',
+      fetchPullRequestsImpl: async (dir: any) => {
+        calls.push(dir)
+        await gate
+        return {
+          prs: [{ number: 77, url: 'https://github.com/o/r/pull/77', state: 'OPEN', isDraft: false, headRefName: 'opencode/fix', statusCheckRollup: [], reviewDecision: '' }],
+          reason: null,
+        }
+      },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  // Several 20ms intervals pass with gh still out: the tick has not ended, so no second round of
+  // gh calls piles up behind the first.
+  await new Promise((r) => setTimeout(r, 120))
+  expect(calls).toEqual(['/x/alpha'])
+  release()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('#77'))
+})
+
+test('launch shows a loading line, not an empty roster, until the first listing lands', async () => {
+  let release: (v: any) => void = () => {}
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => new Promise((r) => (release = r)))
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('loading sessions…'))
+  // The state skeleton's placeholders would read as a final "nothing here".
+  expect(lastFrame()).not.toContain('no items')
+  release([project])
+  await waitFor(() => lastFrame().includes('fix tests'))
+  expect(lastFrame()).not.toContain('loading sessions…')
+})
+
+test('an empty first listing replaces the loading line with the empty state', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.resolve([]))
+  deps.roster = { groupBy: 'project', sessions: [] }
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('no sessions yet'))
+  expect(lastFrame()).not.toContain('loading sessions…')
+})
+
+test('a failed first listing does not leave the loading line up', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.reject(new Error('down')))
+  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: false }))
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.ensureServerImpl.mock.calls.length > 0)
+  await waitFor(() => !lastFrame().includes('loading sessions…'))
+})
+
+test('a dispatch says what it is doing between Enter and the confirmation', async () => {
+  const { deps, wt } = isolatingDeps()
+  let makeWorktree: (v: any) => void = () => {}
+  deps.client.createWorktree = vi.fn(() => new Promise((r) => (makeWorktree = r)))
+  let makeSession: (v: any) => void = () => {}
+  deps.client.createSession = vi.fn(() => new Promise((r) => (makeSession = r)))
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('fix the thing')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatching into alpha — creating worktree…'))
+  makeWorktree({ name: 'fix-the-thing', branch: 'opencode/fix-the-thing', directory: wt })
+  await waitFor(() => lastFrame().includes('dispatching into alpha — starting session…'))
+  makeSession({ id: 's9' })
+  await waitFor(() => lastFrame().includes('dispatched into alpha'))
+  expect(lastFrame()).not.toContain('dispatching')
+})
+
+test('a failed dispatch replaces the progress line with the failure', async () => {
+  const deps = makeDeps()
+  deps.client.createSession = vi.fn(() => Promise.reject(new Error('boom')))
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('do a thing')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatch failed'))
+  expect(lastFrame()).not.toContain('dispatching into')
+})

@@ -59,6 +59,7 @@ export function useDiscovery({
   flushSavedReplies,
   setOfflineProjects,
   setServerDown,
+  setListed,
   setProjects,
   setPullRequests,
   // App-side roster removal (updateRoster + withoutMember): explicit delete evidence from the
@@ -95,6 +96,10 @@ export function useDiscovery({
   flushSavedReplies: { current: () => void }
   setOfflineProjects: (updater: (s: Set<string>) => Set<string>) => void
   setServerDown: (down: boolean) => void
+  // Flipped once the first round has seeded what it found (or failed): until then an empty roster
+  // means "not looked yet", not "nothing here", and App draws a loading line instead of the
+  // empty-state hint.
+  setListed?: (listed: boolean) => void
   setProjects: (updater: (prev: Project[]) => Project[]) => void
   setPullRequests: (prs: { byBranch: Map<string, PullRequest[]>; branches: Map<string, string>; reasons: Map<string, string> }) => void
   onSessionDeleted: (directory: string, id: string) => void
@@ -379,6 +384,7 @@ export function useDiscovery({
         return exit()
       }
       polling = true
+      let prs: Promise<void> | undefined
       flushSavedReplies.current() // anything queued by a failed peek reply gets another go
       // Before listProjects, not after: #43 ghosts a member whose worktree is in no project record,
       // and the listing is only fair evidence if it ran AFTER the member became known. Reading the
@@ -406,9 +412,16 @@ export function useDiscovery({
         // TTL bookkeeping. A poll is unavoidable rather than a shortcut — the label's colour encodes
         // CI state, and checks go green while the session sits idle, so no session event could ever
         // turn a row green.
-        await refreshPullRequests(fresh)
+        // Started here but not awaited until the tick ends (finally, below): `gh pr list` is a
+        // network round trip per repository, seconds each, and awaiting it here held every
+        // session's first seed behind it — launch drew an empty roster until GitHub answered,
+        // for a label only peek shows. The tick still ends after it, so `polling` keeps one
+        // round of gh calls outstanding at a time.
+        prs = refreshPullRequests(fresh).catch(() => {})
         const newOnes = fresh.filter((p) => !knownWorktrees.current.has(p.worktree))
         await Promise.all(newOnes.map((p) => seedAndStream(p.worktree)))
+        // Rows exist now; PR labels and the backend/status passes below only refine them.
+        setListed?.(true)
         // Discovery for the process-backed backends rides the same tick: the directories fleetview
         // already shows are exactly the ones worth asking claude/copilot about, so a session started
         // outside fleetview in one of them joins the roster on the next poll. No-op when no backend
@@ -441,6 +454,8 @@ export function useDiscovery({
           }
         }
       } catch {
+        // A failed round has looked too: the server-down banner, not a loading line, explains it.
+        if (!cancelled) setListed?.(true)
         // transient listProjects failure — try to recover the server itself before the next poll tick
         try {
           // A caller that wired no recovery (a test harness) has nothing to try — the server stays
@@ -466,6 +481,7 @@ export function useDiscovery({
           if (!cancelled) setServerDown(true)
         }
       } finally {
+        await prs
         polling = false
       }
     }
@@ -484,6 +500,7 @@ export function useDiscovery({
         setProjects((prev) => mergeProjects(prev, dirs.map((worktree) => ({ id: worktree, worktree }))))
         for (const name of activeBackends) await Promise.all(dirs.map((d) => streamBackend(name, d)))
       } finally {
+        if (!cancelled) setListed?.(true)
         polling = false
       }
     }

@@ -85,6 +85,7 @@ shoot('roster', React.createElement(Roster, { groups, selectedKey: 'state:waitin
 shoot('roster-collapsed', React.createElement(Roster, { groups, selectedKey: 'header:state:completed', offlineProjects: new Set(), collapsed: new Set(['state:completed']), columns: COLUMNS, now: NOW }))
 shoot('input-focused', React.createElement(DispatchInput, { value: '', view: 'main', kind: 'empty', columns: COLUMNS, focused: true }))
 shoot('input-typing', React.createElement(DispatchInput, { value: 'fix the importer @reviewer', view: 'main', kind: 'dispatch', columns: COLUMNS, focused: true }))
+shoot('input-dispatching', React.createElement(DispatchInput, { value: '', view: 'main', notice: 'dispatching into repo — creating worktree…', kind: 'empty', columns: COLUMNS, focused: true }))
 shoot('input-unfocused', React.createElement(DispatchInput, { value: '', view: 'main', kind: 'empty', columns: COLUMNS, focused: false }))
 shoot('peek', React.createElement(Peek, {
   target: session('s1', 'fix the flaky tests', 'waiting', { prs: [pr(9)] }),

@@ -31,6 +31,7 @@ import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
 import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
 import { fetchPullRequests, branchOf } from './pull-requests.ts'
 import { theme } from './ui/theme.ts'
+import { StatusBadge, usePulse } from './ui/status-badge.ts'
 import { asString, isRecord, isThenable } from './types.ts'
 import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, Project, PullRequest, SeedChain, ServerRef, StreamProject } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -251,6 +252,9 @@ export function App({
   // the second ghost arm below needs — an unreachable server never completes one, so F1's offline
   // protection survives untouched.
   const projectsListed = useRef(false)
+  // State, not the ref above: it drives a render. False until discovery's first round has seeded
+  // what it found, so launch reads "loading sessions…" rather than an empty roster that looks final.
+  const [listed, setListed] = useState(false)
   const knownSandboxes = useRef(new Map<string, string>()) // every worktree ever listed in a project's `sandboxes` -> its repo (#22)
   // onEvent below is captured once by the mount-only discovery effect, so it can't read fresh
   // rosterState from a render closure — this ref is the escape hatch (F1).
@@ -543,6 +547,11 @@ export function App({
   // State grouping always draws its three-category skeleton (each with a "no items" placeholder),
   // so it is never "empty" — the single-line hint is only for project grouping and browse.
   const isMainEmpty = view === 'main' && flat.length === 0 && rosterState.groupBy !== 'state'
+  // Before discovery's first round lands, no rows means "not looked yet". Drawn in place of both the
+  // empty hint and the state skeleton, whose "no items" placeholders would otherwise read as a final
+  // answer for the seconds a cold server takes to list. Any row that arrives early wins.
+  const isLoading = !listed && flat.length === 0
+  const loadingFrame = usePulse(isLoading)
 
   // Plain (non-updater) setState so the persist call runs synchronously in program order —
   // React's setState-updater form defers execution to reconciliation, which reordered
@@ -577,6 +586,14 @@ export function App({
     }, ms)
   }, [])
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
+  // The same line without a timeout, for work in flight: a dispatch says what it is doing until
+  // its own confirmation or failure flash replaces it (or null clears it). A timer would blank it
+  // mid-step on a slow worktree, which is exactly the silence it exists to fill.
+  const progress = useCallback((message: string | null) => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = null
+    setNotice(message)
+  }, [])
 
   // Attaching no longer ends fleetview. The host runs `opencode attach` in a child PTY and hands back
   // a promise that settles on detach, so this component stays mounted — streams included — and
@@ -751,6 +768,7 @@ export function App({
     flushSavedReplies,
     setOfflineProjects,
     setServerDown,
+    setListed,
     setProjects,
     setPullRequests,
     onSessionDeleted: (directory, id) => updateRoster((prev) => withoutMember(prev, directory, id)),
@@ -803,6 +821,7 @@ export function App({
     input,
     setInput,
     flash,
+    progress,
     attach,
     expandPastes,
     dispatchTarget,
@@ -1075,6 +1094,13 @@ export function App({
           canAnswer: capabilitiesOf(peekTarget).questions,
           backend: peekTarget.backend ?? backendNameOf(peekTarget),
         })
+      : isLoading
+        ? React.createElement(
+            Box,
+            null,
+            React.createElement(StatusBadge, { status: 'running', frame: loadingFrame }),
+            React.createElement(Text, { dimColor: true }, ' loading sessions…'),
+          )
       : isMainEmpty
         ? React.createElement(Text, { dimColor: true }, 'no sessions yet — type a task below and press ⏎')
         : React.createElement(Roster, {
