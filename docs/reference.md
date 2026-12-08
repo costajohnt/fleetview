@@ -114,6 +114,21 @@ also checks that the thing on the port answers like opencode (a well-formed proj
 merely a JSON array), and fleetview says so in one line whenever it adopts a server it did not
 spawn itself.
 
+## On opencode 2.x fleetview uses opencode's background service
+
+opencode 2.x runs one background service per user (`opencode service status`), shared by its TUI,
+`opencode run` and the desktop app. A session's live state is known only to the server running it,
+so a separate fleetview server would show everything started from opencode as idle. fleetview
+therefore reads opencode's own record, `$XDG_STATE_HOME/opencode/service.json` (default
+`~/.local/state/opencode`), and uses that server, starting it with `opencode service start` when it
+isn't running. The record's password is presented only after the same unauthenticated-first,
+pid-matched probe as any other server, only to a loopback `http` URL, and is never copied into
+`server.json`, so `fleetview server stop` never stops opencode's service (`opencode service stop`
+does). `fleetview server status` names the service when it is in use.
+
+fleetview falls back to spawning its own server when the service can't be started or doesn't
+answer, and when `OPENCODE_SERVER_PASSWORD` is set (the service doesn't take a password from you).
+
 ## How it works
 
 One detached `opencode serve` for everything: opencode tracks all projects in a shared database,

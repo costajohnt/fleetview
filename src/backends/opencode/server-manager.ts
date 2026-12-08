@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync } from 'node:fs'
+import { closeSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerRef } from '../../types.ts'
@@ -48,6 +48,37 @@ export function spawnServer(
     }
   }
   return child.pid
+}
+
+// opencode 2.x keeps one background service per user. Its TUI (session tabs included), `opencode
+// run` and the desktop app all use it, and a session's live state (/api/session/active) is known
+// only to the server running it: on a private `opencode serve`, everything started outside
+// fleetview showed as idle, and fleetview's own sessions were idle to opencode. So on 2.x fleetview
+// uses the service too. Its record is opencode's own file (0600; url, pid, password), read the way
+// opencode reads it; fleetview never writes it or copies it into server.json, so `fleetview server
+// stop` still only ever stops a server fleetview spawned.
+export function readOpencodeService(env: NodeJS.ProcessEnv = process.env, identify: (pid: number) => { ok: boolean } = looksLikeOpencodeServer): ServerRef | null {
+  try {
+    const file = join(env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'opencode', 'service.json')
+    const record = JSON.parse(readFileSync(file, 'utf8'))
+    const url = new URL(record.url)
+    // The password goes wherever this points, so loopback http only.
+    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !url.port) return null
+    if (!Number.isInteger(record.pid) || typeof record.password !== 'string' || !record.password) return null
+    // A record outliving its service (crash, reboot) names a pid that is gone or recycled.
+    if (!identify(record.pid).ok) return null
+    return { host: url.hostname, port: Number(url.port), pid: record.pid, password: record.password, api: 2 }
+  } catch {
+    return null
+  }
+}
+
+// `opencode service start` returns once the service answers, and is a no-op when it already runs.
+// 1.x has no service (and would read `service` as a project directory), so it is asked for only on 2.x.
+export function startOpencodeService(spawnSyncImpl: typeof spawnSync = spawnSync) {
+  const version = spawnSyncImpl('opencode', ['--version'], { encoding: 'utf8', timeout: 5000 })
+  if (!(Number(/(\d+)\./.exec(String(version.stdout ?? ''))?.[1]) >= 2)) return
+  spawnSyncImpl('opencode', ['service', 'start'], { cwd: serverHome(), stdio: 'ignore', timeout: 30_000 })
 }
 
 // The health check is a request like any other, so it needs the same credential. Without it,
@@ -385,6 +416,10 @@ export function makeEnsureServer({
   identifyServer = looksLikeOpencodeServer,
   loadServerImpl = loadServer,
   env = process.env,
+  // opencode 2.x's background service (readOpencodeService). Off unless passed, so tests never see
+  // the real one on the machine running them.
+  opencodeService = () => null,
+  startService = () => {},
 }: {
   isServerHealthy: (server: ServerRef) => Promise<boolean>
   isAuthEnforced?: (server: ServerRef) => Promise<boolean | null>
@@ -400,6 +435,8 @@ export function makeEnsureServer({
   identifyServer?: (pid: number) => { ok: boolean; reason?: string; command?: string }
   loadServerImpl?: (file: string) => ServerRef | null
   env?: NodeJS.ProcessEnv
+  opencodeService?: () => ServerRef | null
+  startService?: () => void
 }) {
   // opencode cold boot (plugins) can exceed 5s; observed live on 1.18.4
   // #202: `seen` — a poll got `unauthorized`, so whatever holds that port was shown the password and
@@ -603,7 +640,38 @@ export function makeEnsureServer({
     if (armed.password && env.OPENCODE_SERVER_PASSWORD === armed.password) dropPassword(env)
     return { ok: false, server, reason: 'server did not become healthy' }
   }
-  return (saved: ServerRef) => ensure(saved, false)
+  // The service, when there is one to use. Its password replaces whatever fleetview held (its own
+  // generated one stays in server.json for the fallback), under both names attach reads.
+  // ponytail: a password the user set keeps fleetview on its own server, since the service never
+  // takes one; reading the user's from env and the service's from its file is the upgrade.
+  const userPassword = env.OPENCODE_SERVER_PASSWORD
+  let startAsked = false
+  // The adopted service's password, so a pass that finds the service gone (stopped, restarted) drops
+  // it: left in env, ensure() would take it for the user's and arm or record a server with it.
+  let servicePassword: string | undefined
+  const useService = async (): Promise<ServerRef | null> => {
+    if (userPassword) return null
+    if (servicePassword && env.OPENCODE_SERVER_PASSWORD === servicePassword) dropPassword(env)
+    let service = opencodeService()
+    // Asked once per process: a service that will not start is not worth up to 30s every pass.
+    if (!service && !startAsked) {
+      startAsked = true
+      startService()
+      service = opencodeService()
+    }
+    if (!service) return null
+    env.OPENCODE_SERVER_PASSWORD = servicePassword = service.password
+    delete env.OPENCODE_PASSWORD
+    // Same pid-checked probe as any saved record; a no-op save, since the record is opencode's.
+    const adopted = await adoptServerCredential(service, { probe: probeServer, isAuthEnforced, isOwnServer, serverFile, saveServerImpl: () => {}, env })
+    if (adopted.state === 'healthy' && adopted.credential === 'kept') return service
+    if (env.OPENCODE_SERVER_PASSWORD === service.password) dropPassword(env)
+    return null
+  }
+  return async (saved: ServerRef) => {
+    const service = await useService()
+    return service ? { ok: true, server: service } : ensure(saved, false)
+  }
 }
 
 // A pid in server.json is a claim about the past, not a fact about now: opencode may have exited
