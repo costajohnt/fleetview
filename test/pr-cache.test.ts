@@ -1,0 +1,109 @@
+import { test, expect, vi } from 'vitest'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { makeSharedPullRequests } from '../src/pr-cache.ts'
+
+const pr = (number: number) => ({ number, state: 'OPEN', headRefName: `b${number}` })
+const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'fleetview-prcache-')), 'pull-requests.json')
+
+// Two instances are two makeSharedPullRequests on one file, each with its own gh and clock.
+const instance = (file: string, clock: { t: number }, prs = [pr(1)]) => {
+  const gh = vi.fn(async (_dir: string) => ({ prs, reason: null }))
+  return { gh, fetch: makeSharedPullRequests({ file, ttlMs: 30_000, fetch: gh, now: () => clock.t }) }
+}
+
+test('a second instance due within the TTL serves the first one\'s result instead of calling gh', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  const a = instance(file, clock, [pr(7)])
+  const b = instance(file, clock)
+  expect(await a.fetch('/r')).toEqual({ prs: [pr(7)], reason: null })
+  clock.t += 29_000
+  expect(await b.fetch('/r')).toEqual({ prs: [pr(7)], reason: null })
+  expect(b.gh).not.toHaveBeenCalled()
+})
+
+test('a stale result is refetched by whichever instance is due, and shared again', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  const a = instance(file, clock, [pr(1)])
+  const b = instance(file, clock, [pr(2)])
+  await a.fetch('/r')
+  clock.t += 30_000
+  expect(await b.fetch('/r')).toEqual({ prs: [pr(2)], reason: null })
+  expect(b.gh).toHaveBeenCalledTimes(1)
+  clock.t += 1_000
+  expect(await a.fetch('/r')).toEqual({ prs: [pr(2)], reason: null })
+  expect(a.gh).toHaveBeenCalledTimes(1) // only its first fetch
+})
+
+test('a fetch in flight elsewhere is not duplicated: the claim serves the last result', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  const a = instance(file, clock, [pr(1)])
+  await a.fetch('/r')
+  clock.t += 31_000 // stale: the next one due claims it
+  let release: () => void = () => {}
+  const slow = vi.fn(() => new Promise<{ prs: any[]; reason: null }>((r) => (release = () => r({ prs: [pr(3)], reason: null }))))
+  const b = makeSharedPullRequests({ file, ttlMs: 30_000, fetch: slow, now: () => clock.t })
+  const pending = b('/r')
+  // b's gh is still out; a, due again, sees b's claim and serves the previous result.
+  expect(await a.fetch('/r')).toEqual({ prs: [pr(1)], reason: null })
+  expect(a.gh).toHaveBeenCalledTimes(1)
+  release()
+  expect(await pending).toEqual({ prs: [pr(3)], reason: null })
+  expect(await a.fetch('/r')).toEqual({ prs: [pr(3)], reason: null })
+})
+
+test('instances updating different repositories keep each other\'s entries', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  const a = instance(file, clock, [pr(1)])
+  const b = instance(file, clock, [pr(2)])
+  await a.fetch('/one')
+  await b.fetch('/two')
+  const onDisk = JSON.parse(readFileSync(file, 'utf8'))
+  expect(Object.keys(onDisk).sort()).toEqual(['/one', '/two'])
+})
+
+test('failure reasons are shared too, so a gh that is not logged in is not retried by every instance', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  const failing = vi.fn(async () => ({ prs: [], reason: 'gh is not authenticated' }))
+  await makeSharedPullRequests({ file, ttlMs: 30_000, fetch: failing, now: () => clock.t })('/r')
+  const b = instance(file, clock)
+  expect(await b.fetch('/r')).toEqual({ prs: [], reason: 'gh is not authenticated' })
+  expect(b.gh).not.toHaveBeenCalled()
+})
+
+test('a corrupt or foreign-shaped cache is ignored, refetched and repaired', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  const a = instance(file, clock, [pr(5)])
+  writeFileSync(file, '{not json')
+  expect(await a.fetch('/r')).toEqual({ prs: [pr(5)], reason: null })
+  // A fresh-looking entry whose result isn't PR-shaped is never handed to the label code.
+  writeFileSync(file, JSON.stringify({ '/r': { at: clock.t, result: { prs: [{ title: 'no number' }], reason: null } } }))
+  expect(await a.fetch('/r')).toEqual({ prs: [pr(5)], reason: null })
+  expect(a.gh).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(readFileSync(file, 'utf8'))['/r'].result.prs).toEqual([pr(5)])
+})
+
+test('an unwritable cache still answers with a direct fetch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleetview-prcache-'))
+  writeFileSync(join(dir, 'blocker'), '') // a file where the cache's directory would have to be
+  const gh = vi.fn(async () => ({ prs: [pr(9)], reason: null }))
+  const fetch = makeSharedPullRequests({ file: join(dir, 'blocker', 'pull-requests.json'), ttlMs: 30_000, fetch: gh })
+  expect(await fetch('/r')).toEqual({ prs: [pr(9)], reason: null })
+})
+
+test('entries untouched for a day are pruned on the next write', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  const a = instance(file, clock)
+  await a.fetch('/gone')
+  clock.t += 86_400_001
+  await a.fetch('/here')
+  expect(Object.keys(JSON.parse(readFileSync(file, 'utf8')))).toEqual(['/here'])
+})
