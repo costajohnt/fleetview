@@ -1,7 +1,8 @@
 import React from 'react'
 import { Box, Text } from 'ink'
 import { graphemes, truncateGraphemes } from '../text-utils.ts'
-import { CARET } from '../text-cursor.ts'
+import { CARET, type CaretParts } from '../text-cursor.ts'
+import { caretChildren } from './caret.ts'
 import { theme } from './theme.ts'
 import type { SuggestionList } from './view-types.ts'
 
@@ -115,13 +116,9 @@ export function DispatchInput({ value, view, notice, kind, attachable, suggestio
                 Box,
                 { key: `line${i}` },
                 React.createElement(Text, { dimColor: i > 0 }, i === 0 ? '❯ ' : '  '),
-                React.createElement(
-                  Text,
-                  null,
-                  first + i === caretLine
-                    ? aroundCaret(line, caretCol, caret, Math.max(8, columns - 5))
-                    : tailOf(line, Math.max(8, columns - 5)),
-                ),
+                first + i === caretLine
+                  ? React.createElement(Text, null, ...caretChildren(aroundCaret(line, caretCol, caret, Math.max(8, columns - 5))))
+                  : React.createElement(Text, null, tailOf(line, Math.max(8, columns - 5))),
               ),
             ),
           ),
@@ -143,13 +140,24 @@ export function tailOf(text: string, width: number) {
   return g.length <= width ? candidate : g.slice(g.length - width).join('')
 }
 
-// `width` graphemes of `line` with the caret drawn at code-unit offset `col`, scrolled so the
-// caret is always on screen: the head while the caret fits, otherwise the window ending at the
-// caret plus whatever follows it fits. With the caret at the end this is exactly tailOf.
-function aroundCaret(line: string, col: number, caret: string, width: number) {
+// `width` graphemes of `line` with a block caret at code-unit offset `col` (text-cursor.ts
+// caretParts), scrolled so the caret is always on screen: the head while the caret fits, otherwise
+// the window ending at the caret plus whatever follows it fits. Mid-line the caret sits on the
+// grapheme at `col` and takes no cell of its own; only at the end of the line does it take the
+// empty cell after it. With the caret at the end this is exactly tailOf plus the caret.
+// `caret` empty (unfocused): no caret at all, `at` is empty and nothing is highlighted.
+function aroundCaret(line: string, col: number, caret: string, width: number): CaretParts {
   const before = graphemes(line.slice(0, col))
   const after = graphemes(line.slice(col))
-  const all = caret ? [...before, caret, ...after] : [...before, ...after]
-  const start = Math.max(0, before.length + (caret ? 1 : 0) - width)
-  return all.slice(start, start + width).join('')
+  if (!caret) {
+    const all = [...before, ...after]
+    const start = Math.max(0, before.length - width)
+    return { before: all.slice(start, start + width).join(''), at: '', after: '', onText: false }
+  }
+  const onText = after.length > 0
+  const cells = onText ? [...before, ...after] : [...before, caret]
+  const start = Math.max(0, before.length + 1 - width)
+  const shown = cells.slice(start, start + width)
+  const at = before.length - start
+  return { before: shown.slice(0, at).join(''), at: shown[at], after: shown.slice(at + 1).join(''), onText }
 }

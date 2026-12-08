@@ -1,6 +1,7 @@
 import React from 'react'
 import { test, expect, vi } from 'vitest'
 import { render } from 'ink-testing-library'
+import { showCaret } from './helpers.ts'
 import { StatusBadge, badgeGlyph, stateLabel } from '../src/ui/status-badge.ts'
 import { DispatchInput, hints } from '../src/ui/dispatch-input.ts'
 import { summarise } from '../src/ui/header.ts'
@@ -123,16 +124,28 @@ test('summarise ignores pull requests — the counts line is status only', () =>
   expect(summarise([{ status: 'idle', prs: [open] }])).toBe('0 awaiting input · 0 working · 1 completed')
 })
 
+// Moving a block caret must not move the text: every caret position mid-line renders the same
+// characters in the same cells, only the highlight changes. The old between-characters glyph
+// pushed the rest of the line one cell right of the caret, wherever it was.
+test('DispatchInput: moving the caret mid-line leaves the text where it is', () => {
+  const plain = (cursor: number) =>
+    render(React.createElement(DispatchInput, { value: 'fix the parser', cursor, view: 'main' })).lastFrame()!.replace(/\x1b\[[0-9;]*m/g, '').split('\n')[1]
+  const lines = [0, 4, 8, 13].map(plain)
+  expect(new Set(lines).size).toBe(1)
+  expect(lines[0]).toContain('fix the parser')
+})
+
 // #134: the caret is drawn where the cursor is, and the line scrolls to keep it on screen.
 test('DispatchInput draws the caret at `cursor` and keeps it visible on a long line', () => {
   const mid = render(React.createElement(DispatchInput, { value: 'fix the parser', cursor: 8, view: 'main' })).lastFrame()
-  expect(mid).toContain('fix the █parser')
+  // A block caret: the `p` it sits on is highlighted, and no extra cell is wedged into the line.
+  expect(showCaret(mid)).toContain('fix the [p]arser')
   // cursor omitted: the caret sits at the end, as every preview and screenshot expects
   expect(render(React.createElement(DispatchInput, { value: 'fix the parser', view: 'main' })).lastFrame()).toContain('fix the parser█')
   // A line wider than the box with the caret near its start shows the head, not the tail.
   const long = 'a'.repeat(200) + ' tail'
   const head = render(React.createElement(DispatchInput, { value: long, cursor: 3, view: 'main', columns: 40 })).lastFrame()
-  expect(head).toContain('aaa█aaa')
+  expect(showCaret(head)).toContain('aaa[a]aa')
   expect(head).not.toContain('tail')
   // With the caret at the end of a multi-line prompt's first line, that line is the one shown.
   const two = render(React.createElement(DispatchInput, { value: 'one\ntwo', cursor: 3, view: 'main' })).lastFrame()

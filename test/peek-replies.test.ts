@@ -1,6 +1,6 @@
 import React from 'react'
 import { test, expect, vi, afterEach } from 'vitest'
-import { tick, waitFor } from './helpers.ts'
+import { showCaret, tick, waitFor } from './helpers.ts'
 import { render as inkRender } from 'ink-testing-library'
 import { App } from '../src/app.ts'
 import { waitedLabel, suggestedReply } from '../src/ui/peek.ts'
@@ -324,9 +324,9 @@ test('the right arrow with a draft in peek moves the caret rather than attaching
   stdin.write('do not lose me')
   await waitFor(() => lastFrame().includes('> do not lose me█'))
   stdin.write('\x1B[1;3D') // ⌥←
-  await waitFor(() => lastFrame().includes('> do not lose █me'))
+  await waitFor(() => showCaret(lastFrame()).includes('> do not lose [m]e'))
   stdin.write(RIGHT)
-  await waitFor(() => lastFrame().includes('> do not lose m█e'))
+  await waitFor(() => showCaret(lastFrame()).includes('> do not lose m[e]'))
   await tick()
   expect(onAction.mock.calls.filter(([a]: any) => a?.type === 'enter')).toEqual([])
 

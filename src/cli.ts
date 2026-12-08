@@ -25,7 +25,7 @@ import { App } from './app.ts'
 import { OpencodeClient } from './backends/opencode/client.ts'
 import { BACKEND_NAMES, DEFAULT_BACKEND, createBackends, createProcessBackends, defaultBackendName, fallbackBackend, isBackendName, resolveBackend } from './backends/index.ts'
 import { loadServer, saveServer, defaultServerFile, childEnv } from './registry.ts'
-import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, OPENCODE_MISSING, adoptServerCredential, makeEnsureServer, looksLikeOpencodeServer } from './backends/opencode/server-manager.ts'
+import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, OPENCODE_MISSING, adoptServerCredential, makeEnsureServer, looksLikeOpencodeServer, readOpencodeService, startOpencodeService } from './backends/opencode/server-manager.ts'
 import type { EnsureServer, ProbeState } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { noteExit } from './paths.ts'
@@ -66,6 +66,7 @@ type RunServerDeps = {
   log?(message: string): void
   error?(message: string): void
   env?: NodeJS.ProcessEnv
+  opencodeService?(): ServerRef | null
   setExitCode?(code: number): void
 }
 
@@ -125,6 +126,7 @@ export async function runServer(
     log = console.log,
     error = console.error,
     env = process.env,
+    opencodeService = () => null,
     setExitCode = (code: number) => {
       process.exitCode = code
     },
@@ -152,6 +154,9 @@ export async function runServer(
     log(`port     ${server.port}`)
     log(`pid      ${server.pid ?? 'unknown'}`)
     log(`healthy  ${healthy ? 'yes' : 'no'}`)
+    // On opencode 2.x the roster uses opencode's background service while it runs, not this server.
+    const service = opencodeService()
+    if (service) log(`service  http://${service.host}:${service.port} (opencode's background service, pid ${service.pid}; in use while it runs, \`opencode service stop\` stops it)`)
     setExitCode(healthy ? 0 : 1)
     return
   }
@@ -214,7 +219,7 @@ export async function main() {
   // ponytail: both set to different values is left alone; a 2.x server then 401s fleetview.
   if (process.env.OPENCODE_PASSWORD && !process.env.OPENCODE_SERVER_PASSWORD) process.env.OPENCODE_SERVER_PASSWORD = process.env.OPENCODE_PASSWORD
   const serverFile = defaultServerFile()
-  const ensureServerForCommands = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile })
+  const ensureServerForCommands = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService })
 
   if (args.command === 'help') return console.log(USAGE)
   if (args.command === 'version') return console.log(VERSION)
@@ -224,7 +229,7 @@ export async function main() {
   if (args.command === 'answer') return runAnswer(args, { ensureServer: ensureServerForCommands, serverFile })
   if (args.command === 'watch') return runWatch(args, { ensureServer: ensureServerForCommands, serverFile })
   // No ensureServer passed on purpose — `server` is the one command that must never spawn one.
-  if (args.command === 'server') return runServer(args, { serverFile, probeServerImpl: probeServer })
+  if (args.command === 'server') return runServer(args, { serverFile, probeServerImpl: probeServer, opencodeService: readOpencodeService })
   // These act on every backend: opencode through the server, claude and copilot through their
   // adapters, so they still work for those two when opencode is missing or down.
   const all = { ensureServer: ensureServerForCommands, serverFile, backends: createProcessBackends() }
@@ -284,7 +289,7 @@ export const RESTORE_SCREEN = `${MOUSE_OFF}${RESET_INPUT_MODES}\x1b[?25h\x1b[?10
 
 async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = {}) {
   const rosterFile = defaultRosterFile()
-  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile })
+  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService })
   // The first connect runs on the normal screen, before the alternate one goes up: a cold opencode
   // boot or a fallback-port walk can take many seconds, which used to be a blank alternate screen,
   // and any warning ensureServer prints stays readable instead of vanishing with that screen. The

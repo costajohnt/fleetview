@@ -1,6 +1,6 @@
 import React from 'react'
 import { test, expect, vi, afterEach } from 'vitest'
-import { tick, waitFor, WAIT_MS } from './helpers.ts'
+import { showCaret, tick, waitFor, WAIT_MS } from './helpers.ts'
 import type { RosterClient } from '../src/backends/opencode/client.ts'
 import { render as inkRender } from 'ink-testing-library'
 import { execFileSync } from 'node:child_process'
@@ -27,9 +27,11 @@ const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '')
 const render = (...args: any[]) => {
   const instance = (inkRender as any)(...args)
   live.push(instance)
-  return { ...instance, lastFrame: () => stripAnsi(instance.lastFrame() ?? '') } as {
+  // rawFrame keeps the codes, for the caret assertions (helpers.ts showCaret) that need inverse video.
+  return { ...instance, lastFrame: () => stripAnsi(instance.lastFrame() ?? ''), rawFrame: () => instance.lastFrame() ?? '' } as {
     stdin: { write: (s: string) => void }
     lastFrame: () => string
+    rawFrame: () => string
     unmount: () => void
   }
 }
@@ -4627,34 +4629,34 @@ test('#177: a member synced in from roster.json stays removed after ^a', async (
 test('#134: Option+Arrow moves the caret by word in the dispatch input, plain arrows by character, and typing lands at the caret', async () => {
   const deps = makeDeps()
   const onAction = vi.fn()
-  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
+  const { stdin, lastFrame, rawFrame } = render(React.createElement(App, { ...deps, onAction }))
   await waitFor(() => lastFrame().includes('fix tests'))
   stdin.write('fix the parser')
   await waitFor(() => lastFrame().includes('fix the parser█'))
   stdin.write('\x1B[1;3D') // ⌥← in xterm modifier form (iTerm2, Ghostty, kitty, WezTerm)
-  await waitFor(() => lastFrame().includes('fix the █parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix the [p]arser'))
   stdin.write('\x1Bb') // ⌥← as ESC b (Terminal.app / iTerm2 default)
-  await waitFor(() => lastFrame().includes('fix █the parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix [t]he parser'))
   stdin.write('\x1B\x1B[D') // ⌥← as ESC ESC [ D (Terminal.app "Option as Meta")
-  await waitFor(() => lastFrame().includes('█fix the parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('[f]ix the parser'))
   stdin.write('\x1B[1;3D') // at the start it stays put
   await tick()
-  expect(lastFrame()).toContain('█fix the parser')
+  expect(showCaret(rawFrame())).toContain('[f]ix the parser')
   stdin.write('\x1B[1;3C') // ⌥→
-  await waitFor(() => lastFrame().includes('fix █the parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix [t]he parser'))
   stdin.write('\x1Bf') // ⌥→ as ESC f
-  await waitFor(() => lastFrame().includes('fix the █parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix the [p]arser'))
   stdin.write('\x1B[D') // plain ← steps one character
-  await waitFor(() => lastFrame().includes('fix the█ parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix the[ ]parser'))
   stdin.write('\x1B[C') // plain → with text moves the caret; it does not attach
-  await waitFor(() => lastFrame().includes('fix the █parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix the [p]arser'))
   expect(onAction.mock.calls.filter((c: any) => c[0].type === 'enter')).toEqual([])
   stdin.write('old ')
-  await waitFor(() => lastFrame().includes('fix the old █parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix the old [p]arser'))
   stdin.write('\x7f') // backspace removes the character before the caret
-  await waitFor(() => lastFrame().includes('fix the old█parser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix the old[p]arser'))
   stdin.write('\x1B[3~') // forward delete removes the character after it
-  await waitFor(() => lastFrame().includes('fix the old█arser'))
+  await waitFor(() => showCaret(rawFrame()).includes('fix the old[a]rser'))
   stdin.write('\x1B\x1B[C') // ⌥→ from the last word goes to the end
   await waitFor(() => lastFrame().includes('fix the oldarser█'))
   // Enter sends the text, not the caret.
@@ -4673,14 +4675,14 @@ test('#134: → on an empty input still attaches', async () => {
 
 test('#134: the rename dialog has the same caret and word motion', async () => {
   const deps = makeDeps()
-  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  const { stdin, lastFrame, rawFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
   stdin.write('\x12') // ^r opens rename on s1, prefilled with its title
   await waitFor(() => lastFrame().includes('Rename: fix tests█'))
   stdin.write('\x1B[1;3D')
-  await waitFor(() => lastFrame().includes('Rename: fix █tests'))
+  await waitFor(() => showCaret(rawFrame()).includes('Rename: fix [t]ests'))
   stdin.write('the ')
-  await waitFor(() => lastFrame().includes('Rename: fix the █tests'))
+  await waitFor(() => showCaret(rawFrame()).includes('Rename: fix the [t]ests'))
   stdin.write('\r')
   await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
   expect(deps.client.renameSession.mock.calls[0][1]).toBe('fix the tests')

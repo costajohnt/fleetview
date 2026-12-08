@@ -1,9 +1,9 @@
 import { test, expect, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { spawnServer, isServerHealthy, isAuthEnforced, probeServer } from '../src/backends/opencode/server-manager.ts'
+import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, readOpencodeService, startOpencodeService, makeEnsureServer } from '../src/backends/opencode/server-manager.ts'
 import { serverHome } from '../src/backends/opencode/client-v2.ts'
 import { homedir, tmpdir } from 'node:os'
-import { mkdtempSync, existsSync, closeSync } from 'node:fs'
+import { mkdtempSync, existsSync, closeSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // What a real `opencode serve` answers GET /project with — verified against opencode 1.18.5, which
@@ -430,4 +430,125 @@ test('probeServer presents the password on /api/info only to a 401 that is 2.x\'
     expect(await probeServer(server, v2 as any)).toBe('healthy')
   })
   expect(v2).toHaveBeenLastCalledWith('http://127.0.0.1:4900/api/info', expect.objectContaining({ headers: { authorization: expect.any(String) } }))
+})
+
+// opencode 2.x background service: fleetview reads opencode's own record and uses that server, so
+// sessions started from opencode's TUI tabs show live state in the roster and vice versa.
+
+function serviceFile(record: unknown) {
+  const state = mkdtempSync(join(tmpdir(), 'fv-svc-'))
+  mkdirSync(join(state, 'opencode'))
+  writeFileSync(join(state, 'opencode', 'service.json'), JSON.stringify(record))
+  return { XDG_STATE_HOME: state } as NodeJS.ProcessEnv
+}
+const live = () => ({ ok: true })
+const record = { id: 'x', version: '2.4.3', url: 'http://127.0.0.1:49374', pid: 4242, password: 'svc-pw' }
+const svc = { host: '127.0.0.1', port: 49374, pid: 4242, password: 'svc-pw', api: 2 }
+
+test('readOpencodeService reads opencode\'s service.json under XDG_STATE_HOME', () => {
+  expect(readOpencodeService(serviceFile(record), live)).toEqual(svc)
+})
+
+test('readOpencodeService refuses a record whose pid is not a live opencode serve', () => {
+  expect(readOpencodeService(serviceFile(record), () => ({ ok: false }))).toBeNull()
+})
+
+test('readOpencodeService never points the password off loopback or off http', () => {
+  expect(readOpencodeService(serviceFile({ ...record, url: 'http://example.com:49374' }), live)).toBeNull()
+  expect(readOpencodeService(serviceFile({ ...record, url: 'https://127.0.0.1:49374' }), live)).toBeNull()
+  expect(readOpencodeService(serviceFile({ ...record, password: undefined }), live)).toBeNull()
+})
+
+test('readOpencodeService is null with no record', () => {
+  expect(readOpencodeService({ XDG_STATE_HOME: mkdtempSync(join(tmpdir(), 'fv-svc-')) }, live)).toBeNull()
+})
+
+test('startOpencodeService starts the service on 2.x only', () => {
+  for (const [version, starts] of [['opencode v2.4.3', true], ['1.18.5', false], ['', false]] as const) {
+    const calls: string[][] = []
+    startOpencodeService(((cmd: string, args: string[]) => (calls.push(args), { stdout: version })) as any)
+    expect(calls.some((a) => a[0] === 'service' && a[1] === 'start')).toBe(starts)
+  }
+})
+
+const own = { host: '127.0.0.1', port: 4900, pid: 99, password: 'own-pw' }
+const ensureDeps = (over: Record<string, unknown> = {}) => ({
+  isServerHealthy: async () => true,
+  probeServer: async () => 'healthy',
+  isAuthEnforced: async () => true,
+  spawnServer: () => { throw new Error('should not spawn') },
+  saveServer: () => { throw new Error('should not save') },
+  identifyServer: () => ({ ok: true }),
+  serverFile: '/tmp/s.json',
+  ...over,
+})
+
+test('ensureServer uses a healthy opencode service, under its password and never saving it', async () => {
+  const env: NodeJS.ProcessEnv = { OPENCODE_PASSWORD: 'stale' }
+  const ensure = makeEnsureServer(ensureDeps({ env, opencodeService: () => svc }) as any)
+  expect(await ensure(own)).toEqual({ ok: true, server: svc })
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('svc-pw')
+  expect(env.OPENCODE_PASSWORD).toBeUndefined() // attach reads this name first
+})
+
+test('ensureServer keeps its own server when the user set a password', async () => {
+  const opencodeService = vi.fn(() => svc)
+  const env: NodeJS.ProcessEnv = { OPENCODE_SERVER_PASSWORD: 'user-pw' }
+  const ensure = makeEnsureServer(ensureDeps({ env, opencodeService }) as any)
+  expect((await ensure(own)).server.port).toBe(4900)
+  expect(opencodeService).not.toHaveBeenCalled()
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('user-pw')
+})
+
+test('ensureServer asks opencode to start its service once, then falls back to its own server', async () => {
+  const startService = vi.fn()
+  const ensure = makeEnsureServer(ensureDeps({ env: {}, opencodeService: () => null, startService }) as any)
+  expect((await ensure(own)).server.port).toBe(4900)
+  expect((await ensure(own)).server.port).toBe(4900)
+  expect(startService).toHaveBeenCalledOnce()
+})
+
+test('ensureServer falls back from a service that rejects its password, without writing server.json for it', async () => {
+  const env: NodeJS.ProcessEnv = {}
+  const saved: unknown[] = []
+  const probeServer = async (s: { port: number }) => (s.port === svc.port ? 'unauthorized' : 'healthy')
+  const ensure = makeEnsureServer(ensureDeps({ env, opencodeService: () => svc, probeServer, saveServer: (_f: string, s: unknown) => saved.push(s) }) as any)
+  expect((await ensure(own)).server.port).toBe(4900)
+  expect(saved).toEqual([])
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw') // the fallback adopted fleetview's own, not the service's
+})
+
+test('ensureServer stops presenting a service password once the service is gone', async () => {
+  // Each server answers only its own password, as the service and fleetview's own server do.
+  const env: NodeJS.ProcessEnv = {}
+  let service: typeof svc | null = svc
+  const warn = vi.fn()
+  const probeServer = async (s: { port: number }) => (env.OPENCODE_SERVER_PASSWORD === (s.port === svc.port ? 'svc-pw' : 'own-pw') ? 'healthy' : 'unauthorized')
+  const ensure = makeEnsureServer(ensureDeps({ env, warn, probeServer, opencodeService: () => service }) as any)
+  expect((await ensure(own)).server.port).toBe(svc.port)
+  service = null // `opencode service stop`, after the one start fleetview asks for was spent
+  expect((await ensure(own)).server.port).toBe(4900)
+  expect(warn).not.toHaveBeenCalled() // no "saved-over-user" warning about a password the user never set
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
+})
+
+test('a gone service\'s password never arms the private server fleetview spawns', async () => {
+  const env: NodeJS.ProcessEnv = {}
+  let service: typeof svc | null = svc
+  let up = false // fleetview's own server is down too, so this pass spawns one
+  const saved: { password?: string }[] = []
+  const ensure = makeEnsureServer(ensureDeps({
+    env,
+    pollMs: 0,
+    probeServer: async (s: { port: number }) => (s.port === svc.port || up ? 'healthy' : 'unreachable'),
+    spawnServer: () => ((up = true), 77),
+    saveServer: (_f: string, s: { password?: string }) => saved.push(s),
+    spawnSyncImpl: () => ({ stdout: 'opencode v2.4.3' }),
+    opencodeService: () => service,
+  }) as any)
+  await ensure(own)
+  service = null
+  expect((await ensure(own)).server).toMatchObject({ port: 4900, pid: 77, password: 'own-pw' })
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
+  expect(saved.at(-1)).toMatchObject({ pid: 77, password: 'own-pw' }) // recorded with the password it enforces
 })
