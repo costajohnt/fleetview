@@ -30,6 +30,7 @@ import { pickTarget, repoChoices, defaultProjectFromEnv } from './dispatch-targe
 import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
 import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
 import { fetchPullRequests, branchOf } from './pull-requests.ts'
+import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
 import { StatusBadge, usePulse } from './ui/status-badge.ts'
 import { asString, isRecord, isThenable } from './types.ts'
@@ -114,7 +115,7 @@ export function App({
   // continuously even when nothing changed.
   projectPollMs = 2000,
   // GitHub, not local: `gh pr list` per repository, against the user's API rate limit.
-  prPollMs = 30000,
+  prPollMs = PR_POLL_MS,
   // The two-press ^x window (stop, then delete). A prop so a test can let it lapse without racing
   // real time (M4).
   stopArmMs = 2000,

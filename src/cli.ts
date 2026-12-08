@@ -28,6 +28,8 @@ import { loadServer, saveServer, defaultServerFile, childEnv } from './registry.
 import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, OPENCODE_MISSING, adoptServerCredential, makeEnsureServer, looksLikeOpencodeServer, readOpencodeService, startOpencodeService } from './backends/opencode/server-manager.ts'
 import type { EnsureServer, ProbeState } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
+import { fetchPullRequests } from './pull-requests.ts'
+import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cache.ts'
 import { noteExit } from './paths.ts'
 import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
@@ -404,6 +406,9 @@ async function rosterLoop(
           serverFailReason: r.reason,
           seen,
           persistSeen: makePersistSeen({ seen, saveSeen, seenFile: defaultSeenFile() }),
+          // Shared across instances (pr-cache.ts): one gh call per repository per PR_POLL_MS, however
+          // many fleetviews are open.
+          fetchPullRequestsImpl: makeSharedPullRequests({ file: defaultPrCacheFile(), ttlMs: PR_POLL_MS, fetch: fetchPullRequests }),
           roster,
           // `--cwd` is what makes the dispatch target predictable: App's pickTarget prefers the
           // launch directory, and without this it can only ever be wherever fleetview was started.
