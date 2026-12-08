@@ -86,6 +86,24 @@ describe('move', () => {
     expect(move(atEnd('fix the parser'), 'word-left').cursor).toBe(8)
     expect(move({ text: 'fix the parser', cursor: 0 }, 'word-right').cursor).toBe(4)
   })
+  test('up and down keep the column across lines, clamped to a shorter line', () => {
+    const text = 'abcdef\nxy\nlonger line'
+    // caret after "abcd" (column 4) → line 2 is only 2 long, so its end; → line 3 at column 2
+    const down = move({ text, cursor: 4 }, 'down')
+    expect(down.cursor).toBe(text.indexOf('xy') + 2)
+    expect(move(down, 'down').cursor).toBe(text.indexOf('longer') + 2)
+    expect(move({ text, cursor: text.indexOf('longer') + 5 }, 'up').cursor).toBe(text.indexOf('xy') + 2)
+    expect(move({ text, cursor: text.indexOf('xy') + 1 }, 'up').cursor).toBe(1)
+  })
+  test('up on the first line goes to the start, down on the last line to the end', () => {
+    expect(move({ text: 'ab\ncd', cursor: 1 }, 'up').cursor).toBe(0)
+    expect(move({ text: 'ab\ncd', cursor: 4 }, 'down').cursor).toBe(5)
+    expect(move({ text: 'single', cursor: 3 }, 'down').cursor).toBe(6)
+  })
+  test('the column counts graphemes, so an emoji above is one step', () => {
+    const text = '👨‍👩‍👧b\nxyz'
+    expect(move({ text, cursor: text.length }, 'up').cursor).toBe(text.indexOf('b') + 1)
+  })
 })
 
 describe('editing at the caret', () => {

@@ -7,9 +7,10 @@ import type { HelpLine } from './view-types.ts'
 // `?` opens this, matching agent view's "Press `?` in agent view to see every shortcut in context."
 // Only reachable on an empty input — with text typed, `?` is just a character.
 const SHORTCUTS = [
-  ['↑ / ↓', 'move between rows'],
+  ['↑ / ↓', 'move between rows; with a prompt typed, move its caret (a filter keeps them on the rows)'],
   ['⏎', 'attach to the selected session, or dispatch if there is text in the input'],
-  ['⇧⏎ / ⌥⏎', 'dispatch and attach (opencode; claude/copilot: attach when done)'],
+  ['⌥⏎', 'dispatch and attach (opencode; claude/copilot: attach when done)'],
+  ['⇧⏎ / ^j', 'insert a newline in the input (⇧⏎ needs a kitty-protocol terminal)'],
   ['space', 'peek at the selected session (types a space when the input has text)'],
   ['1..9', 'in peek, answer the pending question with that choice'],
   ['y / a / d', 'in peek, allow once / always allow / deny a permission'],

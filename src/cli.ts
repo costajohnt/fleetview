@@ -43,7 +43,7 @@ import type { AttachEnd } from './pty-host.ts'
 // it, and so does the three-method stub the attach tests hand over. `RenderHandle` is Ink's render
 // result, narrowed to the one method the reclaim path calls (and nullable, because the same tests
 // pass null). Both are structural on purpose — nothing here should require the real thing.
-export type TerminalGate = { open(): unknown; close(): unknown; write(text: string): unknown; dispose?: () => void }
+export type TerminalGate = { open(prelude?: string): unknown; close(): unknown; write(text: string): unknown; dispose?: () => void }
 export type RenderHandle = { clear(): unknown } | null
 // The attach action as attachLoop takes it — AppAction's `enter` member without the tag, because the
 // tests drive the loop directly with just the identity.
@@ -386,6 +386,8 @@ async function rosterLoop(
     const out = gatedStdout(process.stdout, {
       mouse: process.stdout.isTTY && (process.env.FLEETVIEW_NO_MOUSE ?? process.env.ROOST_NO_MOUSE) !== '1',
       cursor: process.stdout.isTTY,
+      // Extended key reporting, so ⇧⏎ reaches the dispatch input as its own key (gated-stdout.ts).
+      keys: process.stdout.isTTY,
     })
     // `settle`, not `resolve`: node:path's `resolve` is in scope and the `--cwd` line below needs it.
     // Naming the executor's callback `resolve` shadowed it, so `--cwd` silently handed App
@@ -491,10 +493,13 @@ async function rosterLoop(
 // worth making for a screen clear.
 const CLEAR_SCREEN = '\x1b[2J\x1b[3J\x1b[H'
 
+// The reset rides in on open() rather than being written after it: it pops the kitty keyboard
+// stack, and open() is what pushes fleetview's own flag back. Written after, it would pop that fresh
+// push rather than whatever a killed child left, and ⇧⏎ would stop arriving as its own key after
+// the first attach or editor handover.
 function reclaimTerminal(out: TerminalGate, instance: RenderHandle) {
-  out.open()
+  out.open(RESET_INPUT_MODES)
   instance?.clear()
-  out.write(RESET_INPUT_MODES)
   out.write(CLEAR_SCREEN)
 }
 

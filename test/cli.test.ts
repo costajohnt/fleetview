@@ -1975,7 +1975,7 @@ const withEditor = async (script: any, fn: any) => {
   }
 }
 
-const fakeGate = () => ({ closed: 0, opened: 0, writes: [] as string[], close() { this.closed++ }, open() { this.opened++ }, write(chunk: string) { this.writes.push(chunk) } })
+const fakeGate = () => ({ closed: 0, opened: 0, preludes: [] as (string | undefined)[], writes: [] as string[], close() { this.closed++ }, open(prelude?: string) { this.opened++; this.preludes.push(prelude) }, write(chunk: string) { this.writes.push(chunk) } })
 
 test('editPrompt returns what the editor wrote, and hands the terminal back', async () => {
   const gate = fakeGate()
@@ -1990,8 +1990,10 @@ test('editPrompt returns what the editor wrote, and hands the terminal back', as
   // …and the screen is wiped through the gate, or Ink's next frame paints relative to wherever the
   // editor left the cursor and the editor's leftovers stay up around it (#5).
   // The input-mode resets ride along for the same reason: a child that owned the terminal may have
-  // left focus reporting or bracketed paste on (#20).
-  expect(gate.writes).toEqual(['\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[>4;0m\x1b[<u', '\x1b[2J\x1b[3J\x1b[H'])
+  // left focus reporting or bracketed paste on (#20). They go in as the gate's open() prelude, so
+  // the gate re-sends its own modes (the kitty keys flag the reset pops) after them.
+  expect(gate.preludes).toEqual(['\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[>4;0m\x1b[<u'])
+  expect(gate.writes).toEqual(['\x1b[2J\x1b[3J\x1b[H'])
 })
 
 test('editPrompt passes the current prompt in, and strips the trailing newline editors add', async () => {
