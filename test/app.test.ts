@@ -1912,6 +1912,9 @@ test('the selection follows a session that changes state group, so a late second
       { worktree: '/x/alpha', id: 's2', addedAt: 1 },
     ],
   }
+  // The rows run only by stream events; this fixture's server reports nothing running, so a
+  // reconcile tick inside the 2s arm window would (correctly) settle s2. Selection is the subject.
+  deps.projectPollMs = 60_000
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
@@ -4690,7 +4693,7 @@ test('#134: the rename dialog has the same caret and word motion', async () => {
 
 // Launch latency: rows must not wait on `gh pr list`, a network round trip per repository that
 // used to sit between listProjects and the first seed, holding every row behind GitHub.
-test('sessions render before the pull-request fetch settles, and the tick still waits for it', async () => {
+test('sessions render before the pull-request fetch settles, and a slow fetch is never doubled up', async () => {
   let release: () => void = () => {}
   const gate = new Promise<void>((r) => (release = r))
   const calls: string[] = []
@@ -4700,6 +4703,7 @@ test('sessions render before the pull-request fetch settles, and the tick still 
       ...deps,
       onAction: vi.fn(),
       projectPollMs: 20,
+      prPollMs: 0, // due on every tick: only the in-flight guard can hold the second round back
       branchOfImpl: () => 'opencode/fix',
       fetchPullRequestsImpl: async (dir: any) => {
         calls.push(dir)
@@ -4712,13 +4716,32 @@ test('sessions render before the pull-request fetch settles, and the tick still 
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
-  // Several 20ms intervals pass with gh still out: the tick has not ended, so no second round of
-  // gh calls piles up behind the first.
+  // Several ticks pass with gh still out, and none of them starts a second round.
   await new Promise((r) => setTimeout(r, 120))
   expect(calls).toEqual(['/x/alpha'])
+  expect(deps.client.listProjects.mock.calls.length).toBeGreaterThan(2) // the local tick kept going
   release()
   stdin.write(' ')
   await waitFor(() => lastFrame().includes('#77'))
+})
+
+test('the local tick runs often, the pull-request fetch only every prPollMs', async () => {
+  const calls: string[] = []
+  const deps = makeDeps()
+  render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      projectPollMs: 20,
+      prPollMs: 60_000,
+      fetchPullRequestsImpl: async (dir: any) => {
+        calls.push(dir)
+        return { prs: [], reason: null }
+      },
+    }),
+  )
+  await waitFor(() => deps.client.listProjects.mock.calls.length > 4)
+  expect(calls).toEqual(['/x/alpha'])
 })
 
 test('launch shows a loading line, not an empty roster, until the first listing lands', async () => {

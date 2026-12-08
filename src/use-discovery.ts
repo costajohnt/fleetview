@@ -43,6 +43,7 @@ export function useDiscovery({
   onAction,
   exit,
   projectPollMs,
+  prPollMs,
   initialBackend,
   backendRegistry,
   fetchPullRequestsImpl,
@@ -80,6 +81,8 @@ export function useDiscovery({
   onAction: (action: AppAction) => unknown
   exit: () => void
   projectPollMs: number
+  // How often the pull-request labels are re-fetched, on the projects tick but far less often.
+  prPollMs: number
   initialBackend: string
   backendRegistry: Record<string, Backend>
   fetchPullRequestsImpl: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
@@ -110,6 +113,8 @@ export function useDiscovery({
   useEffect(() => {
     let cancelled = false
     let polling = false
+    let prsInFlight = false
+    let prsAt = -Infinity // the first tick fetches; later ones wait out prPollMs
     let pendingReconnect = false
     let intervalId: ReturnType<typeof setInterval> | undefined
 
@@ -384,7 +389,6 @@ export function useDiscovery({
         return exit()
       }
       polling = true
-      let prs: Promise<void> | undefined
       flushSavedReplies.current() // anything queued by a failed peek reply gets another go
       // Before listProjects, not after: #43 ghosts a member whose worktree is in no project record,
       // and the listing is only fair evidence if it ran AFTER the member became known. Reading the
@@ -412,12 +416,21 @@ export function useDiscovery({
         // TTL bookkeeping. A poll is unavoidable rather than a shortcut — the label's colour encodes
         // CI state, and checks go green while the session sits idle, so no session event could ever
         // turn a row green.
-        // Started here but not awaited until the tick ends (finally, below): `gh pr list` is a
-        // network round trip per repository, seconds each, and awaiting it here held every
-        // session's first seed behind it — launch drew an empty roster until GitHub answered,
-        // for a label only peek shows. The tick still ends after it, so `polling` keeps one
-        // round of gh calls outstanding at a time.
-        prs = refreshPullRequests(fresh).catch(() => {})
+        // Never awaited, and throttled to prPollMs: the tick itself is a few local requests and
+        // runs every couple of seconds, but `gh pr list` is a GitHub API call per repository —
+        // seconds each, and billed against the user's GitHub rate limit, which their agents'
+        // own gh calls share. Awaiting it here once held every session's first seed behind it, so
+        // launch drew an empty roster until GitHub answered, for a label only peek shows.
+        // `prsInFlight` keeps one round of gh calls outstanding at a time.
+        if (!prsInFlight && Date.now() - prsAt >= prPollMs) {
+          prsInFlight = true
+          prsAt = Date.now()
+          void refreshPullRequests(fresh)
+            .catch(() => {})
+            .finally(() => {
+              prsInFlight = false
+            })
+        }
         const newOnes = fresh.filter((p) => !knownWorktrees.current.has(p.worktree))
         await Promise.all(newOnes.map((p) => seedAndStream(p.worktree)))
         // Rows exist now; PR labels and the backend/status passes below only refine them.
@@ -481,7 +494,6 @@ export function useDiscovery({
           if (!cancelled) setServerDown(true)
         }
       } finally {
-        await prs
         polling = false
       }
     }

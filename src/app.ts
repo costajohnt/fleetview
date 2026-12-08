@@ -70,6 +70,7 @@ type AppProps = {
   initialBackend?: string
   isolate?: boolean
   projectPollMs?: number
+  prPollMs?: number
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
@@ -105,7 +106,15 @@ export function App({
   initialBackend = DEFAULT_BACKEND,
   // false (FLEETVIEW_NO_ISOLATE=1) dispatches into the checkout instead of a per-session worktree.
   isolate = true,
-  projectPollMs = 30000,
+  // The local tick: projects, live-state reconcile, claude/copilot discovery, the roster re-read.
+  // All local (the opencode server, files on disk), so it runs often enough that anything the
+  // stream doesn't report — a project made outside fleetview, a session started in another
+  // terminal — shows up within a couple of seconds. Not 1s: every tick re-lists each worktree and
+  // the store notifies on every listing, so a shorter tick re-renders and rewrites seen.json
+  // continuously even when nothing changed.
+  projectPollMs = 2000,
+  // GitHub, not local: `gh pr list` per repository, against the user's API rate limit.
+  prPollMs = 30000,
   // The two-press ^x window (stop, then delete). A prop so a test can let it lapse without racing
   // real time (M4).
   stopArmMs = 2000,
@@ -752,6 +761,7 @@ export function App({
     onAction,
     exit,
     projectPollMs,
+    prPollMs,
     initialBackend,
     backendRegistry,
     fetchPullRequestsImpl,
