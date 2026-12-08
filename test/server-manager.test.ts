@@ -517,3 +517,38 @@ test('ensureServer falls back from a service that rejects its password, without 
   expect(saved).toEqual([])
   expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw') // the fallback adopted fleetview's own, not the service's
 })
+
+test('ensureServer stops presenting a service password once the service is gone', async () => {
+  // Each server answers only its own password, as the service and fleetview's own server do.
+  const env: NodeJS.ProcessEnv = {}
+  let service: typeof svc | null = svc
+  const warn = vi.fn()
+  const probeServer = async (s: { port: number }) => (env.OPENCODE_SERVER_PASSWORD === (s.port === svc.port ? 'svc-pw' : 'own-pw') ? 'healthy' : 'unauthorized')
+  const ensure = makeEnsureServer(ensureDeps({ env, warn, probeServer, opencodeService: () => service }) as any)
+  expect((await ensure(own)).server.port).toBe(svc.port)
+  service = null // `opencode service stop`, after the one start fleetview asks for was spent
+  expect((await ensure(own)).server.port).toBe(4900)
+  expect(warn).not.toHaveBeenCalled() // no "saved-over-user" warning about a password the user never set
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
+})
+
+test('a gone service\'s password never arms the private server fleetview spawns', async () => {
+  const env: NodeJS.ProcessEnv = {}
+  let service: typeof svc | null = svc
+  let up = false // fleetview's own server is down too, so this pass spawns one
+  const saved: { password?: string }[] = []
+  const ensure = makeEnsureServer(ensureDeps({
+    env,
+    pollMs: 0,
+    probeServer: async (s: { port: number }) => (s.port === svc.port || up ? 'healthy' : 'unreachable'),
+    spawnServer: () => ((up = true), 77),
+    saveServer: (_f: string, s: { password?: string }) => saved.push(s),
+    spawnSyncImpl: () => ({ stdout: 'opencode v2.4.3' }),
+    opencodeService: () => service,
+  }) as any)
+  await ensure(own)
+  service = null
+  expect((await ensure(own)).server).toMatchObject({ port: 4900, pid: 77, password: 'own-pw' })
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
+  expect(saved.at(-1)).toMatchObject({ pid: 77, password: 'own-pw' }) // recorded with the password it enforces
+})

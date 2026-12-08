@@ -646,8 +646,12 @@ export function makeEnsureServer({
   // takes one; reading the user's from env and the service's from its file is the upgrade.
   const userPassword = env.OPENCODE_SERVER_PASSWORD
   let startAsked = false
+  // The adopted service's password, so a pass that finds the service gone (stopped, restarted) drops
+  // it: left in env, ensure() would take it for the user's and arm or record a server with it.
+  let servicePassword: string | undefined
   const useService = async (): Promise<ServerRef | null> => {
     if (userPassword) return null
+    if (servicePassword && env.OPENCODE_SERVER_PASSWORD === servicePassword) dropPassword(env)
     let service = opencodeService()
     // Asked once per process: a service that will not start is not worth up to 30s every pass.
     if (!service && !startAsked) {
@@ -656,7 +660,7 @@ export function makeEnsureServer({
       service = opencodeService()
     }
     if (!service) return null
-    env.OPENCODE_SERVER_PASSWORD = service.password
+    env.OPENCODE_SERVER_PASSWORD = servicePassword = service.password
     delete env.OPENCODE_PASSWORD
     // Same pid-checked probe as any saved record; a no-op save, since the record is opencode's.
     const adopted = await adoptServerCredential(service, { probe: probeServer, isAuthEnforced, isOwnServer, serverFile, saveServerImpl: () => {}, env })
