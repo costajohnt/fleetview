@@ -2,7 +2,8 @@ import React from 'react'
 import { basename } from 'node:path'
 import { Box, Text } from 'ink'
 import { graphemes, truncateGraphemes, osc8, stripControl } from '../text-utils.ts'
-import { withCaret } from '../text-cursor.ts'
+import { caretParts } from '../text-cursor.ts'
+import { caretChildren } from './caret.ts'
 import { prStatus, prColor } from '../pull-requests.ts'
 import { permissionLabel, questionLabel, messageBody, errorLabel, isAbortError } from '../session-store.ts'
 import { theme } from './theme.ts'
@@ -272,10 +273,8 @@ export function Peek({
     truncated ? React.createElement(Text, { dimColor: true }, '…') : null,
     // The reply input is what makes peek more than a viewer: "Type a reply in the peek panel and
     // press Enter to send it to that session."
-    React.createElement(
-      Text,
-      { dimColor: reply.length === 0 },
-      reply.length === 0 ? '> █ reply · ! runs a shell command · ← back' : `> ${withCaret({ text: reply, cursor: replyCursor ?? reply.length })}`,
-    ),
+    reply.length === 0
+      ? React.createElement(Text, { dimColor: true }, '> █ reply · ! runs a shell command · ← back')
+      : React.createElement(Text, null, '> ', ...caretChildren(caretParts({ text: reply, cursor: replyCursor ?? reply.length }))),
   )
 }

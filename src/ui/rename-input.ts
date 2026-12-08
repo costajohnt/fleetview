@@ -1,7 +1,8 @@
 import React, { useState } from 'react'
 import { Text, useInput } from 'ink'
 import { stripEscapeResidue } from '../text-utils.ts'
-import { atEnd, backspaceAt, deleteForwardAt, insertAt, killToStart, killWordBack, motionOf, move, withCaret, type TextCursor } from '../text-cursor.ts'
+import { atEnd, backspaceAt, caretParts, deleteForwardAt, insertAt, killToStart, killWordBack, motionOf, move, type TextCursor } from '../text-cursor.ts'
+import { caretChildren } from './caret.ts'
 import { parseMouseEvents } from './mouse.ts'
 
 // The ^r rename prompt. App owns what a submitted title does; this only edits it.
@@ -26,5 +27,5 @@ export function RenameInput({ initial, onSubmit, onCancel }: { initial: string; 
       if (text) setEdit((s) => insertAt(s, text))
     }
   })
-  return React.createElement(Text, null, `Rename: ${withCaret(edit)} (⏎ save · esc cancel)`)
+  return React.createElement(Text, null, 'Rename: ', ...caretChildren(caretParts(edit)), ' (⏎ save · esc cancel)')
 }
