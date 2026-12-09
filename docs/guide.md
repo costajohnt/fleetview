@@ -47,8 +47,12 @@ The input at the bottom is always focused. Type a task, press ⏎, and a new ses
 Type another and you get a second session alongside the first, not a follow-up to it.
 
 The input decides what ⏎, space, `?` and the arrows mean: with text they act on the input, empty
-they act on the selected row (attach, peek, shortcuts, moving the selection). Sessions go to the directory fleetview was launched
-from when opencode already knows it as a project, otherwise to the selected row's project.
+they act on the selected row (attach, peek, shortcuts, moving the selection). Sessions go to the
+directory fleetview was launched from: the git repository it is inside, even one opencode has never
+seen (its first session registers it), or a directory named with `--cwd`. Launched from somewhere
+that is neither, such as `~`, they go to that directory only if opencode already knows it as a
+project, otherwise to `FLEETVIEW_DEFAULT_PROJECT`, then the selected row's project. Grouped by
+directory, the highlighted group wins over all of these.
 
 | Input | What it does |
 |---|---|
