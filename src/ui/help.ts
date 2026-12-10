@@ -49,7 +49,7 @@ const GRAMMAR = [
   ['/fork [p]', "copy the selected session's conversation to a new one; a prompt goes to the fork"],
   ['^t', 'pin or unpin the selected session — pinned sit in their own group on top, bold'],
   ['⇧↑ ⇧↓', "move the selected row within its group; the group's order sticks from then on"],
-  ['/exit', 'close fleetview'],
+  ['/exit', 'close fleetview (bare exit or quit works too)'],
 ]
 
 // fleetview has no agent-view equivalent: opencode tracks every project in one database, so sessions
