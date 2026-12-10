@@ -62,7 +62,7 @@ from when opencode already knows it as a project, otherwise to the selected row'
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |
 | `/fork [prompt]` | copies the selected session's conversation into a new one; a prompt goes to the fork |
-| `/exit` | closes fleetview |
+| `/exit` (or just `exit`) | closes fleetview. `/quit` and `quit` work too; with anything after them they are a prompt, not the command |
 
 `tab` applies the first `@` or `/` suggestion (on an empty input it types `@` to open the list).
 
