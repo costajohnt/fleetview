@@ -8,7 +8,7 @@ import { connectEvents } from './backends/opencode/event-mux.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND, NO_AGENT_CLI, resolveBackend } from './backends/index.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
-import { withMember, withoutMember, type Roster as RosterType } from './roster-store.ts'
+import { diffRoster, withMember, withoutMember, type Roster as RosterType, type RosterOp } from './roster-store.ts'
 import { Roster, flattenGroups, navigableRows } from './ui/roster.ts'
 import { DispatchInput, inputRows, INPUT_BOX_ROWS } from './ui/dispatch-input.ts'
 import { Header, headerRows } from './ui/header.ts'
@@ -62,9 +62,10 @@ type AppProps = {
   seen?: SeenMap
   persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
   roster?: RosterState
-  // `reload`/`adopt` are optional so any caller can pass a bare callback; only makePersistRoster's
-  // carries them, and without them the #44 external-member sync is simply off.
-  persistRoster?: ((roster: RosterState) => void) & { reload?: () => RosterState | null; adopt?: (members: RosterState['sessions']) => void }
+  // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
+  // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
+  // makePersistRoster's carries it, and without it the cross-instance roster sync is simply off.
+  persistRoster?: ((roster: RosterState, ops: RosterOp[]) => void) & { reload?: () => RosterState | null }
   initialModel?: ModelPair | null
   initialAgent?: string | null
   backends?: Record<string, Backend>
@@ -569,13 +570,18 @@ export function App({
   // Reads rosterRef.current, not the render-closure `rosterState` — a call site resuming after
   // an await (dispatch auto-add, browse-x prune, d-failure restore) otherwise mutates a stale
   // snapshot and clobbers any roster change that landed during the in-flight window (I1).
+  // Only what this change made is persisted: the ops are diffed from the two states here, so a pin
+  // of one member writes that member's `pinned` and nothing else — never this instance's possibly
+  // stale copy of members another instance has since edited or removed.
   const updateRoster = (updater: (prev: RosterState) => RosterState) => {
-    const updated = updater(rosterRef.current)
+    const before = rosterRef.current
+    const updated = updater(before)
     rosterRef.current = updated
     // A failed save must not throw through the Ink input handlers that call this (it would crash
-    // the TUI over a disk hiccup). The in-memory update stands; persist retries on the next change.
+    // the TUI over a disk hiccup). The in-memory update stands; persist keeps the ops and retries
+    // them on the next change.
     try {
-      persistRoster?.(updated)
+      persistRoster?.(updated, diffRoster(before, updated))
     } catch {
       flash("couldn't save roster — will retry on next change")
     }

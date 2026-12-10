@@ -156,8 +156,10 @@ the roster. That matters because the main list only shows sessions you dispatche
 or added yourself; removing one from the roster doesn't stop it. A member whose session has gone
 for good (deleted elsewhere, or its worktree removed) still gets a dim row under `completed` so
 `^x` can drop it, rather than becoming an invisible entry you can only clear by editing
-`roster.json`. A session dispatched with `fleetview bg` from another terminal joins a running
-roster on the next poll, without a restart.
+`roster.json`. Several fleetviews (and `fleetview bg`, `add`, `rm`) can share one roster: each
+writes only what it changed, and a running roster picks up the others' additions, removals, pins
+and reorders within a couple of seconds, without a restart. The grouping (`^s`) and folded groups
+stay per terminal while it runs; whichever was set last is what the next launch opens with.
 
 ![Browse: every opencode session grouped by project, with `[roster]` marking the ones on the main list](images/browse.png)
 

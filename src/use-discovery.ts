@@ -10,7 +10,7 @@ import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 import { ownershipKnown } from './backends/opencode/request.ts'
-import type { Roster } from './roster-store.ts'
+import type { Roster, RosterOp } from './roster-store.ts'
 import type { connectEvents } from './backends/opencode/event-mux.ts'
 
 // repoll keeps stale (vanished) projects in place — only union in what's fresh, never drop.
@@ -87,7 +87,7 @@ export function useDiscovery({
   backendRegistry: Record<string, Backend>
   fetchPullRequestsImpl: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
   branchOfImpl: (dir: string) => string | null
-  persistRoster?: ((roster: Roster) => void) & { reload?: () => Roster | null; adopt?: (members: Roster['sessions']) => void }
+  persistRoster?: ((roster: Roster, ops: RosterOp[]) => void) & { reload?: () => Roster | null }
   rosterRef: { current: Roster }
   setRosterState: (roster: Roster) => void
   seededProjectKeys: { current: Set<string> }
@@ -355,30 +355,34 @@ export function useDiscovery({
       setPullRequests({ byBranch: merged, branches, reasons })
     }
 
-    // #44: a `fleetview bg` dispatch from another terminal appends to roster.json and the running
-    // TUI never noticed — it read the file once at mount and holds membership in React state, so
-    // the session streamed fine in browse while its member row stayed invisible until restart.
-    // Re-read on the tick that already polls projects and union in what state lacks.
+    // Cross-instance roster sync. Every writer of roster.json writes only what it changed (see
+    // roster-store), so the file is the truth: other instances' additions (#44: a `fleetview bg`
+    // from another terminal), removals (another TUI's ^x) and field edits (a pin, a rank, a prompt)
+    // all replace this instance's members. It used to be additions-only, which is how a removal
+    // elsewhere got written straight back by this instance's next change.
     //
-    // Additions only. Removals are deliberately NOT synced: two instances would fight over deletes,
-    // and one instance's ^x would silently eat a membership the other is still using.
+    // Membership only: groupBy and collapsed stay this terminal's view while it runs (written to the
+    // file when changed, so they carry to the next launch) — flipping another terminal's grouping
+    // under its cursor would be the surprise, not the fix.
     //
-    // Nothing already in state is ever rewritten from disk — a pin, rank, prompt or collapse this
-    // instance just made stays exactly as it is, and groupBy/collapsed are never read at all. And
-    // nothing is persisted here: these members are on disk already. They are adopted instead (#177),
-    // once state holds them, so a later ^x of one is a removal here rather than a foreign member to keep.
-    const syncExternalMembers = () => {
-      const disk = persistRoster?.reload?.() // null when unchanged, unreadable, or not wired (tests)
+    // Nothing is persisted here, and nothing needs adopting: these members are on disk already, and
+    // a later ^x of one is an op like any other.
+    //
+    // Runs on the project poll (every couple of seconds), before its listProjects: #43 ghosts a
+    // member whose worktree is in no project record once a listing has completed, which is only
+    // fair if that listing ran AFTER the member became known. One sync point keeps that ordering
+    // unconditional, with no second timer needing to hold anything back.
+    const syncRoster = () => {
+      // null when unchanged, unreadable, or not wired (tests)
+      const disk = persistRoster?.reload?.()
       if (!disk) return
-      const have = new Set(rosterRef.current.sessions.map((m) => `${m.worktree}:${m.id}`))
-      const added = disk.sessions.filter((m) => !have.has(`${m.worktree}:${m.id}`))
-      if (added.length === 0) return
-      const next = { ...rosterRef.current, sessions: [...rosterRef.current.sessions, ...added] }
+      const sessions = disk.sessions
+      if (JSON.stringify(sessions) === JSON.stringify(rosterRef.current.sessions)) return
+      const next = { ...rosterRef.current, sessions }
       // The ref leads, as it does everywhere else in this effect (F1): updateRoster writes through
       // rosterRef.current, and a call site that fires before the state flush must see these members.
       rosterRef.current = next
       setRosterState(next)
-      persistRoster?.adopt?.(added)
     }
 
     const refreshProjects = async () => {
@@ -393,7 +397,7 @@ export function useDiscovery({
       // Before listProjects, not after: #43 ghosts a member whose worktree is in no project record,
       // and the listing is only fair evidence if it ran AFTER the member became known. Reading the
       // roster first makes that ordering unconditional.
-      syncExternalMembers()
+      syncRoster()
       try {
         // A claude/copilot session in a worktree fleetview made itself (use-dispatch) lives in no
         // project record, so the per-project loop below never reaches it: its membership, which
@@ -505,7 +509,7 @@ export function useDiscovery({
     const refreshLocal = async () => {
       if (polling) return
       polling = true
-      syncExternalMembers()
+      syncRoster()
       try {
         const dirs = [...new Set([...(cwd ? [cwd] : []), ...rosterRef.current.sessions.map((m) => m.worktree), ...knownWorktrees.current])]
         for (const d of dirs) knownWorktrees.current.add(d)
