@@ -224,20 +224,27 @@ Binding `left` to `app_exit` inherits that, which is exactly Claude Code agent v
 `←` on an empty prompt ends the attach client and drops you back on the fleetview roster, `←` with
 text in the prompt just moves the cursor.
 
-Add to your opencode config (`~/.config/opencode/opencode.json` or `.jsonc` — merge into an
-existing `keybinds` block rather than replacing it, keeping `app_exit`'s stock keys):
+The first time the roster opens with opencode installed, fleetview offers to set this up: it names the
+file, asks `[y/N]`, and remembers the answer, so it asks once. Say no and it never asks again.
+`fleetview setup` does it on request and `fleetview setup --undo` takes it back out;
+`FLEETVIEW_NO_SETUP_PROMPT=1` silences the offer. The edit is a one-line splice into
+`~/.config/opencode/opencode.jsonc` (or `opencode.json`, created if neither exists): comments and
+formatting stay as they were, a symlinked config is written through, and a file fleetview can't
+edit safely is left untouched with the snippet printed instead.
+
+To do it by hand, merge this into your opencode config, keeping any `keybinds` you already have:
 
 ```jsonc
 {
   "keybinds": {
-    "app_exit": "ctrl+c,ctrl+d,left"
+    "app_exit": "ctrl+c,ctrl+d,<leader>q,left"
   }
 }
 ```
 
-Then restart the opencode server (on opencode 2.x `opencode service restart`; on 1.x
-`fleetview server stop`, and the next fleetview start brings it back up) — the keybind is loaded by the **server**, not the attach client, so it takes effect on the
-next server start, not the next attach.
+It applies from the next attach on opencode 1.x (checked on 1.18.4, where the attach client reads
+it). If `←` still does nothing after setup, restart the opencode server — `opencode service restart`
+on 2.x, `fleetview server stop` on 1.x — since 2.x may read keybinds there instead.
 
 Two things to know. This changes standalone `opencode` too: `←` on an empty prompt there exits the
 app. And it only covers opencode sessions — for attached `claude`/`copilot` sessions there is no

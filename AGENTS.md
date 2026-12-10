@@ -25,20 +25,23 @@ Goal: while attached to a session, `←` on an **empty** prompt returns to the f
 can't see the prompt), so it is configured in opencode, whose keybind layer resolves keys by
 input context.
 
-1. Open the user's opencode config: `~/.config/opencode/opencode.json` or `opencode.jsonc`
-   (create `~/.config/opencode/opencode.json` if neither exists). Note `.jsonc` may contain
-   comments — edit carefully, don't round-trip it through a strict JSON parser.
-2. Merge — do not replace — this into it, keeping any existing `keybinds` entries and keeping
-   `app_exit`'s stock keys:
+1. Run `fleetview setup`. It adds `left` to `app_exit` in the user's opencode config
+   (`~/.config/opencode/opencode.jsonc` or `opencode.json`), keeping existing keybinds, comments and
+   formatting, and prints what it changed. `fleetview setup --undo` reverses it. The user is also
+   offered this once, interactively, the first time the roster opens, so if they already answered
+   that prompt `setup` is still the way to change the answer. `fleetview setup` exits 1 and edits
+   nothing when it can't safely edit the file — then do step 2 by hand.
+2. By hand (only if `setup` refused): merge — do not replace — this into the config, keeping any
+   existing `keybinds` entries and `app_exit`'s stock keys. `.jsonc` may contain comments, so edit
+   carefully and don't round-trip it through a strict JSON parser:
 
    ```json
-   { "keybinds": { "app_exit": "ctrl+c,ctrl+d,left" } }
+   { "keybinds": { "app_exit": "ctrl+c,ctrl+d,<leader>q,left" } }
    ```
 
-3. Restart the opencode server: on opencode 2.x `opencode service restart` (fleetview uses
-   opencode's background service); on 1.x `fleetview server stop`, then start `fleetview` once
-   (it respawns the server). The keybind is loaded by the **server**, not the attach client — editing
-   the config without a server restart changes nothing.
+3. It applies from the next attach on opencode 1.x (the attach client reads it). If it doesn't take
+   effect, restart the opencode server: on opencode 2.x `opencode service restart`; on 1.x
+   `fleetview server stop`, then start `fleetview` once (it respawns the server).
 4. Verify without a human: spawn `opencode attach <server-url> -s <session-id> --dir <dir>`
    under a pty, wait ~5s for the TUI, write `\x1b[D`, and confirm the process exits within a
    couple of seconds. With text typed first, the same key must NOT exit.

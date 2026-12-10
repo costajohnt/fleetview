@@ -31,6 +31,7 @@ import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { noteExit } from './paths.ts'
 import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
+import { offerBackArrow, runSetup } from './setup-offer.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import type { AppAction, AttachOutcome, AttachSibling, Backend, ServerRef } from './types.ts'
@@ -224,6 +225,7 @@ export async function main() {
   if (args.command === 'help') return console.log(USAGE)
   if (args.command === 'version') return console.log(VERSION)
 
+  if (args.command === 'setup') return runSetup({ undo: args.undo })
   if (args.command === 'bg') return runBg(args, { ensureServer: ensureServerForCommands, serverFile })
   if (args.command === 'add') return runAdd(args, { ensureServer: ensureServerForCommands, serverFile })
   if (args.command === 'answer') return runAnswer(args, { ensureServer: ensureServerForCommands, serverFile })
@@ -296,6 +298,10 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
   // status line only appears when the connect is slow enough to notice.
   const slow = process.stdout.isTTY ? setTimeout(() => process.stderr.write('fleetview: starting the opencode server…\n'), 300) : undefined
   const first = await ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER).finally(() => clearTimeout(slow))
+
+  // One-time offer to bind ← to "back to the roster" in opencode's config. Here, on the normal
+  // screen and before the alternate one goes up, because it asks a question and may print.
+  await offerBackArrow({ opencodeInstalled: !('reason' in first && first.reason === OPENCODE_MISSING) })
 
   // The roster owns the whole screen (alternate buffer), like every full-screen TUI: no shell
   // scrollback bleeding above the header, and quitting restores the terminal exactly as it was.

@@ -40,6 +40,8 @@ export const USAGE = `fleetview: one roster for opencode, claude and copilot ses
     --agent <name>               run as that subagent
     --model <provider/model>     override the model for this dispatch
     --exec                       treat the prompt as a shell command (a ! job)
+  fleetview setup                make ← on an empty opencode prompt return to the roster
+                                 (adds "left" to app_exit in opencode's config); --undo removes it
   fleetview server status        the opencode server fleetview talks to: host, port, pid, health
   fleetview server stop          stop that server (all sessions stop streaming until restart)
   fleetview --version            print the version (-v)
@@ -49,7 +51,7 @@ export const USAGE = `fleetview: one roster for opencode, claude and copilot ses
   OPENCODE_SERVER_PASSWORD and more, all listed in the reference:
   https://github.com/costajohnt/fleetview/blob/main/docs/reference.md`
 
-const SUBCOMMANDS = new Set(['attach', 'logs', 'stop', 'rm', 'ls', 'server', 'bg', 'add', 'answer', 'watch', 'status'])
+const SUBCOMMANDS = new Set(['attach', 'logs', 'stop', 'rm', 'ls', 'server', 'bg', 'add', 'answer', 'watch', 'status', 'setup'])
 
 export type ParsedArgs = {
   command: string
@@ -65,6 +67,7 @@ export type ParsedArgs = {
   model?: string
   backend?: string
   exec?: boolean
+  undo?: boolean
 }
 export type ParseResult = ParsedArgs | { error: string }
 
@@ -118,6 +121,10 @@ export function parseArgs(argv: string[] = []): ParseResult {
       out.exec = true
       continue
     }
+    if (arg === '--undo') {
+      out.undo = true
+      continue
+    }
     if (arg.startsWith('-')) return { error: `unknown option: ${arg}` }
     rest.push(arg)
   }
@@ -139,6 +146,8 @@ export function parseArgs(argv: string[] = []): ParseResult {
       const given = f === 'exec' ? out.exec === true : (out as Record<string, unknown>)[f] !== undefined
       if (given && !allowed.has(f)) return `--${f} is not valid for ${command === 'ui' ? 'the roster' : command}`
     }
+    // Unlike the five above, --undo is a bare switch with exactly one command that takes it.
+    if (out.undo && command !== 'setup') return `--undo is not valid for ${command === 'ui' ? 'the roster' : command}`
     return null
   }
 
@@ -171,6 +180,10 @@ export function parseArgs(argv: string[] = []): ParseResult {
     if (!reply) return { error: 'answer needs a reply: y, a, d, an option number, or text' }
     out.id = args[0]
     out.reply = reply
+    return out
+  }
+  if (name === 'setup') {
+    if (args.length > 0) return { error: 'setup takes no arguments (use --undo to reverse it)' }
     return out
   }
   if (name === 'status') {

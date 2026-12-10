@@ -237,3 +237,11 @@ test('#33: a usable prefix and a whole id both pass', () => {
 test('formatRow strips control bytes and keeps the row on one line', () => {
   expect(formatRow({ id: 'ses_1\x1b]0;pwned\x07', state: 'idle', name: 'a\nb', summary: 'c\x9bd' })).toBe('ses_1]0;pwned  idle      a b  — cd')
 })
+
+test('setup takes no arguments, and --undo is only for setup', () => {
+  expect(parseArgs(['setup'])).toMatchObject({ command: 'setup' })
+  expect(parseArgs(['setup', '--undo'])).toMatchObject({ command: 'setup', undo: true })
+  expect(parseArgs(['setup', 'now'])).toEqual({ error: 'setup takes no arguments (use --undo to reverse it)' })
+  expect(parseArgs(['ls', '--undo'])).toEqual({ error: '--undo is not valid for ls' })
+  expect(parseArgs(['--undo'])).toEqual({ error: '--undo is not valid for the roster' })
+})

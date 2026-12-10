@@ -19,6 +19,7 @@ screen-by-screen tour see the [guide](guide.md).
     fleetview rm <id>            delete it (keeps a worktree with uncommitted or unpushed work)
     fleetview bg "<prompt>"      dispatch a background session from the shell
                                  (--name, --agent, --model provider/model, --exec for a ! job)
+    fleetview setup [--undo]     make ← on an empty opencode prompt return to the roster
     fleetview server status      the opencode server: host, port, pid, health
     fleetview server stop        stop that server (sessions stop streaming until restart)
 
@@ -77,6 +78,7 @@ duplicate `id` (opencode's `ses_…` id is already `id`).
 | `FLEETVIEW_NO_ISOLATE=1` | dispatches edit the checkout directly instead of a per-session git worktree |
 | `FLEETVIEW_NO_ALT_SWITCH=1` | turn off `alt+1..9` quick-switch (recommended over SSH) |
 | `FLEETVIEW_BACK_ARROW=1` | make every `←` detach while attached, at the cost of that key inside the session (prefer the opencode `app_exit` keybind in the [guide](guide.md#-back-on-an-empty-prompt-recommended) for empty-prompt-only) |
+| `FLEETVIEW_NO_SETUP_PROMPT=1` | never offer the one-time `←`-back keybind setup at launch (`fleetview setup` still does it on request) |
 | `FLEETVIEW_NO_MOUSE=1` | turn off mouse handling entirely |
 | `FLEETVIEW_REDUCED_MOTION=1` | hold the working animation still |
 | `FLEETVIEW_CONFIG_DIR` | where `server.json` and `roster.json` live (default `~/.config/fleetview`) |
