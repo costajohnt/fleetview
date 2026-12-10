@@ -66,7 +66,7 @@ directory, the highlighted group wins over all of these.
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |
 | `/fork [prompt]` | copies the selected session's conversation into a new one; a prompt goes to the fork |
-| `/exit` | closes fleetview |
+| `/exit` (or just `exit`) | closes fleetview. `/quit` and `quit` work too; with anything after them they are a prompt, not the command |
 
 `tab` applies the first `@` or `/` suggestion (on an empty input it types `@` to open the list).
 
@@ -143,8 +143,8 @@ without skip-permissions, so it denies by default.
 ↑↓ move (rows and group headers; with a prompt typed, its caret — a filter keeps them on the rows unless it spans lines) · ⏎ attach, dispatch if there's text, or collapse a group
 header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
-caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·
-^s state/project grouping · ^t pin · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
+caret, ⌥← ⌥→ move it a word, ^a ^e to the start / end of the line) · ^z detach and come back ·
+^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
 again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
@@ -155,7 +155,7 @@ from, so it can't drift from this one.
 ![The shortcut list opened with ?, showing the key bindings and input grammar](images/help.png)
 
 Two keys are fleetview's own, with no agent-view equivalent: `^b` browses every opencode session,
-including ones started from opencode's own TUI, and `^a` adds or removes the selected one from
+including ones started from opencode's own TUI, and `^o` adds or removes the selected one from
 the roster. That matters because the main list only shows sessions you dispatched from fleetview
 or added yourself; removing one from the roster doesn't stop it. A member whose session has gone
 for good (deleted elsewhere, or its worktree removed) still gets a dim row under `completed` so
