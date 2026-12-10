@@ -92,6 +92,8 @@ describe('move', () => {
     // Already at an end: stays put rather than hopping to the neighbouring line.
     expect(move({ text, cursor: text.indexOf('two') }, 'line-start').cursor).toBe(text.indexOf('two'))
     expect(move({ text, cursor: 3 }, 'line-end').cursor).toBe(3)
+    // ⇧⏎ on an empty prompt leaves a leading newline; its empty first line starts at 0.
+    expect(move({ text: '\nabc', cursor: 0 }, 'line-start').cursor).toBe(0)
   })
   test('word motions use the word rules', () => {
     expect(move(atEnd('fix the parser'), 'word-left').cursor).toBe(8)

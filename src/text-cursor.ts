@@ -85,7 +85,8 @@ export const move = (s: TextCursor, motion: Motion): TextCursor => {
     // The current line's ends, not the whole text's: ⇧⏎ and `^j` make the prompt multi-line, and
     // readline and every textarea take ^a/^e to mean the line the caret is on.
     case 'line-start':
-      return { text: s.text, cursor: s.text.lastIndexOf('\n', cursor - 1) + 1 }
+      // Not lastIndexOf('\n', cursor - 1): at 0 that clamps to index 0 and finds a leading newline.
+      return { text: s.text, cursor: s.text.slice(0, cursor).lastIndexOf('\n') + 1 }
     case 'line-end': {
       const end = s.text.indexOf('\n', cursor)
       return { text: s.text, cursor: end < 0 ? s.text.length : end }
