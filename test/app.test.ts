@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createLocalWorktree, gitKindOf, localWorktreeRoot } from '../src/worktree.ts'
 import { App } from '../src/app.ts'
+import { launchDirectory } from '../src/dispatch-target.ts'
 import { makePersistRoster } from '../src/roster-store.ts'
 import { createOpencodeBackend } from '../src/backends/opencode/index.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
@@ -3947,6 +3948,58 @@ test('with no project at all, each route says so in its own words', async () => 
     expect(deps.client.createSession).not.toHaveBeenCalled()
     unmount()
   }
+})
+
+// A fresh opencode (or a repository it has never seen) used to leave a bare dispatch nowhere to go:
+// the launch directory only counted once opencode listed it, so this flashed "no opencode projects
+// discovered yet" until the user ran plain `opencode` there first. opencode registers a directory on
+// its first session, so the launch repository is a valid target as it is.
+test('launched inside a git repository opencode has never seen, a dispatch runs there instead of refusing', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'fleetview-launch-repo-'))
+  execFileSync('git', ['-C', repo, 'init', '-q'], { stdio: 'ignore' })
+  const cwd = join(repo, 'src')
+  mkdirSync(cwd)
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.resolve([]))
+  deps.client.listSessions = vi.fn(() => Promise.resolve([]))
+  deps.client.createWorktree = vi.fn(() => Promise.resolve({ name: 'do-a-thing', directory: '/wt/do-a-thing' }))
+  deps.roster = { groupBy: 'state', sessions: [] }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), cwd, launchDir: launchDirectory(cwd) }),
+  )
+  await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
+  await tick()
+  stdin.write('do a thing')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
+  expect(lastFrame()).not.toContain('no opencode projects discovered yet')
+  // The repository root, as opencode keys it, and isolated like any known repository would be.
+  expect(deps.client.createWorktree).toHaveBeenCalledWith('do-a-thing', repo)
+  expect(deps.client.createSession).toHaveBeenCalledWith({ agent: undefined, model: null }, '/wt/do-a-thing')
+  await waitFor(() => lastFrame().includes(`dispatched into ${basename(repo)}`))
+})
+
+// Not isolated (FLEETVIEW_NO_ISOLATE), nothing streams the launch directory yet: no project row has
+// named it, and the poll is up to an interval away. The dispatch has to start that stream itself.
+test('a dispatch into an unlisted launch directory streams it straight away', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'fleetview-launch-repo-'))
+  execFileSync('git', ['-C', repo, 'init', '-q'], { stdio: 'ignore' })
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.resolve([]))
+  deps.client.listSessions = vi.fn(() => Promise.resolve([]))
+  deps.roster = { groupBy: 'state', sessions: [] }
+  const { stdin } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), cwd: repo, launchDir: launchDirectory(repo), isolate: false }),
+  )
+  await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
+  await tick()
+  stdin.write('do a thing')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
+  expect(deps.client.createSession).toHaveBeenCalledWith({ agent: undefined, model: null }, repo)
+  expect(deps.connectEventsImpl).toHaveBeenCalledWith({ ...server, directory: repo }, expect.objectContaining({ onEvent: expect.any(Function) }))
 })
 
 test('a relist that fails after an opencode dispatch reports a stale list, not a failed dispatch', async () => {

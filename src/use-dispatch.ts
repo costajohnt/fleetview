@@ -165,6 +165,10 @@ export function useDispatch({
     },
     dropWorktree: async (directory, target) => (await client.removeWorktree?.(directory, target).then(() => true, () => false)) ?? false,
     async start(directory, text, _repo, created) {
+      // A launch directory opencode has never listed is not streaming yet, and the poll may not reach
+      // it for an interval (or ever, for a non-repository filed under `global`). A no-op for anything
+      // already streaming, which includes a worktree makeWorktree just made.
+      await streamProjectRef.current?.(directory)?.catch(() => {})
       const session = await client.createSession({ agent, model: dispatchModel }, directory)
       created()
       // opencode names the session itself once the first turn lands; until then the row would read

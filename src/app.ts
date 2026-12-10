@@ -74,6 +74,7 @@ type AppProps = {
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
   branchOfImpl?: (dir: string) => string | null
   cwd?: string
+  launchDir?: string
   defaultProject?: string
   worktreeSafetyImpl?: (dir: string, parentDir: string | null | undefined) => { removable: boolean; reason?: string | null }
   dirExistsImpl?: (dir: string) => boolean
@@ -113,6 +114,10 @@ export function App({
   fetchPullRequestsImpl = fetchPullRequests,
   branchOfImpl = branchOf,
   cwd = process.cwd(),
+  // The launch directory as a dispatch target even before opencode lists it — launchDirectory()'s
+  // answer, computed by cli.ts. Undefined (the default) keeps the old known-projects-only rule, which
+  // is what every test that doesn't pass it relies on: process.cwd() there is this repository.
+  launchDir,
   // #119: FLEETVIEW_DEFAULT_PROJECT, read here rather than deep in pickTarget so the environment is
   // touched once per mount and a test can pin a target without setting a variable on the process.
   defaultProject = defaultProjectFromEnv(),
@@ -777,6 +782,9 @@ export function App({
       named ??
       pickTarget({
         cwd,
+        // repoOf: launched from inside a session's worktree, a bare dispatch goes to its repository,
+        // never into that session's working copy.
+        launchDir: launchDir && repoOf(launchDir),
         projects: repoProjects,
         current: current && { ...current, projectKey: repoOf(current.projectKey) },
         groupBy: rosterState.groupBy,
