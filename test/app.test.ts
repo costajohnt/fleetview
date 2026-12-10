@@ -361,11 +361,11 @@ test('browse: ^x twice also prunes the ghost roster membership + persists (F1)',
   expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }))
 })
 
-test('main: ^a removes from roster only — session NOT deleted or stopped', async () => {
+test('main: ^o removes from roster only — session NOT deleted or stopped', async () => {
   const deps = makeDeps()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('\x01')
+  stdin.write('\x0f')
   // the removal has landed before the absence of a delete/stop is worth anything
   await waitFor(() => deps.persistRoster.mock.calls.some((c: any) => c[0].sessions.length === 0))
   await waitFor(() => lastFrame().includes('a session is asking you something'))
@@ -586,7 +586,7 @@ test('killing the selected last row clamps selection; Enter targets the remainin
   await waitFor(() => lastFrame().includes('second')) // #168: wait for the row, not a fixed tick
   stdin.write('\x1B[B') // down arrow → select s2 (last row)
   await tick()
-  stdin.write('\x01') // main: remove s2 from roster (not a hard delete)
+  stdin.write('\x0f') // main: remove s2 from roster (not a hard delete)
   await tick()
   stdin.write('\r')
   await waitFor(() => onAction.mock.calls.length > 0)
@@ -940,13 +940,13 @@ test('space in browse adds a non-member session to the roster and marks it; spac
   stdin.write('\x02')
   await waitFor(() => lastFrame().includes('fix tests')) // browse is showing the row
   expect(lastFrame()).not.toContain('[roster]')
-  stdin.write('\x01')
+  stdin.write('\x0f')
   await waitFor(() => deps.persistRoster.mock.calls.length > 0 && lastFrame().includes('[roster]'))
   expect(deps.persistRoster).toHaveBeenCalledWith(
     expect.objectContaining({ sessions: [expect.objectContaining({ worktree: '/x/alpha', id: 's1' })] }),
   )
   expect(lastFrame()).toContain('[roster]')
-  stdin.write('\x01')
+  stdin.write('\x0f')
   await waitFor(() => deps.persistRoster.mock.lastCall?.[0].sessions.length === 0)
   expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [] }))
   expect(lastFrame()).not.toContain('[roster]')
@@ -1047,12 +1047,12 @@ test('main footer lists the chords that fit; the rest live behind ?', async () =
   expect(lastFrame()).not.toContain('^s group')
 })
 
-test('browse footer shows ^a add/remove and back hint', async () => {
+test('browse footer shows ^o add/remove and back hint', async () => {
   const deps = makeDeps()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
   stdin.write('\x02')
-  await waitFor(() => lastFrame().includes('^a add/remove'))
+  await waitFor(() => lastFrame().includes('^o add/remove'))
   expect(lastFrame()).toContain('^b back')
 })
 
@@ -1061,9 +1061,9 @@ test('esc in browse returns to main', async () => {
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
   stdin.write('\x02')
-  await waitFor(() => lastFrame().includes('^a add/remove'))
+  await waitFor(() => lastFrame().includes('^o add/remove'))
   stdin.write('\x1B')
-  await waitFor(() => !lastFrame().includes('^a add/remove'))
+  await waitFor(() => !lastFrame().includes('^o add/remove'))
   expect(lastFrame()).toContain('^b browse') // the main footer, not a blank frame
 })
 
@@ -1298,9 +1298,9 @@ test('I1: a hanging delete does not resurrect a session removed from the roster 
   stdin.write('\x18') // delete session A — deleteSession hangs on gate.promise
   await waitFor(() => !lastFrame().includes('session A')) // optimistically removed already
 
-  // while A's delete is still in flight, remove session C from the roster only (^a, no delete)
+  // while A's delete is still in flight, remove session C from the roster only (^o, no delete)
   expect(lastFrame()).toContain('session C')
-  stdin.write('\x01')
+  stdin.write('\x0f')
   await waitFor(() => !lastFrame().includes('session C'))
   expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [] }))
 
@@ -2675,7 +2675,7 @@ test('ctrl+c still just clears a non-empty input', async () => {
 })
 
 // A subagent spawned since the last listing is unknown to the store, so its first session.status
-// mints a row that browse shows and ^a could adopt. listSessions is the only thing that learns
+// mints a row that browse shows and ^o could adopt. listSessions is the only thing that learns
 // what is a subagent, and it used to run only at first sight, on reconnect, and after a dispatch —
 // so on a healthy stream that row stayed until fleetview was restarted. The project poll now relists.
 test('the project poll relists sessions, so a subagent ghost is pruned within one interval', async () => {
@@ -4610,13 +4610,13 @@ test('#44: a member REMOVED from roster.json externally stays in the running TUI
 
 // #177: a member the sync brought in was never in makePersistRoster's `prev`, so removing it here
 // read as a foreign addition: the merge kept it on disk and the next poll tick synced it back.
-test('#177: a member synced in from roster.json stays removed after ^a', async () => {
+test('#177: a member synced in from roster.json stays removed after ^o', async () => {
   const { deps, file, writeExternally } = rosterFileDeps([])
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await tick()
   writeExternally([{ worktree: '/x/alpha', id: 'bg1', addedAt: 2 }])
   await waitFor(() => lastFrame().includes('bg dispatch'))
-  stdin.write('\x01')
+  stdin.write('\x0f')
   await waitFor(() => !JSON.parse(readFileSync(file, 'utf8')).sessions.length)
   await new Promise((r) => setTimeout(r, 150)) // several poll ticks: the sync must not bring it back
   expect(JSON.parse(readFileSync(file, 'utf8')).sessions).toEqual([])
@@ -4671,6 +4671,47 @@ test('#134: → on an empty input still attaches', async () => {
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
   await waitFor(() => lastFrame().includes('fix tests'))
   await pressUntil(stdin, '\x1B[C', () => onAction.mock.calls.some((c: any) => c[0].type === 'enter'))
+})
+
+// ^a / ^e are the readline line keys in the dispatch prompt — and ^a no longer removes the selected
+// row from the roster, which is what a reflexive press used to do mid-sentence.
+test('^a / ^e move the dispatch caret to the start / end, and leave the roster alone', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('middle')
+  await waitFor(() => lastFrame().includes('middle█'))
+  stdin.write('\x01') // ^a
+  await tick()
+  stdin.write('start ')
+  await tick()
+  stdin.write('\x05') // ^e
+  await tick()
+  stdin.write(' end')
+  await waitFor(() => lastFrame().includes('start middle end█'))
+  expect(lastFrame()).toContain('fix tests') // the selected row is still on the roster
+  stdin.write('\r')
+  await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
+  expect(deps.client.promptAsync.mock.calls[0][1]).toBe('start middle end')
+})
+
+test('^a / ^e move the caret in the rename dialog too', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\x12') // ^r opens rename on s1, prefilled with its title
+  await waitFor(() => lastFrame().includes('Rename: fix tests█'))
+  stdin.write('\x01') // ^a
+  await tick()
+  stdin.write('please ')
+  await tick()
+  stdin.write('\x05') // ^e
+  await tick()
+  stdin.write(' now')
+  await waitFor(() => lastFrame().includes('Rename: please fix tests now█'))
+  stdin.write('\r')
+  await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
+  expect(deps.client.renameSession.mock.calls[0][1]).toBe('please fix tests now')
 })
 
 test('#134: the rename dialog has the same caret and word motion', async () => {
