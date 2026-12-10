@@ -11,7 +11,7 @@ import { DEFAULT_BACKEND } from './backends/index.ts'
 import { loadServer, childEnv } from './registry.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
-import { loadRoster, saveRoster, withRosterLock, defaultRosterFile } from './roster-store.ts'
+import { loadRoster, saveRoster, commitRosterOps, defaultRosterFile } from './roster-store.ts'
 import { createStore, memberTitle, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
@@ -194,16 +194,12 @@ export async function runBg(
   if (args.name) await client.renameSession(session.id, args.name, dir)
   if (args.exec) await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
   else await client.promptAsync(session.id, args.prompt ?? '', dir)
-  // #106: locked, because a running TUI persisting a pin or a TTL clean at this moment reads the
-  // pre-append file and renames its own merge over ours — the dispatched session keeps running
-  // server-side but leaves the roster for good. Same lock makePersistRoster takes.
-  withRosterLock(rosterFile, () => {
-    const roster = loadRosterImpl(rosterFile)
-    // Same membership shape App writes: shell flag drives the job auto-clean, prompt feeds the
-    // any-URL filter.
-    roster.sessions.push({ worktree: dir, id: session.id, addedAt: now(), ...(args.exec ? { shell: true } : {}), prompt: (args.prompt ?? '').slice(0, 2000) })
-    saveRosterImpl(rosterFile, roster)
-  })
+  // #106: one locked add op, the same write path a running TUI's persist takes — so a pin or a TTL
+  // clean there at this moment can neither drop this append nor be clobbered by it.
+  // Same membership shape App writes: shell flag drives the job auto-clean, prompt feeds the
+  // any-URL filter.
+  const member = { worktree: dir, id: session.id, addedAt: now(), ...(args.exec ? { shell: true } : {}), prompt: (args.prompt ?? '').slice(0, 2000) }
+  commitRosterOps(rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   log(`${session.id}  ${args.exec ? '!' : ''}${(args.prompt ?? '').slice(0, 60)}`)
 }
 
@@ -311,11 +307,7 @@ export async function runRm(
   // here are swallowed — the delete already succeeded.
   const prune = () => {
     try {
-      withRosterLock(rosterFile, () => {
-        const roster = loadRoster(rosterFile)
-        const kept = roster.sessions.filter((m) => !(m.worktree === found.worktree && m.id === found.id))
-        if (kept.length !== roster.sessions.length) saveRoster(rosterFile, { ...roster, sessions: kept })
-      })
+      commitRosterOps(rosterFile, [{ op: 'remove', worktree: found.worktree, id: found.id }])
     } catch {}
   }
   if (!found.opencode) {
@@ -412,16 +404,9 @@ export async function runAdd(
   const found = await resolveSession(args.id, ensureServer, serverFile, createClient, error, setExitCode, rosterFile)
   if (!found) return
   const { session, worktree } = found
-  // #106: the already-on-the-roster check and the append are one read-modify-write, so they hold
-  // the lock together — checking outside it would let two `add`s of the same id both see "absent"
-  // and write the member twice.
-  const added = withRosterLock(rosterFile, () => {
-    const roster = loadRosterImpl(rosterFile)
-    if (roster.sessions.some((s) => s.worktree === worktree && s.id === session.id)) return false
-    roster.sessions.push({ worktree, id: session.id, addedAt: now() })
-    saveRosterImpl(rosterFile, roster)
-    return true
-  })
+  // #106: the already-on-the-roster check and the append are one locked add op — an add of a member
+  // already present changes nothing and writes nothing, so two `add`s of the same id make one row.
+  const added = commitRosterOps(rosterFile, [{ op: 'add', member: { worktree, id: session.id, addedAt: now() } }], { load: loadRosterImpl, save: saveRosterImpl })
   log(added ? `added ${session.id}` : `${session.id} is already on the roster`)
 }
 

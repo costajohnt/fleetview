@@ -8,7 +8,7 @@ import { connectEvents } from './backends/opencode/event-mux.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND, NO_AGENT_CLI, resolveBackend } from './backends/index.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
-import { withMember, withoutMember, type Roster as RosterType } from './roster-store.ts'
+import { diffRoster, withMember, withoutMember, type Roster as RosterType, type RosterOp } from './roster-store.ts'
 import { Roster, flattenGroups, navigableRows } from './ui/roster.ts'
 import { DispatchInput, inputRows, INPUT_BOX_ROWS } from './ui/dispatch-input.ts'
 import { Header, headerRows } from './ui/header.ts'
@@ -30,7 +30,9 @@ import { pickTarget, repoChoices, defaultProjectFromEnv } from './dispatch-targe
 import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
 import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
 import { fetchPullRequests, branchOf } from './pull-requests.ts'
+import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
+import { StatusBadge, usePulse } from './ui/status-badge.ts'
 import { asString, isRecord, isThenable } from './types.ts'
 import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, Project, PullRequest, SeedChain, ServerRef, StreamProject } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -60,15 +62,17 @@ type AppProps = {
   seen?: SeenMap
   persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
   roster?: RosterState
-  // `reload`/`adopt` are optional so any caller can pass a bare callback; only makePersistRoster's
-  // carries them, and without them the #44 external-member sync is simply off.
-  persistRoster?: ((roster: RosterState) => void) & { reload?: () => RosterState | null; adopt?: (members: RosterState['sessions']) => void }
+  // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
+  // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
+  // makePersistRoster's carries it, and without it the cross-instance roster sync is simply off.
+  persistRoster?: ((roster: RosterState, ops: RosterOp[]) => void) & { reload?: () => RosterState | null }
   initialModel?: ModelPair | null
   initialAgent?: string | null
   backends?: Record<string, Backend>
   initialBackend?: string
   isolate?: boolean
   projectPollMs?: number
+  prPollMs?: number
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
@@ -104,7 +108,15 @@ export function App({
   initialBackend = DEFAULT_BACKEND,
   // false (FLEETVIEW_NO_ISOLATE=1) dispatches into the checkout instead of a per-session worktree.
   isolate = true,
-  projectPollMs = 30000,
+  // The local tick: projects, live-state reconcile, claude/copilot discovery, the roster re-read.
+  // All local (the opencode server, files on disk), so it runs often enough that anything the
+  // stream doesn't report — a project made outside fleetview, a session started in another
+  // terminal — shows up within a couple of seconds. Not 1s: every tick re-lists each worktree and
+  // the store notifies on every listing, so a shorter tick re-renders and rewrites seen.json
+  // continuously even when nothing changed.
+  projectPollMs = 2000,
+  // GitHub, not local: `gh pr list` per repository, against the user's API rate limit.
+  prPollMs = PR_POLL_MS,
   // The two-press ^x window (stop, then delete). A prop so a test can let it lapse without racing
   // real time (M4).
   stopArmMs = 2000,
@@ -251,6 +263,9 @@ export function App({
   // the second ghost arm below needs — an unreachable server never completes one, so F1's offline
   // protection survives untouched.
   const projectsListed = useRef(false)
+  // State, not the ref above: it drives a render. False until discovery's first round has seeded
+  // what it found, so launch reads "loading sessions…" rather than an empty roster that looks final.
+  const [listed, setListed] = useState(false)
   const knownSandboxes = useRef(new Map<string, string>()) // every worktree ever listed in a project's `sandboxes` -> its repo (#22)
   // onEvent below is captured once by the mount-only discovery effect, so it can't read fresh
   // rosterState from a render closure — this ref is the escape hatch (F1).
@@ -543,6 +558,11 @@ export function App({
   // State grouping always draws its three-category skeleton (each with a "no items" placeholder),
   // so it is never "empty" — the single-line hint is only for project grouping and browse.
   const isMainEmpty = view === 'main' && flat.length === 0 && rosterState.groupBy !== 'state'
+  // Before discovery's first round lands, no rows means "not looked yet". Drawn in place of both the
+  // empty hint and the state skeleton, whose "no items" placeholders would otherwise read as a final
+  // answer for the seconds a cold server takes to list. Any row that arrives early wins.
+  const isLoading = !listed && flat.length === 0
+  const loadingFrame = usePulse(isLoading)
 
   // Plain (non-updater) setState so the persist call runs synchronously in program order —
   // React's setState-updater form defers execution to reconciliation, which reordered
@@ -550,13 +570,18 @@ export function App({
   // Reads rosterRef.current, not the render-closure `rosterState` — a call site resuming after
   // an await (dispatch auto-add, browse-x prune, d-failure restore) otherwise mutates a stale
   // snapshot and clobbers any roster change that landed during the in-flight window (I1).
+  // Only what this change made is persisted: the ops are diffed from the two states here, so a pin
+  // of one member writes that member's `pinned` and nothing else — never this instance's possibly
+  // stale copy of members another instance has since edited or removed.
   const updateRoster = (updater: (prev: RosterState) => RosterState) => {
-    const updated = updater(rosterRef.current)
+    const before = rosterRef.current
+    const updated = updater(before)
     rosterRef.current = updated
     // A failed save must not throw through the Ink input handlers that call this (it would crash
-    // the TUI over a disk hiccup). The in-memory update stands; persist retries on the next change.
+    // the TUI over a disk hiccup). The in-memory update stands; persist keeps the ops and retries
+    // them on the next change.
     try {
-      persistRoster?.(updated)
+      persistRoster?.(updated, diffRoster(before, updated))
     } catch {
       flash("couldn't save roster — will retry on next change")
     }
@@ -577,6 +602,14 @@ export function App({
     }, ms)
   }, [])
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
+  // The same line without a timeout, for work in flight: a dispatch says what it is doing until
+  // its own confirmation or failure flash replaces it (or null clears it). A timer would blank it
+  // mid-step on a slow worktree, which is exactly the silence it exists to fill.
+  const progress = useCallback((message: string | null) => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = null
+    setNotice(message)
+  }, [])
 
   // Attaching no longer ends fleetview. The host runs `opencode attach` in a child PTY and hands back
   // a promise that settles on detach, so this component stays mounted — streams included — and
@@ -735,6 +768,7 @@ export function App({
     onAction,
     exit,
     projectPollMs,
+    prPollMs,
     initialBackend,
     backendRegistry,
     fetchPullRequestsImpl,
@@ -751,6 +785,7 @@ export function App({
     flushSavedReplies,
     setOfflineProjects,
     setServerDown,
+    setListed,
     setProjects,
     setPullRequests,
     onSessionDeleted: (directory, id) => updateRoster((prev) => withoutMember(prev, directory, id)),
@@ -803,6 +838,7 @@ export function App({
     input,
     setInput,
     flash,
+    progress,
     attach,
     expandPastes,
     dispatchTarget,
@@ -1075,6 +1111,13 @@ export function App({
           canAnswer: capabilitiesOf(peekTarget).questions,
           backend: peekTarget.backend ?? backendNameOf(peekTarget),
         })
+      : isLoading
+        ? React.createElement(
+            Box,
+            null,
+            React.createElement(StatusBadge, { status: 'running', frame: loadingFrame }),
+            React.createElement(Text, { dimColor: true }, ' loading sessions…'),
+          )
       : isMainEmpty
         ? React.createElement(Text, { dimColor: true }, 'no sessions yet — type a task below and press ⏎')
         : React.createElement(Roster, {

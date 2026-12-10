@@ -49,6 +49,9 @@ export function useDispatch({
   input,
   setInput,
   flash,
+  // Sticky notice for the steps between Enter and the confirmation: the prompt clears at once, and
+  // without this the seconds a worktree and session take to make read as nothing happening.
+  progress = () => {},
   attach,
   // Display placeholders back to what was actually pasted, and where a dispatch lands — both
   // stay in App (the paste buffer belongs to the input handler, the target resolution to the
@@ -82,6 +85,7 @@ export function useDispatch({
   input: string
   setInput: (value: string | ((current: string) => string)) => void
   flash: (message: string, ms?: number) => void
+  progress?: (message: string | null) => void
   attach: (row: AttachTarget, notice?: string) => void
   expandPastes: (text: string) => string
   dispatchTarget: (repo?: string) => string | undefined
@@ -273,12 +277,15 @@ export function useDispatch({
     // isolate=false (FLEETVIEW_NO_ISOLATE) skips the worktree entirely — the session edits the
     // checkout directly, agent view's `bgIsolation: "none"`. Isolation stays the default.
     const wantIsolation = shouldIsolate(target, projects, parents)
+    const into = `${basename(target) || target}${route.on}`
+    const step = (what: string) => progress(`dispatching into ${into} — ${what}…`)
     let directory = target
     let isolated = false
     let refused = ''
     let worktreeRemoved = false
     try {
       if (isolate && wantIsolation) {
+        step('creating worktree')
         try {
           directory = await route.makeWorktree(target, text)
           isolated = true
@@ -293,6 +300,7 @@ export function useDispatch({
           refused = isolationFailure(e, target)
         }
       }
+      step('starting session')
       const id = await route.start(directory, text, isolated ? target : undefined, (running = false) => {
         created = true
         dispatched ||= running
@@ -317,10 +325,13 @@ export function useDispatch({
       // it couldn't be made (a warning).
       const why = isolated || !wantIsolation ? '' : isolate ? notIsolated(refused) : 'isolation off, it edits the checkout'
       const when = thenAttach && !attachNow ? '; attach when it finishes' : ''
-      const said = `dispatched into ${basename(target) || target}${route.on}${when}${why ? ` — ${why}` : ''}`
+      const said = `dispatched into ${into}${when}${why ? ` — ${why}` : ''}`
       // #204: an attach takes the screen, so the warning waits for the return to the roster rather
       // than flashing unseen behind it. A plain confirmation isn't worth one there.
-      if (attachNow) attach({ id, projectKey: directory }, why ? said : undefined)
+      if (attachNow) {
+        progress(null) // the attach takes the screen; a progress line left behind would greet the return
+        attach({ id, projectKey: directory }, why ? said : undefined)
+      }
       else flash(said, why || when ? 5000 : undefined)
     } catch {
       // The worktree was made for this session and nothing else: with no session in it, nothing
