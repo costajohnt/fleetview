@@ -60,7 +60,8 @@ type AppProps = {
   serverFailReason?: string
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
-  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
+  // Returns false when it chose not to write (so the snapshot is retried); anything else is written.
+  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
   roster?: RosterState
   // `reload`/`adopt` are optional so any caller can pass a bare callback; only makePersistRoster's
   // carries them, and without them the #44 external-member sync is simply off.
@@ -316,9 +317,18 @@ export function App({
   useEffect(() => {
     if (!persistSeen) return
     let timer: ReturnType<typeof setTimeout> | null = null
+    // What the last write carried. The store notifies on every listing, changed or not, so without
+    // this an idle roster rewrote seen.json once a second for nothing. The live project keys are
+    // part of it: they decide which entries a write may prune, so a change in them is a change.
+    let written: string | null = null
     const flush = () => {
       timer = null
-      persistSeen(store.snapshot(), [...seededProjectKeys.current])
+      const snapshot = store.snapshot()
+      const liveKeys = [...seededProjectKeys.current]
+      const signature = JSON.stringify([snapshot, liveKeys])
+      if (signature === written) return
+      // `false` is a writer saying it skipped (the file's lock was held): the snapshot is still owed.
+      if (persistSeen(snapshot, liveKeys) !== false) written = signature
     }
     const unsubscribe = store.subscribe(() => {
       if (timer) return

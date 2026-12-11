@@ -103,7 +103,8 @@ export function makePersistSeen({
       if (live.has(projectKey) && !(key in snap)) continue // project listed fresh; key vanished → session gone, prune it
       base[key] = value
     }
-    return saveSeen(seenFile, { ...base, ...snap })
+    saveSeen(seenFile, { ...base, ...snap })
+    return true
   }
 }
 
