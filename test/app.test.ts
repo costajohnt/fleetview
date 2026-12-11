@@ -678,7 +678,7 @@ test('a seen.json deleted or emptied under an idle instance is rewritten within 
   const file = seenTmp()
   const deps = makeDeps()
   deps.client.listSessions = fixedListing()
-  const persistSeen = makePersistSeen({ seen: {}, saveSeen, seenFile: file })
+  const persistSeen = makePersistSeen({ saveSeen, seenFile: file })
   render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20, seenRefreshMs: 1200 }))
   const has = () => existsSync(file) && '/x/alpha:s1' in loadSeen(file)
   await waitFor(has, 4000)
@@ -695,7 +695,7 @@ test('two instances sharing seen.json settle: an unchanged snapshot is not rewri
   const instance = () => {
     const deps = makeDeps()
     deps.client.listSessions = fixedListing()
-    const persistSeen = makePersistSeen({ seen: {}, saveSeen: saves, seenFile: file })
+    const persistSeen = makePersistSeen({ saveSeen: saves, seenFile: file })
     render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20, seenRefreshMs: 60_000 }))
   }
   instance()
