@@ -1867,7 +1867,8 @@ test('persistSeen skips the save instead of waiting while another instance holds
   writeFileSync(`${file}.lock`, '') // a live holder: fresh mtime
   const sleep = vi.spyOn(Atomics, 'wait')
   try {
-    makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })
+    // false tells App the snapshot is still owed, so it offers it again rather than recording it as written
+    expect(makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })).toBe(false)
     expect(sleep).not.toHaveBeenCalled()
   } finally {
     sleep.mockRestore()
@@ -1881,7 +1882,7 @@ test('persistSeen breaks a stale lock, saves, and leaves no lock behind', () => 
   writeFileSync(`${file}.lock`, '')
   const old = (Date.now() - 60_000) / 1000
   utimesSync(`${file}.lock`, old, old)
-  makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })
+  expect(makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })).toBe(true)
   expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 9, hasRun: true } })
   expect(existsSync(`${file}.lock`)).toBe(false)
 })

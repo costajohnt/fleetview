@@ -629,6 +629,43 @@ test('seen map prewarms done status on mount; persistSeen called with snapshot',
   expect(snap['/x/alpha:s1']).toEqual({ updated: 0, hasRun: true, stopped: false })
 })
 
+// The store notifies on every listing whether or not anything changed, and the poll lists every
+// tick here; once the snapshot has settled it must not be written again.
+test('persistSeen is not called again while the snapshot is unchanged', async () => {
+  const deps = makeDeps()
+  // A fixed `updated`: the default fixture stamps Date.now(), which is a different snapshot every listing.
+  deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 1 } }]))
+  const persistSeen = vi.fn()
+  render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20 }))
+  await waitFor(() => persistSeen.mock.calls.length > 0)
+  await new Promise((r) => setTimeout(r, 2000)) // the seed lands and the snapshot settles
+  const settled = persistSeen.mock.calls.length
+  const polls = deps.client.listSessions.mock.calls.length
+  // Several flush windows (1s each) of listings that change nothing.
+  await new Promise((r) => setTimeout(r, 2500))
+  expect(deps.client.listSessions.mock.calls.length).toBeGreaterThan(polls + 10)
+  expect(persistSeen).toHaveBeenCalledTimes(settled)
+})
+
+// A writer that skipped (its lock was held) has not written: the snapshot is offered again even
+// though it has not changed since.
+test('persistSeen is retried when the writer reports it skipped', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 1 } }]))
+  let skip = true
+  const persistSeen = vi.fn(() => !skip)
+  render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20 }))
+  await new Promise((r) => setTimeout(r, 2500)) // settled, and every offer so far was skipped
+  const skipped = persistSeen.mock.calls.length
+  expect(skipped).toBeGreaterThan(1) // retried, not recorded as written
+  skip = false
+  await waitFor(() => persistSeen.mock.calls.length > skipped, 3000)
+  await new Promise((r) => setTimeout(r, 1500))
+  const written = persistSeen.mock.calls.length
+  await new Promise((r) => setTimeout(r, 2500))
+  expect(persistSeen).toHaveBeenCalledTimes(written) // written, and unchanged since
+})
+
 // #176: the first ^x stops, the second deletes. A first ^x on a finished row that is never confirmed
 // must leave its result alone, not relabel it `stopped` (persisted, and outranking done).
 test('a first ^x on a finished row does not relabel it stopped', async () => {

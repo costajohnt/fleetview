@@ -101,8 +101,9 @@ export function makePersistSeen({
   // eligible for pruning, so an offline project's watermarks survive untouched.
   // Skipped, not waited for, when another instance holds the lock: seen.json is disposable (watermarks
   // fleetview rebuilds by watching) and this runs on the render thread, where waiting out a crashed
-  // holder's lock would freeze the UI for seconds. The next listing writes the same snapshot.
-  return (snap: SeenMap, liveProjectKeys: string[] = []) => void withRosterLockIfFree(seenFile, () => {
+  // holder's lock would freeze the UI for seconds. Returns whether it wrote: a skipped snapshot is
+  // still owed, and App offers it again on the next flush.
+  return (snap: SeenMap, liveProjectKeys: string[] = []) => withRosterLockIfFree(seenFile, () => {
     const live = new Set(liveProjectKeys)
     const disk = readSeen(seenFile)
     const out: SeenMap = {}
@@ -116,7 +117,7 @@ export function makePersistSeen({
       const onDisk = out[key]
       if (!onDisk || !(onDisk.updated > value.updated)) out[key] = value
     }
-    return saveSeen(seenFile, out)
+    saveSeen(seenFile, out)
   })
 }
 
