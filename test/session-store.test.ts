@@ -474,6 +474,23 @@ test('M4: seedStatuses busy path bumps updatedAt, matching the event path\'s rec
   expect(store.get('repoA', 's1').updatedAt).toBeGreaterThan(0)
 })
 
+// A seed is one observation, so two sessions it finds running are equally recent. With a clock read
+// per session they could land a millisecond apart, and the later one then sorted above the earlier:
+// rows swapped places under the selection until the next seed put them back.
+test('one seedStatuses pass stamps every running session with the same updatedAt, so their order holds', () => {
+  const store: any = createStore()
+  seed(store)
+  let t = 1_000_000
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => t++) // every read lands on a new millisecond
+  try {
+    store.seedStatuses('repoA', { s1: { type: 'busy' }, s2: { type: 'busy' } })
+  } finally {
+    now.mockRestore()
+  }
+  expect(store.get('repoA', 's2').updatedAt).toBe(store.get('repoA', 's1').updatedAt)
+  expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s1', 's2'])
+})
+
 test('seedStatuses busy entries mark hasRun so a later idle transition reads done', () => {
   const store: any = createStore()
   seed(store)

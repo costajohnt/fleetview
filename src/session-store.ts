@@ -902,6 +902,11 @@ export function createStore() {
       // the dangerous case.
       if (typeof statusPayload !== 'object' || Array.isArray(statusPayload)) return
       const map: Record<string, OpencodeSessionStatus> = statusPayload
+      // One clock read for the whole pass: a seed is one observation, so every session it finds
+      // running was seen at the same instant. A read per session let two of them straddle a
+      // millisecond, and the roster (newest first) then drew the later one above the earlier until
+      // the next seed put them back.
+      const now = Date.now()
       for (const [sessionID, status] of Object.entries(map)) {
         const r = upsert(projectKey, sessionID)
         // GET /session/status lists running subagents alongside real sessions — verified live.
@@ -923,7 +928,7 @@ export function createStore() {
         // `!r.origin`: same rule the sweep and the seeds follow — a claude/copilot row's synthetic
         // "needs input" permission is not opencode's to clear.
         if (r.lastStatus === 'idle' && !r.origin) {
-          if (isRunOpen(r)) r.runEndedAt = Date.now() // closes the span ranForMs reports
+          if (isRunOpen(r)) r.runEndedAt = now // closes the span ranForMs reports
           r.pendingPermissions.clear()
           r.pendingQuestions.clear()
           // Must be >= mark, or the SAME seedLiveState call's seedPermissions/seedQuestions
@@ -946,10 +951,10 @@ export function createStore() {
           // start had ever been recorded, so a session that ran an hour ago and is running again
           // now kept the hour-old start and reported an hour-long run.
           if (!isRunOpen(r)) {
-            r.runStartedAt = Date.now()
+            r.runStartedAt = now
             r.runEndedAt = 0
           }
-          r.updatedAt = Date.now() // M4: match the event path's recency bump
+          r.updatedAt = now // M4: match the event path's recency bump
         }
       }
       for (const r of sessions.values()) {
@@ -957,7 +962,7 @@ export function createStore() {
         // payload, and its statusSeq was stamped when it went busy — long before this seed's mark —
         // so without the tag the sweep marks a running run idle and closeRuns ends its span.
         if (!r.origin && r.projectKey === projectKey && !(r.id in map) && !((r.statusSeq as number) >= mark)) {
-          if (closeRuns && isRunOpen(r)) r.runEndedAt = Date.now()
+          if (closeRuns && isRunOpen(r)) r.runEndedAt = now
           r.lastStatus = 'idle'
         }
       }
