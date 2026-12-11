@@ -77,7 +77,7 @@ const memberKey = (m: RosterSession) => `${m.worktree}:${m.id}`
 // server-side, it just stopped being listed. Merge onto a fresh read instead, same shape and same
 // reason as makePersistSeen in cli.ts: a wholesale write drops what this process never saw.
 //
-// The hard half is telling "this instance removed it" (^x, ^a, deleteGroup, the TTL clean) from
+// The hard half is telling "this instance removed it" (^x, ^o, deleteGroup, the TTL clean) from
 // "another process added it" — on disk and absent from the snapshot, both look identical. `prev`,
 // the snapshot this instance last held, decides: a member in prev but gone from snap was removed
 // here and must stay removed, while a member on disk that prev never carried is someone else's
