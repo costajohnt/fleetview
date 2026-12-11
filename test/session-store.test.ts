@@ -1,5 +1,6 @@
 import { test, expect, vi } from 'vitest'
 import { createStore, memberTitle, messageBody, errorLabel } from '../src/session-store.ts'
+import { applyProcessListing } from '../src/seeding.ts'
 
 // #185: run durations are read off Date.now(); a faked clock makes them exact instead of a
 // real-timer sleep with a slack bound that a loaded runner can still miss.
@@ -131,6 +132,102 @@ test('subscribers notified on every applied change', () => {
   seed(store)
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   expect(calls).toBe(2)
+})
+
+// A listing repeats on a timer and nearly always says nothing new. Notifying each time re-rendered the
+// roster and rewrote seen.json for no change; it now notifies only when something moved.
+const notifications = (store: any) => {
+  const counter = { n: 0 }
+  store.subscribe(() => counter.n++)
+  return counter
+}
+
+test('an unchanged listing does not notify, so a repeating poll is silent', () => {
+  const store: any = createStore()
+  const calls = notifications(store)
+  const list = [{ id: 's1', title: 'fix tests', time: { created: 1, updated: 5 } }]
+  store.setSessions('repoA', list, undefined)
+  expect(calls.n).toBe(1) // first sight
+  store.setSessions('repoA', list, undefined)
+  store.setSessions('repoA', list.map((s) => ({ ...s })), undefined) // a fresh payload with the same content
+  store.setSessions('repoA', list, undefined, { retire: false })
+  expect(calls.n).toBe(1)
+})
+
+test('a listing notifies when a record, the set of sessions, or a subagent mark changed', () => {
+  const store: any = createStore()
+  const calls = notifications(store)
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 1 } }], undefined)
+  expect(calls.n).toBe(1)
+  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 1 } }], undefined) // title
+  expect(calls.n).toBe(2)
+  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }], undefined) // server clock
+  expect(calls.n).toBe(3)
+  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }, { id: 's2', title: 'new' }], undefined) // new session
+  expect(calls.n).toBe(4)
+  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }, { id: 's2', title: 'new' }, { id: 'kid', parentID: 's1' }], undefined)
+  expect(calls.n).toBe(5) // a subagent mark: the row is hidden
+  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }, { id: 's2', title: 'new' }, { id: 'kid', parentID: 's1' }], undefined)
+  expect(calls.n).toBe(5) // and known now
+})
+
+test('a retiring listing notifies when it sweeps a vanished session, and not otherwise', () => {
+  const store: any = createStore()
+  store.setSessions('repoA', [{ id: 's1' }, { id: 's2' }], undefined, { retire: true })
+  const calls = notifications(store)
+  store.setSessions('repoA', [{ id: 's1' }, { id: 's2' }], undefined, { retire: true })
+  expect(calls.n).toBe(0)
+  store.setSessions('repoA', [{ id: 's1' }], undefined, { retire: true }) // s2 deleted elsewhere
+  expect(calls.n).toBe(1)
+  expect(store.get('repoA', 's2')).toBeUndefined()
+})
+
+// The ghost-row rule reads "has this project been listed" off a ref outside the store, so learning
+// that a project is empty is itself a change — once.
+test('the first listing of a project notifies even when it is empty, and only the first', () => {
+  const store: any = createStore()
+  const calls = notifications(store)
+  store.setSessions('repoA', [], undefined)
+  expect(calls.n).toBe(1)
+  store.setSessions('repoA', [], undefined)
+  expect(calls.n).toBe(1)
+  store.setSessions('repoB', [], undefined)
+  expect(calls.n).toBe(2)
+})
+
+// The claude/copilot discovery lists every directory on the 2s tick. Repeating the same listing must
+// be silent, or an idle roster re-renders and rewrites seen.json every tick.
+test('a claude/copilot discovery listing that repeats is silent, and one that changes is not', () => {
+  const store: any = createStore()
+  const listing = [{ id: 'c1', title: 'refactor', time: { created: 1, updated: 2 } }]
+  applyProcessListing(store, 'claude', '/x/alpha', listing, undefined)
+  const calls = notifications(store)
+  applyProcessListing(store, 'claude', '/x/alpha', listing, undefined)
+  applyProcessListing(store, 'claude', '/x/alpha', listing.map((s) => ({ ...s })), undefined)
+  expect(calls.n).toBe(0)
+  applyProcessListing(store, 'claude', '/x/alpha', [{ ...listing[0], time: { created: 1, updated: 3 } }], undefined)
+  expect(calls.n).toBe(1)
+})
+
+test('a quiet listing keeps what events set: status, pending requests, run span', () => {
+  const clock = fakeClock()
+  try {
+    const store: any = createStore()
+    // The server's `updated` agrees with the clock that stamped the busy event below, as a real one
+    // does once the session has run; a listing that disagreed would genuinely move updatedAt.
+    const list = [{ id: 's1', title: 'a', time: { updated: Date.now() } }]
+    store.setSessions('repoA', list, undefined)
+    store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
+    const before = store.get('repoA', 's1')
+    const calls = notifications(store)
+    store.setSessions('repoA', list, undefined)
+    expect(calls.n).toBe(0)
+    expect(store.get('repoA', 's1')).toEqual(before)
+    expect(store.get('repoA', 's1').status).toBe('waiting')
+  } finally {
+    clock.restore()
+  }
 })
 
 test('session.status for unknown session upserts placeholder; later seed enriches title, keeps status', () => {
