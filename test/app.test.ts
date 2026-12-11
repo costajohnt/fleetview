@@ -95,6 +95,9 @@ function makeDeps(): any {
     // membership model keep working without every test wiring up dispatch/browse first.
     roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }] },
     persistRoster: vi.fn(),
+    // The re-sync of already-streaming projects runs on every tick here, as the periodic-reseed
+    // tests below expect; production waits resyncMs (30s) between passes.
+    resyncMs: 0,
     // Dispatch refuses a target directory that is gone (#22); these fixtures' paths never existed
     // on disk, so the on-disk check is stubbed to "present" unless a test says otherwise.
     dirExistsImpl: () => true,
@@ -4787,6 +4790,37 @@ test('the local tick runs often, the pull-request fetch only every prPollMs', as
   )
   await waitFor(() => deps.client.listProjects.mock.calls.length > 4)
   expect(calls).toEqual(['/x/alpha'])
+})
+
+test('already-streaming projects are re-listed every resyncMs, not on every tick', async () => {
+  const deps = makeDeps()
+  render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 20, resyncMs: 60_000 }))
+  await waitFor(() => deps.client.listProjects.mock.calls.length > 6)
+  // The first sight of the project lists it once to seed it; no tick since has listed it again.
+  expect(deps.client.listSessions).toHaveBeenCalledTimes(1)
+})
+
+test('a listing slower than the poll does not queue a relist per tick, and none run after unmount', async () => {
+  const deps = makeDeps()
+  const SLOW_MS = 150
+  const base = deps.client.listSessions
+  let calls = 0
+  deps.client.listSessions = vi.fn(async (...args: any[]) => {
+    calls++
+    // The first listing seeds the project; every one after it is a periodic relist that outruns the poll.
+    if (calls > 1) await new Promise((r) => setTimeout(r, SLOW_MS))
+    return (base as any)(...args)
+  })
+  const { unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
+  await waitFor(() => calls > 1)
+  await new Promise((r) => setTimeout(r, SLOW_MS * 4))
+  // 4 slow listings fit in the window; a relist queued per 10ms tick would be 60+.
+  expect(calls).toBeLessThanOrEqual(8)
+  unmount()
+  const atUnmount = calls
+  await new Promise((r) => setTimeout(r, SLOW_MS * 3))
+  // Only the listing already in flight may finish; nothing was left queued behind it.
+  expect(calls - atUnmount).toBeLessThanOrEqual(1)
 })
 
 test('launch shows a loading line, not an empty roster, until the first listing lands', async () => {
