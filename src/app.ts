@@ -17,7 +17,7 @@ import { Help, helpLines, helpPage } from './ui/help.ts'
 import { Peek } from './ui/peek.ts'
 import { RenameInput } from './ui/rename-input.ts'
 import { usePeek } from './use-peek.ts'
-import { useDiscovery } from './use-discovery.ts'
+import { useDiscovery, RESYNC_MS } from './use-discovery.ts'
 import { useDispatch } from './use-dispatch.ts'
 import { useRosterKeys, RESUME_QUIET_MS } from './use-roster-keys.ts'
 import { useSlashCommands } from './use-slash-commands.ts'
@@ -30,7 +30,9 @@ import { pickTarget, repoChoices, defaultProjectFromEnv } from './dispatch-targe
 import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
 import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
 import { fetchPullRequests, branchOf } from './pull-requests.ts'
+import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
+import { StatusBadge, usePulse } from './ui/status-badge.ts'
 import { asString, isRecord, isThenable } from './types.ts'
 import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, Project, PullRequest, SeedChain, ServerRef, StreamProject } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -69,6 +71,8 @@ type AppProps = {
   initialBackend?: string
   isolate?: boolean
   projectPollMs?: number
+  prPollMs?: number
+  resyncMs?: number
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
@@ -105,7 +109,18 @@ export function App({
   initialBackend = DEFAULT_BACKEND,
   // false (FLEETVIEW_NO_ISOLATE=1) dispatches into the checkout instead of a per-session worktree.
   isolate = true,
-  projectPollMs = 30000,
+  // The local tick: projects, live-state reconcile, claude/copilot discovery, the roster re-read.
+  // All local (the opencode server, files on disk), so it runs often enough that anything the
+  // stream doesn't report — a project made outside fleetview, a session started in another
+  // terminal — shows up within a couple of seconds. The costly part, re-listing every worktree
+  // already streaming (the store notifies on every listing, which rewrites seen.json), runs on
+  // resyncMs instead.
+  projectPollMs = 2000,
+  // GitHub, not local: `gh pr list` per repository, against the user's API rate limit.
+  prPollMs = PR_POLL_MS,
+  // How often the projects already streaming are re-listed and re-reconciled: the part of the
+  // tick that costs a listing and three reads per worktree, so it runs at the old 30s cadence.
+  resyncMs = RESYNC_MS,
   // The two-press ^x window (stop, then delete). A prop so a test can let it lapse without racing
   // real time (M4).
   stopArmMs = 2000,
@@ -256,10 +271,17 @@ export function App({
   // the second ghost arm below needs — an unreachable server never completes one, so F1's offline
   // protection survives untouched.
   const projectsListed = useRef(false)
+  // State, not the ref above: it drives a render. False until discovery's first round has seeded
+  // what it found, so launch reads "loading sessions…" rather than an empty roster that looks final.
+  const [listed, setListed] = useState(false)
   const knownSandboxes = useRef(new Map<string, string>()) // every worktree ever listed in a project's `sandboxes` -> its repo (#22)
   // onEvent below is captured once by the mount-only discovery effect, so it can't read fresh
   // rosterState from a render closure — this ref is the escape hatch (F1).
   const reconcileRef = useRef<SeedChain | null>(null) // set by the discovery effect; serializes seeds per worktree
+  // Also set by the discovery effect: makes the next poll tick re-sync every streaming project
+  // instead of waiting out resyncMs. Called when the user comes back to the roster from an attach,
+  // the moment they look at state the background pass has had up to resyncMs to leave stale.
+  const resyncNowRef = useRef<(() => void) | null>(null)
   // Also set by the discovery effect. A worktree created during a dispatch is a brand-new project
   // that nothing is streaming yet, and waiting for the next poll would leave the row static for up
   // to the poll interval right when the user is watching it start.
@@ -548,6 +570,11 @@ export function App({
   // State grouping always draws its three-category skeleton (each with a "no items" placeholder),
   // so it is never "empty" — the single-line hint is only for project grouping and browse.
   const isMainEmpty = view === 'main' && flat.length === 0 && rosterState.groupBy !== 'state'
+  // Before discovery's first round lands, no rows means "not looked yet". Drawn in place of both the
+  // empty hint and the state skeleton, whose "no items" placeholders would otherwise read as a final
+  // answer for the seconds a cold server takes to list. Any row that arrives early wins.
+  const isLoading = !listed && flat.length === 0
+  const loadingFrame = usePulse(isLoading)
 
   // Plain (non-updater) setState so the persist call runs synchronously in program order —
   // React's setState-updater form defers execution to reconciliation, which reordered
@@ -582,6 +609,14 @@ export function App({
     }, ms)
   }, [])
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
+  // The same line without a timeout, for work in flight: a dispatch says what it is doing until
+  // its own confirmation or failure flash replaces it (or null clears it). A timer would blank it
+  // mid-step on a slow worktree, which is exactly the silence it exists to fill.
+  const progress = useCallback((message: string | null) => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = null
+    setNotice(message)
+  }, [])
 
   // Attaching no longer ends fleetview. The host runs `opencode attach` in a child PTY and hands back
   // a promise that settles on detach, so this component stays mounted — streams included — and
@@ -639,6 +674,9 @@ export function App({
         resumedAt.current = Date.now()
         attachedRef.current = false
         setAttached(false)
+        // Whatever happened in the attached session, the roster is about to be looked at: re-sync
+        // on the next tick rather than whenever the 30s pass comes round.
+        resyncNowRef.current?.()
         // A detach (not an exit) leaves a conversation running in the background: remember it,
         // select its row, and show the one-line notice above the list. The host reports which
         // session was current on detach — Alt+N may have switched away from `row`.
@@ -740,6 +778,8 @@ export function App({
     onAction,
     exit,
     projectPollMs,
+    prPollMs,
+    resyncMs,
     initialBackend,
     backendRegistry,
     fetchPullRequestsImpl,
@@ -751,11 +791,13 @@ export function App({
     knownWorktrees,
     projectsListed,
     reconcileRef,
+    resyncNowRef,
     streamProjectRef,
     activateBackendRef,
     flushSavedReplies,
     setOfflineProjects,
     setServerDown,
+    setListed,
     setProjects,
     setPullRequests,
     onSessionDeleted: (directory, id) => updateRoster((prev) => withoutMember(prev, directory, id)),
@@ -811,6 +853,7 @@ export function App({
     input,
     setInput,
     flash,
+    progress,
     attach,
     expandPastes,
     dispatchTarget,
@@ -1083,6 +1126,13 @@ export function App({
           canAnswer: capabilitiesOf(peekTarget).questions,
           backend: peekTarget.backend ?? backendNameOf(peekTarget),
         })
+      : isLoading
+        ? React.createElement(
+            Box,
+            null,
+            React.createElement(StatusBadge, { status: 'running', frame: loadingFrame }),
+            React.createElement(Text, { dimColor: true }, ' loading sessions…'),
+          )
       : isMainEmpty
         ? React.createElement(Text, { dimColor: true }, 'no sessions yet — type a task below and press ⏎')
         : React.createElement(Roster, {

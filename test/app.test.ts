@@ -96,6 +96,9 @@ function makeDeps(): any {
     // membership model keep working without every test wiring up dispatch/browse first.
     roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }] },
     persistRoster: vi.fn(),
+    // The re-sync of already-streaming projects runs on every tick here, as the periodic-reseed
+    // tests below expect; production waits resyncMs (30s) between passes.
+    resyncMs: 0,
     // Dispatch refuses a target directory that is gone (#22); these fixtures' paths never existed
     // on disk, so the on-disk check is stubbed to "present" unless a test says otherwise.
     dirExistsImpl: () => true,
@@ -1913,6 +1916,9 @@ test('the selection follows a session that changes state group, so a late second
       { worktree: '/x/alpha', id: 's2', addedAt: 1 },
     ],
   }
+  // The rows run only by stream events; this fixture's server reports nothing running, so a
+  // reconcile tick inside the 2s arm window would (correctly) settle s2. Selection is the subject.
+  deps.projectPollMs = 60_000
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
@@ -2139,6 +2145,26 @@ test('attaching keeps fleetview mounted and stops it reading the keyboard until 
   expect(lastFrame()).toBe('') // those keys belong to opencode, not to the dispatch input
   detach()
   await waitFor(() => lastFrame().includes('fix tests')) // straight back to a live roster
+})
+
+// The 30s re-sync would leave the roster stale for the moment the user comes back to it, so a return
+// from an attach asks for one on the next tick — once, not on every tick after.
+test('coming back from an attach re-syncs the streaming projects once, ahead of resyncMs', async () => {
+  const deps = makeDeps()
+  let detach: any
+  const onAction = vi.fn((a: any) => (a.type === 'enter' ? new Promise((r) => { detach = r }) : undefined))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction, projectPollMs: 20, resyncMs: 60_000 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\r')
+  await waitFor(() => lastFrame() === '')
+  const polls = deps.client.listProjects.mock.calls.length
+  await waitFor(() => deps.client.listProjects.mock.calls.length > polls + 3) // ticks keep running while attached
+  expect(deps.client.listSessions).toHaveBeenCalledTimes(1) // the launch seed; nothing re-synced yet
+  detach()
+  await waitFor(() => deps.client.listSessions.mock.calls.length === 2)
+  const after = deps.client.listProjects.mock.calls.length
+  await waitFor(() => deps.client.listProjects.mock.calls.length > after + 3)
+  expect(deps.client.listSessions).toHaveBeenCalledTimes(2) // one re-sync, then back to the 60s clock
 })
 
 test('the attach action carries the on-screen row order for Alt+1..9', async () => {
@@ -4780,4 +4806,150 @@ test('#134: the rename dialog has the same caret and word motion', async () => {
   stdin.write('\r')
   await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
   expect(deps.client.renameSession.mock.calls[0][1]).toBe('fix the tests')
+})
+
+// Launch latency: rows must not wait on `gh pr list`, a network round trip per repository that
+// used to sit between listProjects and the first seed, holding every row behind GitHub.
+test('sessions render before the pull-request fetch settles, and a slow fetch is never doubled up', async () => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  const calls: string[] = []
+  const deps = makeDeps()
+  const { lastFrame, stdin } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      projectPollMs: 20,
+      prPollMs: 0, // due on every tick: only the in-flight guard can hold the second round back
+      branchOfImpl: () => 'opencode/fix',
+      fetchPullRequestsImpl: async (dir: any) => {
+        calls.push(dir)
+        await gate
+        return {
+          prs: [{ number: 77, url: 'https://github.com/o/r/pull/77', state: 'OPEN', isDraft: false, headRefName: 'opencode/fix', statusCheckRollup: [], reviewDecision: '' }],
+          reason: null,
+        }
+      },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  // Several ticks pass with gh still out, and none of them starts a second round.
+  await new Promise((r) => setTimeout(r, 120))
+  expect(calls).toEqual(['/x/alpha'])
+  expect(deps.client.listProjects.mock.calls.length).toBeGreaterThan(2) // the local tick kept going
+  release()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('#77'))
+})
+
+test('the local tick runs often, the pull-request fetch only every prPollMs', async () => {
+  const calls: string[] = []
+  const deps = makeDeps()
+  render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      projectPollMs: 20,
+      prPollMs: 60_000,
+      fetchPullRequestsImpl: async (dir: any) => {
+        calls.push(dir)
+        return { prs: [], reason: null }
+      },
+    }),
+  )
+  await waitFor(() => deps.client.listProjects.mock.calls.length > 4)
+  expect(calls).toEqual(['/x/alpha'])
+})
+
+test('already-streaming projects are re-listed every resyncMs, not on every tick', async () => {
+  const deps = makeDeps()
+  render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 20, resyncMs: 60_000 }))
+  await waitFor(() => deps.client.listProjects.mock.calls.length > 6)
+  // The first sight of the project lists it once to seed it; no tick since has listed it again.
+  expect(deps.client.listSessions).toHaveBeenCalledTimes(1)
+})
+
+test('a listing slower than the poll does not queue a relist per tick, and none run after unmount', async () => {
+  const deps = makeDeps()
+  const SLOW_MS = 150
+  const base = deps.client.listSessions
+  let calls = 0
+  deps.client.listSessions = vi.fn(async (...args: any[]) => {
+    calls++
+    // The first listing seeds the project; every one after it is a periodic relist that outruns the poll.
+    if (calls > 1) await new Promise((r) => setTimeout(r, SLOW_MS))
+    return (base as any)(...args)
+  })
+  const { unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
+  await waitFor(() => calls > 1)
+  await new Promise((r) => setTimeout(r, SLOW_MS * 4))
+  // 4 slow listings fit in the window; a relist queued per 10ms tick would be 60+.
+  expect(calls).toBeLessThanOrEqual(8)
+  unmount()
+  const atUnmount = calls
+  await new Promise((r) => setTimeout(r, SLOW_MS * 3))
+  // Only the listing already in flight may finish; nothing was left queued behind it.
+  expect(calls - atUnmount).toBeLessThanOrEqual(1)
+})
+
+test('launch shows a loading line, not an empty roster, until the first listing lands', async () => {
+  let release: (v: any) => void = () => {}
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => new Promise((r) => (release = r)))
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('loading sessions…'))
+  // The state skeleton's placeholders would read as a final "nothing here".
+  expect(lastFrame()).not.toContain('no items')
+  release([project])
+  await waitFor(() => lastFrame().includes('fix tests'))
+  expect(lastFrame()).not.toContain('loading sessions…')
+})
+
+test('an empty first listing replaces the loading line with the empty state', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.resolve([]))
+  deps.roster = { groupBy: 'project', sessions: [] }
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('no sessions yet'))
+  expect(lastFrame()).not.toContain('loading sessions…')
+})
+
+test('a failed first listing does not leave the loading line up', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.reject(new Error('down')))
+  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: false }))
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.ensureServerImpl.mock.calls.length > 0)
+  await waitFor(() => !lastFrame().includes('loading sessions…'))
+})
+
+test('a dispatch says what it is doing between Enter and the confirmation', async () => {
+  const { deps, wt } = isolatingDeps()
+  let makeWorktree: (v: any) => void = () => {}
+  deps.client.createWorktree = vi.fn(() => new Promise((r) => (makeWorktree = r)))
+  let makeSession: (v: any) => void = () => {}
+  deps.client.createSession = vi.fn(() => new Promise((r) => (makeSession = r)))
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('fix the thing')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatching into alpha — creating worktree…'))
+  makeWorktree({ name: 'fix-the-thing', branch: 'opencode/fix-the-thing', directory: wt })
+  await waitFor(() => lastFrame().includes('dispatching into alpha — starting session…'))
+  makeSession({ id: 's9' })
+  await waitFor(() => lastFrame().includes('dispatched into alpha'))
+  expect(lastFrame()).not.toContain('dispatching')
+})
+
+test('a failed dispatch replaces the progress line with the failure', async () => {
+  const deps = makeDeps()
+  deps.client.createSession = vi.fn(() => Promise.reject(new Error('boom')))
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('do a thing')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatch failed'))
+  expect(lastFrame()).not.toContain('dispatching into')
 })
