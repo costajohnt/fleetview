@@ -2146,6 +2146,26 @@ test('attaching keeps fleetview mounted and stops it reading the keyboard until 
   await waitFor(() => lastFrame().includes('fix tests')) // straight back to a live roster
 })
 
+// The 30s re-sync would leave the roster stale for the moment the user comes back to it, so a return
+// from an attach asks for one on the next tick — once, not on every tick after.
+test('coming back from an attach re-syncs the streaming projects once, ahead of resyncMs', async () => {
+  const deps = makeDeps()
+  let detach: any
+  const onAction = vi.fn((a: any) => (a.type === 'enter' ? new Promise((r) => { detach = r }) : undefined))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction, projectPollMs: 20, resyncMs: 60_000 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\r')
+  await waitFor(() => lastFrame() === '')
+  const polls = deps.client.listProjects.mock.calls.length
+  await waitFor(() => deps.client.listProjects.mock.calls.length > polls + 3) // ticks keep running while attached
+  expect(deps.client.listSessions).toHaveBeenCalledTimes(1) // the launch seed; nothing re-synced yet
+  detach()
+  await waitFor(() => deps.client.listSessions.mock.calls.length === 2)
+  const after = deps.client.listProjects.mock.calls.length
+  await waitFor(() => deps.client.listProjects.mock.calls.length > after + 3)
+  expect(deps.client.listSessions).toHaveBeenCalledTimes(2) // one re-sync, then back to the 60s clock
+})
+
 test('the attach action carries the on-screen row order for Alt+1..9', async () => {
   const deps = makeDeps()
   deps.roster = {

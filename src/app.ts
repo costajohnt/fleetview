@@ -273,6 +273,10 @@ export function App({
   // onEvent below is captured once by the mount-only discovery effect, so it can't read fresh
   // rosterState from a render closure — this ref is the escape hatch (F1).
   const reconcileRef = useRef<SeedChain | null>(null) // set by the discovery effect; serializes seeds per worktree
+  // Also set by the discovery effect: makes the next poll tick re-sync every streaming project
+  // instead of waiting out resyncMs. Called when the user comes back to the roster from an attach,
+  // the moment they look at state the background pass has had up to resyncMs to leave stale.
+  const resyncNowRef = useRef<(() => void) | null>(null)
   // Also set by the discovery effect. A worktree created during a dispatch is a brand-new project
   // that nothing is streaming yet, and waiting for the next poll would leave the row static for up
   // to the poll interval right when the user is watching it start.
@@ -665,6 +669,9 @@ export function App({
         resumedAt.current = Date.now()
         attachedRef.current = false
         setAttached(false)
+        // Whatever happened in the attached session, the roster is about to be looked at: re-sync
+        // on the next tick rather than whenever the 30s pass comes round.
+        resyncNowRef.current?.()
         // A detach (not an exit) leaves a conversation running in the background: remember it,
         // select its row, and show the one-line notice above the list. The host reports which
         // session was current on detach — Alt+N may have switched away from `row`.
@@ -779,6 +786,7 @@ export function App({
     knownWorktrees,
     projectsListed,
     reconcileRef,
+    resyncNowRef,
     streamProjectRef,
     activateBackendRef,
     flushSavedReplies,

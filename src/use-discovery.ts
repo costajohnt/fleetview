@@ -62,6 +62,7 @@ export function useDiscovery({
   knownWorktrees,
   projectsListed,
   reconcileRef,
+  resyncNowRef,
   streamProjectRef,
   activateBackendRef,
   flushSavedReplies,
@@ -104,6 +105,8 @@ export function useDiscovery({
   knownWorktrees: { current: Set<string> }
   projectsListed: { current: boolean }
   reconcileRef: { current: SeedChain | null }
+  // Published by this hook: the next tick re-syncs the streaming projects now, not at resyncMs.
+  resyncNowRef: { current: (() => void) | null }
   streamProjectRef: { current: StreamProject | null }
   activateBackendRef: { current: ((name: string) => Promise<void>) | null }
   flushSavedReplies: { current: () => void }
@@ -131,6 +134,12 @@ export function useDiscovery({
     // grows. Only the periodic pass checks it: mount, reconnect and peek still chain, because each
     // of those carries a reason the in-flight seed may not cover.
     const periodicSeeds = new Set<string>()
+    // A flag on the clock, not a second pass: the next tick (a couple of seconds away) does the
+    // same additive, chained re-sync it would have done at resyncMs, so it keeps every guard the
+    // periodic one has — a worktree whose previous seed has not settled is still skipped.
+    resyncNowRef.current = () => {
+      resyncAt = -Infinity
+    }
     let pendingReconnect = false
     let intervalId: ReturnType<typeof setInterval> | undefined
 
@@ -559,6 +568,7 @@ export function useDiscovery({
 
     return () => {
       cancelled = true
+      resyncNowRef.current = null
       if (intervalId) clearInterval(intervalId)
       conns.current.forEach((c) => c.stop())
       conns.current.clear()
