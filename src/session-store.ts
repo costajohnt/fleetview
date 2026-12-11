@@ -295,6 +295,18 @@ const errorSnippet = (r: SessionRecord): string | null => {
 // place to forget a method.
 export type SessionStore = ReturnType<typeof createStore>
 
+// Whether a listing would leave a record as it is. A listing rebuilds the record from scratch and
+// carries the live fields over by reference (the pending maps, lastError), so a field-by-field
+// identity check over the union of both key sets is exact: a Map or object that was replaced shows
+// as different, and a key present on one side only reads as undefined on the other.
+function sameRecord(a: object, b: object): boolean {
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  for (const k of Object.keys(x)) if (!Object.is(x[k], y[k])) return false
+  for (const k of Object.keys(y)) if (!Object.is(x[k], y[k])) return false
+  return true
+}
+
 export function createStore() {
   const sessions = new Map<string, SessionRecord>() // `${projectKey}:${id}` → record
   // Sessions opencode reports as children of another session — the `task` tool's subagents. Agent
@@ -317,6 +329,10 @@ export function createStore() {
   const listeners = new Set<() => void>()
   const key = (projectKey: string, id: string) => `${projectKey}:${id}`
   const notify = () => listeners.forEach((fn) => fn())
+  // Projects setSessions has listed at least once. The first listing always notifies, even when it
+  // adds no record: whether a project has been listed is read off a ref outside the store (the
+  // ghost-row rule in fleet-rows), so "this project is now known to be empty" is a change.
+  const listedProjects = new Set<string>()
   // M5/I2: monotonic stamp on pendingPermissions/pendingQuestions entries. pendingFor uses it to
   // return the true asked order even after a delete+reinsert (I3's rollback path) — Map
   // re-insertion order alone can't survive that round trip. I2 also uses it as a watermark: a
@@ -481,14 +497,20 @@ export function createStore() {
     // backend's session listing, already through its normaliser — opencode's rows arrive as they came
     // off GET /session, a process backend's as whatever backend-normalise made of them.
     setSessions(projectKey: string, list: ListedSession[] & { truncated?: boolean }, seen: SeenMap | undefined, { retire = false }: { retire?: boolean } = {}) {
+      // Listings repeat on a timer (and the claude/copilot ones every tick), nearly always with
+      // nothing new. Notifying on each re-rendered the roster and rewrote seen.json for no change,
+      // so it notifies only when a record, a subagent mark, or the set of listed projects moved.
+      let changed = !listedProjects.has(projectKey)
+      listedProjects.add(projectKey)
       for (const s of list) {
         // "Subagents and teammates a session spawns aren't listed as separate rows." opencode
         // models those as child sessions with a parentID, and GET /session returns them alongside
         // the real ones, so they have to be dropped here or one dispatch can litter the roster
         // with a row per subagent.
         if (s.parentID) {
+          if (!childIds.has(s.id)) changed = true
           childIds.add(s.id)
-          sessions.delete(key(projectKey, s.id)) // prune one an event path already created
+          if (sessions.delete(key(projectKey, s.id))) changed = true // prune one an event path already created
           continue
         }
         const k = key(projectKey, s.id)
@@ -526,7 +548,7 @@ export function createStore() {
         // one signal `hasRun` and #53's `stopped` already retire on, and a session that ran again
         // and succeeded trips it, so the restored error can never outlive the failure it describes.
         const restoredError = prev || !persisted?.error || updatedAt > persisted.updated ? undefined : persisted.error
-        sessions.set(k, {
+        const next = {
           projectKey,
           id: s.id,
           title: asString(s.title) ?? s.id,
@@ -574,7 +596,11 @@ export function createStore() {
           // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
           // (streamBackend re-lists every poll) would otherwise erase the tag the seeds check.
           origin: prev?.origin,
-        })
+        }
+        // Left as it is when nothing in it differs, so an unchanged listing is not a change.
+        if (prev && sameRecord(prev, next)) continue
+        changed = true
+        sessions.set(k, next)
       }
       // Retire records for sessions that have vanished from the listing. `session.deleted` is the
       // normal way a row goes away, but it is an event: miss it — a stream outage, exactly the
@@ -608,10 +634,13 @@ export function createStore() {
       if (retire && !list.truncated) {
         const listedIds = new Set(list.map((s) => s.id))
         for (const [k, r] of sessions) {
-          if (!r.origin && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) sessions.delete(k)
+          if (!r.origin && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) {
+            sessions.delete(k)
+            changed = true
+          }
         }
       }
-      notify()
+      if (changed) notify()
     },
 
     // `event` is one of the SSE bus events fleetview handles (OpencodeEvent). Each branch reads
