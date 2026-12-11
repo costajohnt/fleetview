@@ -190,6 +190,50 @@ test('makePersistRoster removes a member synced in by reload when this instance 
   expect(tui.state.sessions.map((m) => m.id)).toEqual(['existing']) // and no sync brings it back
 })
 
+// A roster.json that is gone, torn or not a roster says nothing about who is in the fleet. reload is
+// authoritative for a readable file, so it must answer "no news" here: answering an empty roster
+// would drop every member the running instance holds, and the next change would then have nothing to
+// rebuild the file from but the one member it adds.
+const damages: Array<[string, (file: string) => void]> = [
+  ['invalid JSON', (file) => writeFileSync(file, '{"groupBy": "state", "sessions": [')],
+  ['a deleted file', (file) => rmSync(file)],
+  ['a file that is not a roster', (file) => writeFileSync(file, '{"sessions": {}}')],
+]
+for (const [what, damage] of damages) {
+  test(`a running roster survives ${what}: reload is no news, and the next change restores the file`, () => {
+    const file = tmpFile()
+    saveRoster(file, rosterOf(member('s1'), member('s2'), member('s3')))
+    const tui = instance(file)
+    damage(file)
+    const before = existsSync(file) ? readdirSync(join(file, '..')).sort() : null
+    expect(tui.persist.reload()).toBeNull()
+    tui.sync()
+    expect(tui.state.sessions.map((m) => m.id)).toEqual(['s1', 's2', 's3'])
+    // reload itself touches nothing on disk: no file set aside, none created
+    expect(existsSync(file) ? readdirSync(join(file, '..')).sort() : null).toEqual(before)
+    tui.change((r) => withMember(r, '/x', 's4'))
+    expect(ids(file)).toEqual(['s1', 's2', 's3', 's4'])
+    tui.sync()
+    expect(tui.state.sessions.map((m) => m.id)).toEqual(['s1', 's2', 's3', 's4'])
+  })
+}
+
+test('a change that adds nothing still restores a deleted roster.json from the running roster', () => {
+  const file = tmpFile()
+  saveRoster(file, rosterOf(member('s1'), member('s2')))
+  const tui = instance(file)
+  rmSync(file)
+  tui.change(patchMember('s1', { pinned: true }))
+  expect(loadRoster(file).sessions).toEqual([member('s1', { pinned: true }), member('s2')])
+})
+
+// The CLI writers hold no roster of their own, so a missing or unreadable file is all there is.
+test('commitRosterOps without a fallback still starts from an empty roster when the file is gone', () => {
+  const file = tmpFile()
+  expect(commitRosterOps(file, [{ op: 'add', member: member('a') }])).toBe(true)
+  expect(ids(file)).toEqual(['a'])
+})
+
 test('makePersistRoster writes this instance\'s field edits', () => {
   const file = tmpFile()
   saveRoster(file, rosterOf(member('a'), member('b')))

@@ -1,6 +1,6 @@
 import { test, expect, vi } from 'vitest'
 import { execFile, execFileSync } from 'node:child_process'
-import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync, utimesSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
@@ -1857,6 +1857,33 @@ test('persistSeen from two instances keeps the other one\'s newer and unknown en
     '/y:sA': { updated: 5, hasRun: true },
     '/z:sB': { updated: 3, hasRun: false },
   })
+})
+
+// seen.json is disposable and its save runs on the render thread: a lock another instance holds is
+// skipped, never waited out (a crashed holder's lock takes seconds to go stale).
+test('persistSeen skips the save instead of waiting while another instance holds the lock', () => {
+  const file = seenFile()
+  saveSeen(file, { '/x:s1': { updated: 1, hasRun: false } })
+  writeFileSync(`${file}.lock`, '') // a live holder: fresh mtime
+  const sleep = vi.spyOn(Atomics, 'wait')
+  try {
+    makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })
+    expect(sleep).not.toHaveBeenCalled()
+  } finally {
+    sleep.mockRestore()
+  }
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 1, hasRun: false } })
+  expect(existsSync(`${file}.lock`)).toBe(true) // the holder's lock is not ours to remove
+})
+
+test('persistSeen breaks a stale lock, saves, and leaves no lock behind', () => {
+  const file = seenFile()
+  writeFileSync(`${file}.lock`, '')
+  const old = (Date.now() - 60_000) / 1000
+  utimesSync(`${file}.lock`, old, old)
+  makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 9, hasRun: true } })
+  expect(existsSync(`${file}.lock`)).toBe(false)
 })
 
 test('persistSeen lets an equal-or-newer snapshot entry win over the file', () => {

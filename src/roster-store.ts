@@ -11,8 +11,9 @@ export type Roster = { groupBy: 'state' | 'project'; sessions: RosterSession[]; 
 const defaultRoster = (): Roster => ({ groupBy: 'state', sessions: [], collapsed: [] })
 
 // The parse half of loadRoster, without the side effect: null means the content is unreadable (bad
-// JSON), which the two callers answer differently — loadRoster sets it aside and starts empty, and
+// JSON), which the callers answer differently — loadRoster sets it aside and starts empty, and
 // a persist writes the caller's whole roster back over it rather than applying its op to nothing.
+// A parseable file of the wrong shape is tolerated as an empty roster (a torn or foreign write).
 function parseRoster(raw: string): Roster | null {
   let parsed
   try {
@@ -20,18 +21,44 @@ function parseRoster(raw: string): Roster | null {
   } catch {
     return null
   }
-  // tolerated the same way as seen.json: a non-object parse (e.g. from a torn write) is
-  // treated as an empty roster rather than corrupt.
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return defaultRoster()
+  return strictRoster(parsed) ?? defaultRoster()
+}
+
+// The same normalisation, but a file that is not a roster at all (not an object, `sessions` missing
+// or not an array) is null rather than an empty roster. A running TUI cannot tell "this file says
+// nobody is in the roster" from "this file says nothing", and treating the second as the first
+// replaces every member it holds. Takes parsed JSON.
+function strictRoster(value: unknown): Roster | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const parsed = value as Record<string, unknown>
   // sessions must be an array or every roster consumer (App's flattenGroups etc.) throws at
-  // render — a torn/foreign write leaving `sessions` as `{}` or missing is tolerated as empty.
-  if (!Array.isArray(parsed.sessions)) return defaultRoster()
+  // render.
+  if (!Array.isArray(parsed.sessions)) return null
   if (parsed.groupBy !== 'state' && parsed.groupBy !== 'project') parsed.groupBy = 'state'
   // Which groups are collapsed, persisted so a folded-away group stays folded across restarts.
   // Tolerated like `sessions`: anything that isn't an array of strings is treated as none rather
   // than throwing at render.
   parsed.collapsed = Array.isArray(parsed.collapsed) ? parsed.collapsed.filter((k: unknown) => typeof k === 'string') : []
-  return parsed
+  return parsed as unknown as Roster
+}
+
+// The roster as a running TUI should adopt it, or null for "no usable answer": the file is missing,
+// unparseable or not a roster. Never sets anything aside — an unreadable roster is not news, and the
+// next persist repairs the file from what this instance holds. Throws only on a read error that is
+// not ENOENT, as loadRoster does.
+function readRosterStrict(file: string): Roster | null {
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+    return null
+  }
+  try {
+    return strictRoster(JSON.parse(raw))
+  } catch {
+    return null
+  }
 }
 
 // Unreadable content is set aside rather than discarded so nothing is silently lost and the
@@ -176,6 +203,19 @@ const STALE_LOCK_MS = 5000
 const sleepCell = new Int32Array(new SharedArrayBuffer(4))
 const sleepMs = (ms: number) => Atomics.wait(sleepCell, 0, 0, ms)
 export function withRosterLock<T>(file: string, fn: () => T): T {
+  return lockedRun(file, fn, true) as T
+}
+
+// For a writer whose data is disposable (seen.json) and which runs on the render thread: when the
+// lock is held by a live holder, skip rather than wait. The wait above is synchronous and can last
+// until a crashed holder's lock goes stale — a frozen UI, to protect a file that is rebuilt by
+// watching. Returns whether `fn` ran.
+export function withRosterLockIfFree(file: string, fn: () => void): boolean {
+  return lockedRun(file, fn, false) !== LOCK_BUSY
+}
+
+const LOCK_BUSY = Symbol('lock busy')
+function lockedRun<T>(file: string, fn: () => T, wait: boolean): T | typeof LOCK_BUSY {
   const lock = `${file}.lock`
   let fd: number | null = null
   // Waited out until a live holder would have gone stale (plus a margin to notice it), not a fixed
@@ -188,6 +228,7 @@ export function withRosterLock<T>(file: string, fn: () => T): T {
       break
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') break // undirectory/permission — give up, write unlocked
+      let held = false // a live holder, as far as the stat could tell
       try {
         if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) {
           // Crashed holder. Broken by renaming it aside rather than check-then-unlink: two waiters
@@ -203,7 +244,9 @@ export function withRosterLock<T>(file: string, fn: () => T): T {
           unlinkSync(aside)
           continue
         }
+        held = true
       } catch {} // lock vanished (or was moved by another waiter) between open and stat — retry
+      if (held && !wait) return LOCK_BUSY
       sleepMs(10)
     }
   }
@@ -243,16 +286,28 @@ function writeRosterOps(file: string, ops: RosterOp[], { fallback, load, save = 
   return true
 }
 
-// loadRoster for a writer: an unreadable file is set aside and yields `fallback` when one is given,
-// so persist restores everything this instance knows rather than just one op's member.
-// `repaired` says the file was set aside, so it must be written even if the ops change nothing.
+// loadRoster for a writer: a missing or unreadable file yields `fallback` when one is given, so
+// persist restores everything this instance knows rather than just one op's member. Unreadable
+// content (bad JSON, or not a roster) is set aside first. `repaired` says the file must be written
+// even if the ops change nothing.
+// Without a `fallback` (the CLI writers) nothing is known beyond the file: a missing one is an
+// empty roster, and an unreadable one is set aside and starts empty, as loadRoster would.
 function readForWrite(file: string, fallback?: Roster): { roster: Roster; repaired: boolean } {
   let raw: string
   try {
     raw = readFileSync(file, 'utf8')
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
-    return { roster: defaultRoster(), repaired: false }
+    return fallback ? { roster: fallback, repaired: true } : { roster: defaultRoster(), repaired: false }
+  }
+  if (fallback) {
+    let strict: Roster | null = null
+    try {
+      strict = strictRoster(JSON.parse(raw))
+    } catch {}
+    if (strict) return { roster: strict, repaired: false }
+    setAside(file)
+    return { roster: fallback, repaired: true }
   }
   const parsed = parseRoster(raw)
   if (parsed) return { roster: parsed, repaired: false }
@@ -286,7 +341,7 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
       const s = statSync(file)
       return `${s.ino}:${s.mtimeMs}:${s.size}`
     } catch {
-      return '' // missing/unreadable: no stamp to compare, and reload's loadRoster will answer for it
+      return '' // missing/unreadable: no stamp to compare, and reload answers null for it
     }
   }
   let lastStamp = stamp()
@@ -311,12 +366,17 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
     const now = stamp()
     if (now === lastStamp) return null
     lastStamp = now
-    let disk: Roster
+    // Missing, unparseable or not a roster is null, not an empty roster: reload is authoritative, so
+    // an empty answer would drop every member this instance holds, and loadRoster would also set the
+    // file aside, leaving the next persist nothing to repair from. The in-memory roster is the better
+    // answer here, and persist rebuilds the file from it.
+    let disk: Roster | null
     try {
-      disk = loadRoster(file)
+      disk = readRosterStrict(file)
     } catch {
-      return null // unreadable mid-run: the in-memory roster is the better answer, and persist repairs the file
+      return null
     }
+    if (!disk) return null
     return pending.length ? applyRosterOps(disk, pending) : disk
   }
   return persist

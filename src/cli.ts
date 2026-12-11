@@ -31,7 +31,7 @@ import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { fetchPullRequests } from './pull-requests.ts'
 import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cache.ts'
 import { noteExit } from './paths.ts'
-import { loadRoster, makePersistRoster, defaultRosterFile, withRosterLock } from './roster-store.ts'
+import { loadRoster, makePersistRoster, defaultRosterFile, withRosterLockIfFree } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
@@ -99,7 +99,10 @@ export function makePersistSeen({
   // so a stale snapshot entry can't regress a watermark; a tie goes to this snapshot, as before.
   // liveProjectKeys: projects that successfully listSessions'd this run — only their keys are
   // eligible for pruning, so an offline project's watermarks survive untouched.
-  return (snap: SeenMap, liveProjectKeys: string[] = []) => withRosterLock(seenFile, () => {
+  // Skipped, not waited for, when another instance holds the lock: seen.json is disposable (watermarks
+  // fleetview rebuilds by watching) and this runs on the render thread, where waiting out a crashed
+  // holder's lock would freeze the UI for seconds. The next listing writes the same snapshot.
+  return (snap: SeenMap, liveProjectKeys: string[] = []) => void withRosterLockIfFree(seenFile, () => {
     const live = new Set(liveProjectKeys)
     const disk = readSeen(seenFile)
     const out: SeenMap = {}
