@@ -22,6 +22,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { App } from './app.ts'
+import { launchDirectory } from './dispatch-target.ts'
 import { OpencodeClient } from './backends/opencode/client.ts'
 import { BACKEND_NAMES, DEFAULT_BACKEND, createBackends, createProcessBackends, defaultBackendName, fallbackBackend, isBackendName, resolveBackend } from './backends/index.ts'
 import { loadServer, saveServer, defaultServerFile, childEnv } from './registry.ts'
@@ -429,6 +430,9 @@ async function rosterLoop(
           // literal ".", which matches no project directory, so the dispatch target fell back to
           // whatever the roster happened to list first.
           cwd: args.cwd ? resolve(args.cwd) : process.cwd(),
+          // The same directory as a target opencode need not know yet: its git repository, or the
+          // directory itself when --cwd named it. See launchDirectory in dispatch-target.ts.
+          launchDir: launchDirectory(args.cwd ? resolve(args.cwd) : process.cwd(), { explicit: Boolean(args.cwd) }),
           // --model / --agent from the launch command: the dispatch model and default subagent every
           // session started this run inherits, until /model or an @agent prefix overrides one.
           initialModel: launch.launchModel ?? null,

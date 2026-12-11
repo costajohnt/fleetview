@@ -315,7 +315,7 @@ export function createStore() {
   // session.status, permission.asked, question.asked, session.error and all three seeds go through
   // `upsert`, which sees an id and nothing else. Verified live: a child appears in GET /session,
   // in GET /session/status while it runs, and its events arrive on the parent project's stream —
-  // so every one of those paths was minting ghost rows that browse displayed, `^a` could adopt
+  // so every one of those paths was minting ghost rows that browse displayed, `^o` could adopt
   // permanently, and the bell and tab title counted.
   //
   // Learning ids here covers every path at once, including any added later: `upsert` refuses a

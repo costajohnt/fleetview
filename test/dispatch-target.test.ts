@@ -1,5 +1,9 @@
 import { test, expect } from 'vitest'
-import { pickTarget, repoChoices, defaultProjectFromEnv } from '../src/dispatch-target.ts'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pickTarget, repoChoices, defaultProjectFromEnv, launchDirectory, gitRootOf } from '../src/dispatch-target.ts'
 
 const projects = [{ worktree: '/x/beta' }, { worktree: '/x/alpha' }] // sorted newest-updated first
 const dirExists = () => true // these paths are fixtures, not real directories
@@ -129,4 +133,69 @@ test('a deleted project does not shadow a live same-named directory below cwd', 
 test('a project already in the list wins over a same-named directory below cwd', () => {
   const choices = repoChoices({ cwd: '/home', projects: [{ worktree: '/elsewhere/fleetview' }], ...fakeFs })
   expect(choices.filter((c) => c.name === 'fleetview')).toEqual([{ name: 'fleetview', worktree: '/elsewhere/fleetview' }])
+})
+
+// --- a launch directory opencode has never seen ---
+//
+// agent view: "A new session runs in the directory you opened agent view from". opencode registers
+// a directory on its first session, so a repository it has never listed is still a valid target —
+// falling back to the newest project put the session in some other repository entirely.
+
+const gitRepo = () => {
+  const repo = mkdtempSync(join(tmpdir(), 'fleetview-target-repo-'))
+  execFileSync('git', ['-C', repo, 'init', '-q'], { stdio: 'ignore' })
+  return repo
+}
+
+test('an unknown git-repository launch directory wins over the newest project', () => {
+  const repo = gitRepo()
+  const launchDir = launchDirectory(repo)
+  expect(launchDir).toBe(repo)
+  expect(pickTarget({ cwd: repo, launchDir, projects, current: { projectKey: '/x/alpha' }, dirExists })).toBe(repo)
+})
+
+test('launched from a subdirectory, the target is the repository root, as opencode keys projects', () => {
+  const repo = gitRepo()
+  const sub = join(repo, 'packages', 'ui')
+  mkdirSync(sub, { recursive: true })
+  expect(gitRootOf(sub)).toBe(repo)
+  expect(pickTarget({ cwd: sub, launchDir: launchDirectory(sub), projects, dirExists })).toBe(repo)
+})
+
+test('an unknown launch directory outside any repository still falls back as before', () => {
+  const plain = mkdtempSync(join(tmpdir(), 'fleetview-target-plain-'))
+  const launchDir = launchDirectory(plain, { exists: (p) => !p.endsWith('.git') })
+  expect(launchDir).toBe(undefined)
+  expect(pickTarget({ cwd: plain, launchDir, projects, dirExists })).toBe('/x/beta')
+})
+
+test('a directory named with --cwd counts even outside a repository', () => {
+  const plain = mkdtempSync(join(tmpdir(), 'fleetview-target-plain-'))
+  const launchDir = launchDirectory(plain, { explicit: true, exists: (p) => !p.endsWith('.git') })
+  expect(launchDir).toBe(plain)
+  expect(pickTarget({ cwd: plain, launchDir, projects, dirExists })).toBe(plain)
+})
+
+test('a dotfiles repository at home never makes home the dispatch target', () => {
+  const exists = (p: string) => p === '/home/j/.git'
+  expect(launchDirectory('/home/j/notes', { home: '/home/j', exists })).toBe(undefined)
+  expect(launchDirectory('/home/j', { home: '/home/j', exists })).toBe(undefined)
+  expect(launchDirectory('/home/j/code/app', { home: '/home/j', exists: (p) => p === '/home/j/code/app/.git' || exists(p) })).toBe('/home/j/code/app')
+})
+
+test('a known launch directory and a project-grouped row behave exactly as before', () => {
+  const repo = gitRepo()
+  expect(pickTarget({ cwd: '/x/alpha', launchDir: repo, projects, dirExists })).toBe('/x/alpha')
+  const grouped = pickTarget({ cwd: repo, launchDir: repo, projects, current: { projectKey: '/x/alpha' }, groupBy: 'project', dirExists })
+  expect(grouped).toBe('/x/alpha')
+})
+
+test('an unknown launch repository outranks the configured default, like a known one', () => {
+  const repo = gitRepo()
+  expect(pickTarget({ cwd: repo, launchDir: repo, projects, defaultProject: '/x/pinned', dirExists })).toBe(repo)
+})
+
+test('with no projects at all, the launch repository is still somewhere to dispatch', () => {
+  const repo = gitRepo()
+  expect(pickTarget({ cwd: repo, launchDir: repo, projects: [], dirExists })).toBe(repo)
 })
