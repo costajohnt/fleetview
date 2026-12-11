@@ -60,8 +60,7 @@ type AppProps = {
   serverFailReason?: string
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
-  // Returns false when it chose not to write (so the snapshot is retried); anything else is written.
-  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
+  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
   roster?: RosterState
   // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
   // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
@@ -75,7 +74,6 @@ type AppProps = {
   projectPollMs?: number
   prPollMs?: number
   resyncMs?: number
-  seenRefreshMs?: number
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
@@ -123,10 +121,6 @@ export function App({
   // How often the projects already streaming are re-listed and re-reconciled: the part of the
   // tick that costs a listing and three reads per worktree, so it runs at the old 30s cadence.
   resyncMs = RESYNC_MS,
-  // How long an unchanged snapshot may go unwritten to seen.json. Another instance sharing the file
-  // can prune or overwrite our entries, and the file can be deleted or set aside as corrupt; this
-  // bounds how long that goes unrepaired. A prop so a test can shorten it.
-  seenRefreshMs = 30_000,
   // The two-press ^x window (stop, then delete). A prop so a test can let it lapse without racing
   // real time (M4).
   stopArmMs = 2000,
@@ -323,28 +317,9 @@ export function App({
   useEffect(() => {
     if (!persistSeen) return
     let timer: ReturnType<typeof setTimeout> | null = null
-    // What the last write carried. The store notifies on every listing, changed or not, so without
-    // this an idle roster rewrote seen.json once a second for nothing. The live project keys are
-    // part of it: they decide which entries a write may prune, so a change in them is a change.
-    let written: string | null = null
-    let writtenAt = -Infinity
-    // The skip is this instance's memory of what it wrote, and the file is shared: another instance
-    // may since have pruned or overwritten a key of ours, or the file may have been deleted or set
-    // aside as corrupt. Before the skip the constant rewriting healed all of that within a second.
-    // A time bound keeps the healing without the cost, and unlike comparing the file's stamp it
-    // cannot ping-pong: two instances each treating the other's write as a change would rewrite
-    // forever.
     const flush = () => {
       timer = null
-      const snapshot = store.snapshot()
-      const liveKeys = [...seededProjectKeys.current]
-      const signature = JSON.stringify([snapshot, liveKeys])
-      if (signature === written && Date.now() - writtenAt < seenRefreshMs) return
-      // `false` is a writer saying it skipped (the file's lock was held): the snapshot is still owed.
-      if (persistSeen(snapshot, liveKeys) !== false) {
-        written = signature
-        writtenAt = Date.now()
-      }
+      persistSeen(store.snapshot(), [...seededProjectKeys.current])
     }
     const unsubscribe = store.subscribe(() => {
       if (timer) return
@@ -357,7 +332,7 @@ export function App({
         flush()
       }
     }
-  }, [store, persistSeen, seenRefreshMs])
+  }, [store, persistSeen])
 
   // Who is in the fleet and what row each member has — parents, PR decoration, ghosts, the
   // repository projects. Pure per-render derivation; see fleet-rows.ts.
