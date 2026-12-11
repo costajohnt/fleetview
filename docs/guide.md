@@ -47,8 +47,12 @@ The input at the bottom is always focused. Type a task, press ⏎, and a new ses
 Type another and you get a second session alongside the first, not a follow-up to it.
 
 The input decides what ⏎, space, `?` and the arrows mean: with text they act on the input, empty
-they act on the selected row (attach, peek, shortcuts, moving the selection). Sessions go to the directory fleetview was launched
-from when opencode already knows it as a project, otherwise to the selected row's project.
+they act on the selected row (attach, peek, shortcuts, moving the selection). Sessions go to the
+directory fleetview was launched from: the git repository it is inside, even one opencode has never
+seen (its first session registers it), or a directory named with `--cwd`. Launched from somewhere
+that is neither, such as `~`, they go to that directory only if opencode already knows it as a
+project, otherwise to `FLEETVIEW_DEFAULT_PROJECT`, then the selected row's project. Grouped by
+directory, the highlighted group wins over all of these.
 
 | Input | What it does |
 |---|---|
@@ -62,7 +66,7 @@ from when opencode already knows it as a project, otherwise to the selected row'
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |
 | `/fork [prompt]` | copies the selected session's conversation into a new one; a prompt goes to the fork |
-| `/exit` | closes fleetview |
+| `/exit` (or just `exit`) | closes fleetview. `/quit` and `quit` work too; with anything after them they are a prompt, not the command |
 
 `tab` applies the first `@` or `/` suggestion (on an empty input it types `@` to open the list).
 
@@ -139,8 +143,8 @@ without skip-permissions, so it denies by default.
 ↑↓ move (rows and group headers; with a prompt typed, its caret — a filter keeps them on the rows unless it spans lines) · ⏎ attach, dispatch if there's text, or collapse a group
 header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
-caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·
-^s state/project grouping · ^t pin · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
+caret, ⌥← ⌥→ move it a word, ^a ^e to the start / end of the line) · ^z detach and come back ·
+^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
 again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
@@ -151,7 +155,7 @@ from, so it can't drift from this one.
 ![The shortcut list opened with ?, showing the key bindings and input grammar](images/help.png)
 
 Two keys are fleetview's own, with no agent-view equivalent: `^b` browses every opencode session,
-including ones started from opencode's own TUI, and `^a` adds or removes the selected one from
+including ones started from opencode's own TUI, and `^o` adds or removes the selected one from
 the roster. That matters because the main list only shows sessions you dispatched from fleetview
 or added yourself; removing one from the roster doesn't stop it. A member whose session has gone
 for good (deleted elsewhere, or its worktree removed) still gets a dim row under `completed` so

@@ -1285,7 +1285,7 @@ test('a healthy-poll sweep does close the run, since it is at most an interval l
 
 // Subagents arrive through eight paths and only one of them filtered. Live-verified inputs: a
 // child appears in GET /session, in GET /session/status while running, and its events land on the
-// parent project's stream — so browse displayed them, ^a could adopt them permanently, and the
+// parent project's stream — so browse displayed them, ^o could adopt them permanently, and the
 // bell and tab title counted them.
 test('a subagent never becomes a row, whichever path first mentions it', () => {
   const store: any = createStore()

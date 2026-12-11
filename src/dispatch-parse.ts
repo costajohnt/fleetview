@@ -6,6 +6,7 @@
 //
 //   ! cmd            → a shell job instead of a session
 //   a:name / s:state → filter the list, don't dispatch
+//   exit / quit      → close the view, same as /exit (only as the whole input)
 //   /command         → a command, some of which run in the view itself
 //   @name            → a subagent if one matches, else a repository, else a backend to run on
 //   name ...         → a subagent when the first word matches one
@@ -33,6 +34,11 @@ const VIEW_COMMANDS = new Set(['exit', 'quit', 'model', 'fork'])
 // destroyed the text with no way to recover it.
 const NO_ARG_VIEW_COMMANDS = new Set(['exit', 'quit'])
 
+// Claude Code's agent view also closes on the bare word, no slash: typing `exit` there exits rather
+// than dispatching a session whose whole prompt is "exit". Same rule as the slash form above — the
+// word must be the entire input, so `exit codes should be documented` is still a prompt.
+const BARE_EXIT_WORDS = new Set(['exit', 'quit'])
+
 const FILTER = /^(a|s):(\S*)$/
 
 // "`#<number>` or a PR URL — shows the session working on that pull request." Anchored on both ends
@@ -56,6 +62,10 @@ export function parseInput(
   if (text.startsWith('!')) {
     const command = text.slice(1).trim()
     return command ? { kind: 'shell', command } : { kind: 'empty' }
+  }
+
+  if (BARE_EXIT_WORDS.has(text.toLowerCase())) {
+    return { kind: 'view-command', command: text.toLowerCase(), args: '' }
   }
 
   const filter = FILTER.exec(text)
