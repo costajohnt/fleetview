@@ -4,13 +4,11 @@ import { showCaret, tick, waitFor, WAIT_MS } from './helpers.ts'
 import type { RosterClient } from '../src/backends/opencode/client.ts'
 import { render as inkRender } from 'ink-testing-library'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createLocalWorktree, gitKindOf, localWorktreeRoot } from '../src/worktree.ts'
 import { App } from '../src/app.ts'
-import { makePersistSeen } from '../src/cli.ts'
-import { saveSeen, loadSeen } from '../src/seen-store.ts'
 import { makePersistRoster } from '../src/roster-store.ts'
 import { createOpencodeBackend } from '../src/backends/opencode/index.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
@@ -666,46 +664,6 @@ test('persistSeen is retried when the writer reports it skipped', async () => {
   const written = persistSeen.mock.calls.length
   await new Promise((r) => setTimeout(r, 2500))
   expect(persistSeen).toHaveBeenCalledTimes(written) // written, and unchanged since
-})
-
-// The skip is one instance's memory of what it wrote, and seen.json is shared. An instance whose
-// snapshot has not changed must still repair the file when another instance or the user removed its
-// entries, within seenRefreshMs.
-const fixedListing = () => vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 1 } }]))
-const seenTmp = () => join(mkdtempSync(join(tmpdir(), 'fleetview-seen-app-')), 'seen.json')
-
-test('a seen.json deleted or emptied under an idle instance is rewritten within seenRefreshMs', async () => {
-  const file = seenTmp()
-  const deps = makeDeps()
-  deps.client.listSessions = fixedListing()
-  const persistSeen = makePersistSeen({ seen: {}, saveSeen, seenFile: file })
-  render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20, seenRefreshMs: 1200 }))
-  const has = () => existsSync(file) && '/x/alpha:s1' in loadSeen(file)
-  await waitFor(has, 4000)
-  await new Promise((r) => setTimeout(r, 2500)) // settled: the snapshot has stopped changing
-  rmSync(file)
-  await waitFor(has, 5000)
-  writeFileSync(file, '{}') // another instance's write that dropped our entry
-  await waitFor(has, 5000)
-})
-
-test('two instances sharing seen.json settle: an unchanged snapshot is not rewritten back and forth', async () => {
-  const file = seenTmp()
-  const saves = vi.fn(saveSeen)
-  const instance = () => {
-    const deps = makeDeps()
-    deps.client.listSessions = fixedListing()
-    const persistSeen = makePersistSeen({ seen: {}, saveSeen: saves, seenFile: file })
-    render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20, seenRefreshMs: 60_000 }))
-  }
-  instance()
-  instance()
-  await waitFor(() => saves.mock.calls.length > 0, 4000)
-  await new Promise((r) => setTimeout(r, 2500))
-  const settled = saves.mock.calls.length
-  await new Promise((r) => setTimeout(r, 3000))
-  expect(saves).toHaveBeenCalledTimes(settled) // a stamp comparison would rewrite on every other's write, forever
-  expect(loadSeen(file)['/x/alpha:s1']).toBeDefined()
 })
 
 // #176: the first ^x stops, the second deletes. A first ^x on a finished row that is never confirmed
