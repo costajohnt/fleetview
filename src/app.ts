@@ -17,7 +17,7 @@ import { Help, helpLines, helpPage } from './ui/help.ts'
 import { Peek } from './ui/peek.ts'
 import { RenameInput } from './ui/rename-input.ts'
 import { usePeek } from './use-peek.ts'
-import { useDiscovery } from './use-discovery.ts'
+import { useDiscovery, RESYNC_MS } from './use-discovery.ts'
 import { useDispatch } from './use-dispatch.ts'
 import { useRosterKeys, RESUME_QUIET_MS } from './use-roster-keys.ts'
 import { useSlashCommands } from './use-slash-commands.ts'
@@ -72,6 +72,7 @@ type AppProps = {
   isolate?: boolean
   projectPollMs?: number
   prPollMs?: number
+  resyncMs?: number
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
@@ -110,12 +111,15 @@ export function App({
   // The local tick: projects, live-state reconcile, claude/copilot discovery, the roster re-read.
   // All local (the opencode server, files on disk), so it runs often enough that anything the
   // stream doesn't report — a project made outside fleetview, a session started in another
-  // terminal — shows up within a couple of seconds. Not 1s: every tick re-lists each worktree and
-  // the store notifies on every listing, so a shorter tick re-renders and rewrites seen.json
-  // continuously even when nothing changed.
+  // terminal — shows up within a couple of seconds. The costly part, re-listing every worktree
+  // already streaming (the store notifies on every listing, which rewrites seen.json), runs on
+  // resyncMs instead.
   projectPollMs = 2000,
   // GitHub, not local: `gh pr list` per repository, against the user's API rate limit.
   prPollMs = PR_POLL_MS,
+  // How often the projects already streaming are re-listed and re-reconciled: the part of the
+  // tick that costs a listing and three reads per worktree, so it runs at the old 30s cadence.
+  resyncMs = RESYNC_MS,
   // The two-press ^x window (stop, then delete). A prop so a test can let it lapse without racing
   // real time (M4).
   stopArmMs = 2000,
@@ -763,6 +767,7 @@ export function App({
     exit,
     projectPollMs,
     prPollMs,
+    resyncMs,
     initialBackend,
     backendRegistry,
     fetchPullRequestsImpl,

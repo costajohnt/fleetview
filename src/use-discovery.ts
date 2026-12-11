@@ -23,6 +23,12 @@ const mergeProjects = (prev: Project[], fresh: Project[]) => {
   return sortProjects([...fresh, ...prev.filter((p) => !freshKeys.has(p.worktree))])
 }
 
+// How often the projects already streaming are re-listed and re-reconciled. The stream is the live
+// source for them; this pass only heals what it dropped (a lost status frame, a session retired
+// elsewhere), and it costs a listing plus the status/permission/question reads per worktree — so it
+// runs at the old 30s cadence while the cheap tick above it stays at a couple of seconds.
+export const RESYNC_MS = 30_000
+
 // The discovery/streaming effect: project polling, per-worktree seeding and SSE streams, the
 // non-opencode backend discovery loop, pull-request refresh, and the external-roster sync — lifted
 // out of App the same way usePeek was, so the roster closure stops carrying them. Everything App
@@ -44,6 +50,7 @@ export function useDiscovery({
   exit,
   projectPollMs,
   prPollMs,
+  resyncMs,
   initialBackend,
   backendRegistry,
   fetchPullRequestsImpl,
@@ -83,6 +90,9 @@ export function useDiscovery({
   projectPollMs: number
   // How often the pull-request labels are re-fetched, on the projects tick but far less often.
   prPollMs: number
+  // How often the already-streaming projects are re-listed and re-reconciled; the tick between
+  // those passes still discovers new projects, re-reads the roster and lists claude/copilot.
+  resyncMs: number
   initialBackend: string
   backendRegistry: Record<string, Backend>
   fetchPullRequestsImpl: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
@@ -115,6 +125,12 @@ export function useDiscovery({
     let polling = false
     let prsInFlight = false
     let prsAt = -Infinity // the first tick fetches; later ones wait out prPollMs
+    let resyncAt = -Infinity // the first tick resyncs; later ones wait out resyncMs
+    // Worktrees whose periodic seed has not settled. chainSeed is not awaited by the tick, so
+    // without this a listing slower than the poll queues another one every tick and the chain only
+    // grows. Only the periodic pass checks it: mount, reconnect and peek still chain, because each
+    // of those carries a reason the in-flight seed may not cover.
+    const periodicSeeds = new Set<string>()
     let pendingReconnect = false
     let intervalId: ReturnType<typeof setInterval> | undefined
 
@@ -451,11 +467,19 @@ export function useDiscovery({
         // One status answer for the whole tick where the server has one (2.x's active map is
         // server-wide), rather than the same map fetched once per worktree (#186). Its watermark is
         // taken here, before the map is fetched, and every worktree's seed on it uses that one.
+        //
+        // Only every resyncMs, not every tick: it is a listing plus three reads per worktree, and
+        // a listing makes the store notify and seen.json rewrite. The tick itself stays cheap.
+        if (Date.now() - resyncAt < resyncMs) return
+        resyncAt = Date.now()
         const statusOf = await client.statusSnapshot?.().catch(() => null)
         if (cancelled) return
         const shared = statusOf ? { mark: store.seedMark(), statusOf } : undefined
         for (const p of fresh) {
-          if (!newOnes.includes(p) && seededProjectKeys.current.has(p.worktree)) {
+          // Skipped while the previous periodic seed for this worktree is still running: it will
+          // land the same listing, and queueing behind it is what builds the backlog.
+          if (!newOnes.includes(p) && seededProjectKeys.current.has(p.worktree) && !periodicSeeds.has(p.worktree)) {
+            periodicSeeds.add(p.worktree)
             // A healthy poll: a session that has gone absent finished within the last interval, so
             // its run span can be closed. The reconnect path deliberately does not pass this — the
             // stream may have been down for an hour and the run may have ended at the start of it.
@@ -463,7 +487,7 @@ export function useDiscovery({
             // the server reports and the store lacks — a permission.asked/question.asked frame the
             // stream dropped — and never by deleting. See seedLiveState for why the authoritative
             // form must not run on a timer.
-            chainSeed(p.worktree, { additive: true, closeRuns: true, relist: true, shared })
+            void chainSeed(p.worktree, { additive: true, closeRuns: true, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
           }
         }
       } catch {
