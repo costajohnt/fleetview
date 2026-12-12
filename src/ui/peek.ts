@@ -83,7 +83,7 @@ function wrapBanner(text: string, columns: number, maxRows = 2) {
 // "Open the peek panel to see them all" — the row can only show a number and a colour, so peek is
 // where a session's pull requests are actually listed, one per line, with the URL that the row
 // deliberately does not hyperlink.
-const prLine = (pr: PullRequest) => `${`#${pr.number}`} ${prStatus(pr)} · ${pr.url}`
+const prLine = (pr: PullRequest) => `${`#${pr.number}`} ${prStatus(pr)}${pr.url ? ` · ${pr.url}` : ''}`
 
 
 // messages: null = loading, 'error' = fetch failed, [] = loaded-but-empty, array = loaded turns.
@@ -181,7 +181,7 @@ export function Peek({
   // String(), not `?? ''`: `url` is optional on the wire type, and the line itself already
   // interpolates it — so an absent url renders exactly what it always did rather than silently
   // becoming a hyperlink to nowhere.
-  const prRows = prs.map((pr) => ({ text: osc8(String(pr.url), truncateGraphemes(prLine(pr), columns)), color: prColor(pr) }))
+  const prRows = prs.map((pr) => ({ text: pr.url ? osc8(pr.url, truncateGraphemes(prLine(pr), columns)) : truncateGraphemes(prLine(pr), columns), color: prColor(pr) }))
   // No pull requests and a reason means gh could not answer. Saying so here rather than as a
   // startup notice keeps fleetview from nagging in every repository that will never have one.
   const prReasonRow = prs.length === 0 && prReason ? truncateGraphemes(prReason, columns) : null

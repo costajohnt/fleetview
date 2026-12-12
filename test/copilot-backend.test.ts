@@ -577,6 +577,16 @@ test('aborting a run whose process already exited is a no-op, not a rejection', 
   expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
 })
 
+// Past the identity check, ESRCH is the only expected failure; EPERM is a real one and must say so.
+test('a group signal refused with EPERM rejects instead of reading as nothing to stop (#281)', async () => {
+  const killImpl = vi.fn(() => {
+    throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  })
+  const { backend } = harness({ killImpl, psImpl: () => 'unavailable' })
+  const ref = await backend.dispatch({ prompt: 'x', directory: '/repo/alpha' })
+  await expect(backend.abort(ref.id, '/repo/alpha')).rejects.toThrow('EPERM')
+})
+
 // A positional read ends wherever the file did — routinely mid-character once a session prints an
 // em dash. Decoding each chunk on its own corrupts the line it lands in, and the parse failure that
 // follows can swallow the `result`.
