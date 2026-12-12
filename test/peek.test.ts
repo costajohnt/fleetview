@@ -2,6 +2,7 @@ import React from 'react'
 import { test, expect } from 'vitest'
 import { render } from 'ink-testing-library'
 import { Peek, wrapLines } from '../src/ui/peek.ts'
+import { permissionLabel } from '../src/session-store.ts'
 
 // --- wrapLines: pure helper (F3) ---
 
@@ -275,65 +276,135 @@ test('Peek: no pending permissions renders no banner', () => {
 
 const stripAnsi = (s: string) => s.replace(/\x1B\[[0-9;]*m/g, '') // color codes would otherwise inflate .length
 
+// Renders at a real terminal width: ink-testing-library's stdout is 100 columns, so a `columns`
+// prop narrower than that would never show Ink wrapping a row the panel thought fit.
+const renderAt = (el: React.ReactElement, columns: number) => {
+  const r = render(el)
+  Object.defineProperty(r.stdout, 'columns', { value: columns, configurable: true })
+  r.stdout.emit('resize')
+  r.rerender(el)
+  return stripAnsi(r.lastFrame()!).split('\n')
+}
+
+const permPeek = (props: Record<string, unknown>) =>
+  React.createElement(Peek, { target: { title: 't', projectKey: '/p' }, messages: [], ...props })
+
+test('wrapLines: wide characters take two cells and tabs expand to 8-column stops (#253)', () => {
+  expect(wrapLines('漢漢漢', 4)).toEqual(['漢漢', '漢'])
+  expect(wrapLines('a\tb', 80)).toEqual(['a       b'])
+  expect(wrapLines('\t\t', 10)).toEqual(['          ', '      '])
+})
+
 test('#253: a long permission label renders every row, the body gives them up, and the frame stays in maxRows', () => {
-  const longPattern = 'a'.repeat(70) + 'TAIL'
   const messages = [{ info: { role: 'assistant' }, parts: [{ type: 'text', text: 'body line one\nbody line two\nbody line three' }] }]
   const maxRows = 10
-  const { lastFrame } = render(
-    React.createElement(Peek, {
-      target: { title: 't', projectKey: '/p' },
+  const lines = renderAt(
+    permPeek({
       messages,
-      pending: [{ id: 'p1', permission: 'bash', patterns: [longPattern] }, { id: 'p2', permission: 'edit' }],
+      pending: [{ id: 'p1', permission: 'bash', patterns: ['a'.repeat(70) + 'TAIL'] }, { id: 'p2', permission: 'edit' }],
       columns: 20,
       maxRows,
     }),
-  )
-  const lines = lastFrame()!.split('\n').map((l) => stripAnsi(l).trimEnd())
-  const banner = wrapLines(`⚠ permission: bash ${longPattern} (+1 more)`, 20)
-  expect(banner.length).toBe(6) // well past the old two-row cap
-  // every row of the label, in order, including the (+1 more) suffix after it
+    20,
+  ).map((l) => l.trimEnd())
+  // 103 one-cell characters at 20 columns, written out by hand: six rows, well past the old cap of two
+  const banner = ['⚠ permission: bash a', 'a'.repeat(20), 'a'.repeat(20), 'a'.repeat(20), 'aaaaaaaaaTAIL (+1 mo', 're)']
   const at = lines.indexOf(banner[0])
-  expect(at).toBeGreaterThanOrEqual(0)
-  expect(lines.slice(at, at + banner.length)).toEqual(banner)
-  expect(lines.join('\n')).toContain('y allow · a always · d deny')
+  expect(at).toBe(1) // right under the title
+  expect(lines.slice(at, at + banner.length)).toEqual(banner) // every row, including the (+1 more) suffix
+  expect(lines[at + banner.length]).toBe('y allow · a always ·') // the hint is cut to the row, never wrapped
   expect(lines.length).toBeLessThanOrEqual(maxRows)
 })
 
 test('#253: a label that cannot fit withdraws y/a for attach-to-review and records that it did not fit', () => {
-  const fit = { current: true }
+  const fit = { current: { fits: true, always: true } as { id?: string; fits: boolean; always: boolean } }
   const maxRows = 8
-  const { lastFrame } = render(
-    React.createElement(Peek, {
-      target: { title: 't', projectKey: '/p' },
-      messages: [],
+  const lines = renderAt(
+    permPeek({
       pending: [{ id: 'p1', permission: 'bash', patterns: ['echo one\necho two\necho three\necho four\necho five\nrm -rf ~'] }],
       columns: 40,
       maxRows,
       permissionFit: fit,
     }),
+    40,
   )
-  const frame = stripAnsi(lastFrame()!)
-  expect(frame).toContain('→ attach to review · d deny')
-  expect(frame).not.toContain('y allow')
-  expect(frame).not.toContain('rm -rf ~')
-  expect(frame.split('\n').length).toBeLessThanOrEqual(maxRows)
-  expect(fit.current).toBe(false)
+  expect(lines).toContain('→ attach to review · d deny')
+  expect(lines.join('\n')).not.toContain('y allow')
+  expect(lines.join('\n')).not.toContain('rm -rf ~')
+  expect(lines.length).toBeLessThanOrEqual(maxRows)
+  expect(fit.current).toEqual({ id: 'p1', fits: false, always: false })
 })
 
-test('#253: a label that fits records that it fit', () => {
-  const fit = { current: false }
-  render(React.createElement(Peek, { target: { title: 't', projectKey: '/p' }, messages: [], pending: [{ id: 'p1', permission: 'bash', patterns: ['ls'] }], maxRows: 20, permissionFit: fit }))
-  expect(fit.current).toBe(true)
+test('#253: a label that fits records that it fit, for that request', () => {
+  const fit = { current: { fits: false, always: false } as { id?: string; fits: boolean; always: boolean } }
+  render(permPeek({ pending: [{ id: 'p1', permission: 'bash', patterns: ['ls'] }], maxRows: 20, permissionFit: fit }))
+  expect(fit.current).toEqual({ id: 'p1', fits: true, always: true })
 })
 
-test('#253: the scope `a` saves is shown next to it, truncated to the row', () => {
-  const frame = (always: string[], columns = 80) =>
-    stripAnsi(render(React.createElement(Peek, { target: { title: 't', projectKey: '/p' }, messages: [], pending: [{ id: 'p1', permission: 'bash', patterns: ['git status'], always }], columns })).lastFrame()!)
-  expect(frame(['git status*'])).toContain('y allow · a always (git status*) · d deny')
-  const long = frame(['x'.repeat(100)], 50)
-  const hint = long.split('\n').find((l) => l.startsWith('y allow'))!
-  expect(hint).toMatch(/^y allow · a always \(x+…\) · d deny$/)
-  expect(hint.length).toBeLessThanOrEqual(50)
+// Grapheme counting called these fit: 30 wide glyphs are 30 graphemes but 60 cells.
+test('#253: wide characters are measured in cells, so a label that only fits by grapheme count is withdrawn', () => {
+  const fit = { current: { fits: true, always: true } as { id?: string; fits: boolean; always: boolean } }
+  const maxRows = 7 // title + 3 banner rows + hint + body + reply: room for 3 rows of label
+  const lines = renderAt(permPeek({ pending: [{ id: 'p1', permission: 'bash', patterns: ['漢'.repeat(30)] }], columns: 20, maxRows, permissionFit: fit }), 20)
+  expect(fit.current.fits).toBe(false) // 79 cells is 4 rows at 20 columns, not the 3 that 49 graphemes suggest
+  expect(lines.map((l) => l.trimEnd())).toContain('→ attach to review ·') // cut to the 20-column row
+  expect(lines.length).toBeLessThanOrEqual(maxRows)
+  expect(lines[1].trimEnd()).toBe('⚠ permission: bash') // the start of the label is still on screen
+})
+
+test('#253: tabs are measured as the cells they move, so a label that only fits without them is withdrawn', () => {
+  const fit = { current: { fits: true, always: true } as { id?: string; fits: boolean; always: boolean } }
+  const maxRows = 6 // room for 2 rows of label
+  const lines = renderAt(permPeek({ pending: [{ id: 'p1', permission: 'bash', patterns: ['x' + '\t'.repeat(8) + 'y'] }], columns: 40, maxRows, permissionFit: fit }), 40)
+  expect(fit.current.fits).toBe(false) // 81 cells is 3 rows at 40 columns
+  expect(lines.join('\n')).not.toContain('\t')
+  expect(lines.length).toBeLessThanOrEqual(maxRows)
+})
+
+test('#253: bidi and zero-width characters are stripped from the permission label', () => {
+  const lines = renderAt(permPeek({ pending: [{ id: 'p1', permission: 'bash', patterns: ['rm​ -rf ‮txt.exe‬ ⁦x⁩﻿'] }], columns: 80 }), 80)
+  const banner = lines.find((l) => l.startsWith('⚠'))!
+  expect(banner.trimEnd()).toBe('⚠ permission: bash rm -rf txt.exe x')
+  // Ink happens to drop some of these on render, so the label itself is checked too: it also feeds
+  // `fleetview answer` and `ls --json`, which have no Ink in the way.
+  expect(permissionLabel({ permission: 'bash', patterns: ['rm\u200B -rf \u202Etxt.exe\u202C \u2066x\u2069\uFEFF'] })).toBe('bash rm -rf txt.exe x')
+})
+
+test('#253: the scope `a` saves is shown next to it when it fits', () => {
+  const fit = { current: { fits: false, always: false } as { id?: string; fits: boolean; always: boolean } }
+  const lines = renderAt(permPeek({ pending: [{ id: 'p1', permission: 'bash', patterns: ['git status'], always: ['git status*'] }], columns: 80, permissionFit: fit }), 80)
+  expect(lines).toContain('y allow · a always (git status*) · d deny')
+  expect(fit.current).toEqual({ id: 'p1', fits: true, always: true })
+})
+
+test('#253: a scope too long for its row is never cut short; `a` is withdrawn instead', () => {
+  const fit = { current: { fits: true, always: true } as { id?: string; fits: boolean; always: boolean } }
+  const lines = renderAt(permPeek({ pending: [{ id: 'p1', permission: 'bash', patterns: ['git status'], always: ['x'.repeat(100)] }], columns: 60, permissionFit: fit }), 60)
+  expect(lines).toContain('y allow · → attach to review what a saves · d deny')
+  expect(lines.join('\n')).not.toContain('a always')
+  expect(fit.current).toEqual({ id: 'p1', fits: true, always: false })
+})
+
+test('#253: a non-array `always` is ignored rather than crashing the render', () => {
+  const lines = renderAt(permPeek({ pending: [{ id: 'p1', permission: 'bash', always: 'git*' as unknown as string[] }], columns: 80 }), 80)
+  expect(lines).toContain('y allow · a always · d deny')
+})
+
+test('#253: hint rows are cut to the width, so a narrow terminal stays within maxRows', () => {
+  const maxRows = 9
+  const columns = 12
+  const lines = renderAt(
+    permPeek({
+      pending: [{ id: 'p1', permission: 'bash', patterns: ['ls'] }],
+      pendingQuestions: [{ id: 'q1', sessionID: 's', questions: [{ question: 'go?', header: 'go', options: [] }] }],
+      columns,
+      maxRows,
+    }),
+    columns,
+  )
+  expect(lines.length).toBeLessThanOrEqual(maxRows)
+  for (const l of lines) expect(l.trimEnd().length).toBeLessThanOrEqual(columns)
+  expect(lines.map((l) => l.trimEnd())).toContain('y allow · a')
 })
 
 // --- M8: question banner in peek (read-only) ---

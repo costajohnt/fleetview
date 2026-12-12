@@ -18,7 +18,7 @@ import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
 import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
-import { stripControl } from './text-utils.ts'
+import { stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import { isListedSession, isRecord } from './types.ts'
@@ -499,7 +499,8 @@ export async function runAnswer(
       setExitCode(1)
       return
     }
-    const label = permissionLabel(permission)
+    // One line: a multi-line command would otherwise read as several outputs (`⏎` marks the breaks).
+    const label = oneLine(permissionLabel(permission))
     // #253: the oldest request is answered, and it can change between the notification and this
     // call. A caller that names the request it read gets a refusal instead of approving another.
     if (args.request !== undefined && permission.id !== args.request) {
@@ -516,7 +517,9 @@ export async function runAnswer(
       return
     }
     // Say what was answered, and for `always` what it saves, so the reply is tied to the request.
-    const scope = decision === 'always' && permission.always?.length ? ` (saves ${stripControl(permission.always.join(', '))})` : ''
+    // Array.isArray: the wire field is unchecked, and throwing here would hide a reply already sent.
+    const saved = Array.isArray(permission.always) ? permission.always.map(String) : []
+    const scope = decision === 'always' && saved.length ? ` (saves ${oneLine(saved.join(', '))})` : ''
     log(`${decision} — ${session.id} ${stripControl(permission.id)}: ${label}${scope}`)
     return
   }
@@ -838,7 +841,12 @@ export async function listSessions(
     for (const session of group.sessions)
       rows.push(
         sessionJson(
-          { ...session, title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)) },
+          {
+            ...session,
+            title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)),
+            // #253: the request `answer --request` names, so a script can tie its reply to it.
+            permission: store.pendingFor(group.projectKey, session.id)[0],
+          },
           { repo, worktree: group.projectKey },
         ),
       )

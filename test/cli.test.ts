@@ -2114,6 +2114,15 @@ test('ls seeds pending permissions, so a blocked session reports blocked with wa
   expect(rows[0].waitingSince).toBeGreaterThan(0)
 })
 
+// #253: the id `answer --request` takes comes from here.
+test('ls --json names the oldest pending permission by id and label', async () => {
+  const { printed, opts, ensureServer } = lsDeps({
+    listPermissions: vi.fn(() => Promise.resolve([{ id: 'p1', sessionID: 's1', permission: 'bash', patterns: ['git push'] }])),
+  })
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
+  expect(JSON.parse(printed.join('\n'))[0]).toMatchObject({ id: 's1', permissionId: 'p1', permissionLabel: 'bash git push' })
+})
+
 // A pending question is the other `waiting` path, and it reports a different reason.
 test('ls seeds pending questions too, and reports input needed', async () => {
   const { printed, opts, ensureServer } = lsDeps({
@@ -2258,6 +2267,13 @@ test('answer prints the label it answered, and what `a` saves', async () => {
   const h = answerHarness({ permissions: [{ ...pendingPermission, patterns: ['git push'], always: ['git push*'] }] })
   await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'a' }, h.deps)
   expect(h.out).toEqual(['always — ses_abc123 per_1: bash git push (saves git push*)'])
+})
+
+test('answer prints a multi-line label on one line, and survives a non-array `always`', async () => {
+  const h = answerHarness({ permissions: [{ ...pendingPermission, patterns: ['echo a\necho b'], always: 'echo*' }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'a' }, h.deps)
+  expect(h.out).toEqual(['always — ses_abc123 per_1: bash echo a⏎echo b'])
+  expect(h.codes).toEqual([])
 })
 
 test('answer --request refuses when the oldest pending permission is a different one', async () => {

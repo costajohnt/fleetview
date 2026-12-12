@@ -14,7 +14,7 @@ import { DispatchInput, inputRows, INPUT_BOX_ROWS } from './ui/dispatch-input.ts
 import { Header, headerRows } from './ui/header.ts'
 import { useTerminalSignals } from './use-terminal-signals.ts'
 import { Help, helpLines, helpPage } from './ui/help.ts'
-import { Peek } from './ui/peek.ts'
+import { Peek, type PermissionFit } from './ui/peek.ts'
 import { RenameInput } from './ui/rename-input.ts'
 import { usePeek } from './use-peek.ts'
 import { useDiscovery, RESYNC_MS } from './use-discovery.ts'
@@ -736,8 +736,9 @@ export function App({
 
   // Peek owns its own state, message fetch, reply/answer paths and key handling — see use-peek.ts.
   // Everything it needs from App is handed over explicitly; nothing reaches back the other way.
-  // #253: Peek records whether the oldest permission fit on screen; use-peek reads it on y/a.
-  const permissionFit = useRef(true)
+  // #253: Peek records which permission is oldest and whether it fit on screen; use-peek reads it
+  // on y/a. Starts as not fitting, so nothing is approvable before Peek has drawn it.
+  const permissionFit = useRef<PermissionFit>({ fits: false, always: false })
   const {
     peekTarget,
     peekMessages,

@@ -1,4 +1,4 @@
-import { truncateGraphemes, stripControl } from './text-utils.ts'
+import { truncateGraphemes, stripControl, stripInvisible } from './text-utils.ts'
 import { asNumber, asString, isRecord } from './types.ts'
 import type { ListedSession, OpencodeEvent, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, QuestionAsked, PendingMeta } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -204,7 +204,7 @@ export function messageBody(m: OpencodeMessage | null | undefined, joiner = ' ')
 // PermissionAsked, peek hands over its looser PeekPermission (every field optional, because a banner
 // must render whatever arrived), and naming the intersection is what lets both call it unchanged.
 export const permissionLabel = (p: { id?: string; permission?: string; patterns?: string[] }): string =>
-  stripControl(p.permission ? `${p.permission}${p.patterns?.length ? ` ${p.patterns.join(', ')}` : ''}` : p.id ?? '')
+  stripInvisible(stripControl(p.permission ? `${p.permission}${p.patterns?.length ? ` ${p.patterns.join(', ')}` : ''}` : p.id ?? ''))
 
 // Verified against opencode 1.18.4's OpenAPI: question.asked is {id, sessionID, questions:
 // [{question, header, options: [{label, description}], multiple, custom}], tool?}. Earlier code

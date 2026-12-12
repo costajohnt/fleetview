@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { stripControl } from './text-utils.ts'
+import { permissionLabel } from './session-store.ts'
 
 // Agent view has a shell surface next to the view itself — `claude agents --cwd/--json`, and
 // `attach`, `logs`, `stop`, `rm` as subcommands. fleetview took no arguments at all, which made the
@@ -249,6 +250,8 @@ export type ShellSession = {
   waitingSince?: number
   waitingFor?: string
   snippet?: string
+  // The oldest pending permission, when there is one (#253).
+  permission?: { id?: string; permission?: string; patterns?: string[] }
   [key: string]: unknown
 }
 
@@ -277,6 +280,8 @@ export function sessionJson(session: ShellSession, { repo, worktree }: { repo?: 
     ...(session.waitingSince ? { waitingSince: session.waitingSince } : {}),
     // agent view's waitingFor: only present while the session is blocked on a reported request.
     ...(session.waitingFor ? { waitingFor: session.waitingFor } : {}),
+    // #253: which permission an `answer y|a|d` would answer, for `answer --request <permissionId>`.
+    ...(session.permission?.id ? { permissionId: stripControl(session.permission.id), permissionLabel: permissionLabel(session.permission) } : {}),
     ...(session.snippet ? { summary: session.snippet } : {}),
   }
 }

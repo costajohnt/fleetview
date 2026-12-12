@@ -49,9 +49,10 @@ tmux binding can act on a waiting session without opening the roster: `y`, `a` a
 oldest pending permission once / always / reject, a number picks that option of a pending question,
 and anything else is sent as a follow-up prompt. A letter reply with no permission waiting is
 refused rather than sent as text, and a number is only an option pick when a question is actually
-waiting. A permission answer prints the request it answered: its id and the same label peek shows,
-plus what `a` saved when opencode reports it. Pass `--request <request-id>` to answer only that
-request; if the oldest pending permission is a different one, nothing is answered and `answer`
+waiting. A permission answer prints, on one line, the request it answered: its id and the same
+label peek shows (line breaks in it shown as `⏎`), plus what `a` saved when opencode reports it.
+Pass `--request <request-id>` to answer only that request, taking the id from `permissionId` in
+`--json`; if the oldest pending permission is a different one, nothing is answered and `answer`
 exits 1.
 
 `status` prints the header's counts line and exits 0 when something awaits input, 1 when nothing
@@ -63,7 +64,8 @@ States are reported in agent view's words — `working`, `blocked`, `failed`, `d
 is the repository; when a session runs in its own worktree, that path comes along as `worktree`.
 `kind` is always `background`, `backend` names the agent CLI the session belongs to (`opencode`,
 `claude` or `copilot`; fleetview's own field, not agent view's), and `waitingFor` (`permission prompt` or `input needed`) is present
-while a session is blocked on a reported request.
+while a session is blocked on a reported request. While a permission is pending, `permissionId`
+and `permissionLabel` name the oldest one, the request `answer y|a|d` would answer.
 
 Three of agent view's documented fields have no fleetview equivalent and are deliberately omitted
 rather than faked: `pid` and `status` describe a per-session OS process, but opencode runs one

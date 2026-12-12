@@ -107,6 +107,15 @@ test('help, version, and anything unrecognised', () => {
 
 // fleetview's state names are internal; the shell should see agent view's words, so a script written
 // against one works against the other.
+// #253: the oldest pending permission rides along, so `answer --request` has an id to name.
+test('sessionJson names the oldest pending permission by id and label', () => {
+  const row = { id: 's1', status: 'waiting', permission: { id: 'per_1', permission: 'bash', patterns: ['git push'] } }
+  expect(sessionJson(row)).toMatchObject({ permissionId: 'per_1', permissionLabel: 'bash git push' })
+  const none = sessionJson({ id: 's1', status: 'running' })
+  expect(none).not.toHaveProperty('permissionId')
+  expect(none).not.toHaveProperty('permissionLabel')
+})
+
 test('sessionJson translates state to agent view vocabulary', () => {
   const base = { id: 's1', title: 'fix tests', projectKey: '/x/alpha', createdAt: 5, updatedAt: 9 }
   expect(sessionJson({ ...base, status: 'running' }).state).toBe('working')
