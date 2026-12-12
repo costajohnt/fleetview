@@ -1,4 +1,7 @@
 import { vi } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 // Shared test timing helpers. One copy, so a ceiling tuned for loaded CI runners can't drift
 // between files again.
 
@@ -30,3 +33,9 @@ export const waitForExpect = <T>(fn: () => T) => vi.waitFor(fn, { timeout: WAIT_
 // is gone.
 export const showCaret = (frame: string | undefined) =>
   (frame ?? '').replace(/\x1b\[7m([\s\S]*?)\x1b\[27m/g, '[$1]').replace(/\x1b\[[0-9;]*m/g, '')
+
+// withServerLock and withRosterLock are not injectable, so a placeholder like '/tmp/s.json' is a
+// real lock on the host (/tmp/s.json.lock), shared with every other run. One private dir per file.
+const stateDir = mkdtempSync(join(tmpdir(), 'fleetview-test-'))
+export const SERVER_FILE = join(stateDir, 's.json')
+export const ROSTER_FILE = join(stateDir, 'roster.json')

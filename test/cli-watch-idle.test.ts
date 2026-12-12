@@ -1,5 +1,6 @@
 import { test, expect, vi } from 'vitest'
 import { runWatch } from '../src/cli.ts'
+import { SERVER_FILE } from './helpers.ts'
 
 // M16: an already-idle session never sends an idle frame, so `watch` has to ask once connected.
 const harness = (sessionStatus: () => Promise<any>) => {
@@ -9,7 +10,7 @@ const harness = (sessionStatus: () => Promise<any>) => {
   const status = vi.fn(sessionStatus)
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => ({
       listProjects: () => Promise.resolve([{ id: '/x/repo', worktree: '/x/repo' }]),
       listSessions: () => Promise.resolve([{ id: 'ses_abc123' }]),

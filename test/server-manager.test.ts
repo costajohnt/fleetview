@@ -5,6 +5,7 @@ import { serverHome } from '../src/backends/opencode/client-v2.ts'
 import { homedir, tmpdir } from 'node:os'
 import { mkdtempSync, existsSync, closeSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SERVER_FILE } from './helpers.ts'
 
 // What a real `opencode serve` answers GET /project with — verified against opencode 1.18.5, which
 // reports its global project even with a completely fresh config dir. `[]` is deliberately NOT this:
@@ -471,6 +472,14 @@ test('startOpencodeService starts the service on 2.x only', () => {
   }
 })
 
+// #255: 2.x makes its cwd a project, as `opencode serve` does (#172), so the start runs from
+// fleetview's own directory rather than wherever fleetview was launched.
+test('startOpencodeService runs `opencode service start` from fleetview\'s own directory', () => {
+  const spawnSyncImpl = vi.fn(() => ({ stdout: 'opencode v2.4.3' }))
+  startOpencodeService(spawnSyncImpl as any)
+  expect(spawnSyncImpl).toHaveBeenCalledWith('opencode', ['service', 'start'], expect.objectContaining({ cwd: serverHome() }))
+})
+
 const own = { host: '127.0.0.1', port: 4900, pid: 99, password: 'own-pw' }
 const ensureDeps = (over: Record<string, unknown> = {}) => ({
   isServerHealthy: async () => true,
@@ -479,7 +488,7 @@ const ensureDeps = (over: Record<string, unknown> = {}) => ({
   spawnServer: () => { throw new Error('should not spawn') },
   saveServer: () => { throw new Error('should not save') },
   identifyServer: () => ({ ok: true }),
-  serverFile: '/tmp/s.json',
+  serverFile: SERVER_FILE,
   ...over,
 })
 
@@ -551,4 +560,65 @@ test('a gone service\'s password never arms the private server fleetview spawns'
   expect((await ensure(own)).server).toMatchObject({ port: 4900, pid: 77, password: 'own-pw' })
   expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
   expect(saved.at(-1)).toMatchObject({ pid: 77, password: 'own-pw' }) // recorded with the password it enforces
+})
+
+// #255: a service whose record is readable but which does not answer. Its password was put in env to
+// probe it, and must leave again: the private server spawned instead is armed with, and records, its own.
+test('a service that does not answer never arms the private server with its password', async () => {
+  const env: NodeJS.ProcessEnv = {}
+  let up = false
+  const armedWith: (string | undefined)[] = []
+  const saved: { password?: string }[] = []
+  const ensure = makeEnsureServer(ensureDeps({
+    env,
+    pollMs: 0,
+    probeServer: async (s: { port: number }) => (s.port !== svc.port && up ? 'healthy' : 'unreachable'),
+    spawnServer: () => (armedWith.push(env.OPENCODE_SERVER_PASSWORD), (up = true), 77),
+    saveServer: (_f: string, s: { password?: string }) => saved.push(s),
+    spawnSyncImpl: () => ({ stdout: 'opencode v2.4.3' }),
+    opencodeService: () => svc,
+  }) as any)
+  expect((await ensure(own)).server).toMatchObject({ port: 4900, pid: 77, password: 'own-pw' })
+  expect(armedWith).toEqual(['own-pw'])
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
+  expect(saved.at(-1)).toMatchObject({ pid: 77, password: 'own-pw' })
+})
+
+// #255: a healthy service is used only when it is known to enforce its password. Not enforced
+// (false) or not known (null) falls back to fleetview's own server, without the service's password.
+test.each([false, null])('ensureServer does not use a service whose auth check answers %s', async (enforced) => {
+  const env: NodeJS.ProcessEnv = {}
+  const ensure = makeEnsureServer(ensureDeps({ env, opencodeService: () => svc, isAuthEnforced: async (s: { port: number }) => (s.port === svc.port ? enforced : true) }) as any)
+  expect((await ensure(own)).server).toEqual(own)
+  expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
+})
+
+// #255: the unreachable-service case through the real probe. Left in env, the service's password
+// would be shown to fleetview's own server on its 401 before the saved one.
+test('a service that refuses connections never has its password presented by the real probe', async () => {
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', undefined)
+  vi.stubEnv('OPENCODE_PASSWORD', undefined)
+  try {
+    const basic = (p: string) => `Basic ${Buffer.from(`opencode:${p}`).toString('base64')}`
+    const fetchImpl = vi.fn((url: string, init: any = {}) => {
+      if (url.includes(`:${svc.port}/`)) return Promise.reject(new Error('ECONNREFUSED'))
+      if (url.endsWith('/project')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(new Error('html')) })
+      if (init.headers?.authorization === basic('own-pw')) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ version: '2.4.3', pid: own.pid }) })
+      return Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({ _tag: 'UnauthorizedError' }) })
+    })
+    const warn = vi.fn()
+    const ensure = makeEnsureServer(ensureDeps({
+      env: process.env,
+      warn,
+      probeServer: (s: any) => probeServer(s, fetchImpl as any, () => null),
+      isAuthEnforced: (s: any) => isAuthEnforced(s, fetchImpl as any),
+      opencodeService: () => svc,
+    }) as any)
+    expect(await ensure(own)).toEqual({ ok: true, server: own })
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
+    expect(fetchImpl.mock.calls.some((c: any) => c[1]?.headers?.authorization === basic('svc-pw'))).toBe(false)
+    expect(warn).not.toHaveBeenCalled() // no "saved-over-user" retry after a 401 under the service's
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
