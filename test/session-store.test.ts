@@ -1193,27 +1193,12 @@ test('a reconnect sweep leaves an open run unmeasured rather than reporting the 
   const row = store.get('r', 's1')
   expect(row.status).toBe('done')
   expect(row.ranForMs).toBe(null) // honest unknown, not the length of the outage
+  store.seedStatuses('r', {}, Infinity, { closeRuns: true }) // the next healthy poll
+  expect(store.get('r', 's1').ranForMs).toBe(null) // still unknown: there is no span left for it to close
 })
 
-// The reconnect sweep above only skipped the close. It left the record idle with its span still
-// open, so the first healthy poll afterwards closed it — stamping the outage as the run's length —
-// and a run first seen by a later seed kept the old start.
-test('the healthy poll after a reconnect sweep does not measure the outage as the run', () => {
-  const clock = fakeClock()
-  try {
-    const store: any = createStore()
-    store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
-    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-    clock.advance(60 * 60 * 1000) // the stream is down for an hour
-    store.seedStatuses('r', {}) // reconnect: absent, end time unknown
-    clock.advance(30_000)
-    store.seedStatuses('r', {}, Infinity, { closeRuns: true }) // the next periodic seed
-    expect(store.get('r', 's1').ranForMs).toBe(null)
-  } finally {
-    clock.restore()
-  }
-})
-
+// A reconnect sweep cannot time the run, so it forgets the start: a later run measures itself, not
+// the outage before it.
 test('a run first seen by a seed after a reconnect sweep starts its own span', () => {
   const clock = fakeClock()
   try {

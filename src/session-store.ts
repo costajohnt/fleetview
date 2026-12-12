@@ -783,8 +783,8 @@ export function createStore() {
     },
 
     // #176: read before an abort, for abortStopped. The server's status, the same test `derive`
-    // shows as running — not the open-run span, which a reconnect seed deliberately leaves open on a
-    // session that finished during the outage.
+    // shows as running — not the run span, which says when a run was timed, not whether one is
+    // going: a reconnect seed forgets the start of a run that finished during the outage.
     isRunning(projectKey: string, id: string) {
       const r = sessions.get(key(projectKey, id))
       return r ? isRunningStatus(r.lastStatus) : false
@@ -963,14 +963,16 @@ export function createStore() {
         // so without the tag the sweep marks a running run idle and closeRuns ends its span.
         if (!r.origin && r.projectKey === projectKey && !(r.id in map) && !((r.statusSeq as number) >= mark)) {
           if (isRunOpen(r)) {
-            // Only a session that was running going into this seed ended within the last interval.
-            // Any other open span here was left by a seed that could not time it, and closing it now
-            // would report however long ago that was as the run's length.
-            if (closeRuns && isRunningStatus(r.lastStatus)) r.runEndedAt = now
-            // Not closable honestly, so not left open either: an idle record with an open span is
-            // closed by the next healthy poll, with the outage as its duration, and a later run
-            // would inherit this start. Forgetting the start reports the span as unknown instead.
-            else r.runStartedAt = 0
+            if (closeRuns && isRunningStatus(r.lastStatus)) {
+              // Only a session that was running going into this seed ended within the last interval.
+              r.runEndedAt = now
+            } else {
+              // This seed cannot time the run, so the span is not left open either: an idle record
+              // with an open span is closed by the next healthy poll, with the outage as its
+              // duration, and a later run would inherit this start. Forgetting the start reports the
+              // duration as unknown instead.
+              r.runStartedAt = 0
+            }
           }
           r.lastStatus = 'idle'
         }
