@@ -36,14 +36,20 @@ afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
-function start() {
+// `launch` is the --cwd directory's name under the sandbox home; the pty itself always starts in
+// `work`, so a --cwd that never reaches App shows `work` in the header instead. `claude` is the
+// stub's script; `setup` writes into the sandbox before fleetview starts.
+function start({ launch = 'work', claude = '#!/bin/sh\nexit 0\n', setup }: { launch?: string; claude?: string; setup?: (home: string) => void } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'fleetview-smoke-'))
   homes.push(home)
   const bin = join(home, 'bin')
   const work = join(home, 'work')
+  const dir = join(home, launch)
   mkdirSync(bin)
   mkdirSync(work)
-  writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 0\n')
+  mkdirSync(dir, { recursive: true })
+  setup?.(home)
+  writeFileSync(join(bin, 'claude'), claude)
   chmodSync(join(bin, 'claude'), 0o755)
   // node by symlink, not its directory on PATH: an npm-global or nvm bin also holds a real opencode,
   // which would start a detached server here and make this the wrong case.
@@ -58,7 +64,7 @@ function start() {
   // Under a shell that outlives fleetview: node-pty can drop a child's last bytes when the child's
   // exit closes the pty, and those bytes are exactly the restore sequence. The shell reports the
   // exit status (128 + signal for a signal) and holds the pty open while they drain.
-  const argv = BIN ? [BIN, '--cwd', work] : [process.execPath, CLI, '--cwd', work]
+  const argv = BIN ? [BIN, '--cwd', dir] : [process.execPath, CLI, '--cwd', dir]
   const child = pty.spawn('/bin/sh', ['-c', '"$@"; echo "EXIT=$?"; sleep 0.3', 'sh', ...argv], { name: 'xterm-256color', cols: 100, rows: 30, cwd: work, env })
   children.push(child)
   let out = ''
@@ -93,4 +99,52 @@ test.skipIf(!pty)('a SIGTERM mid-roster restores the terminal and exits by the s
   const after = output().slice(output().lastIndexOf(LEAVE_ALT_SCREEN))
   expect(after).not.toContain('fleetview')
   expect(output().slice(output().lastIndexOf(DRAWN))).toContain(LEAVE_ALT_SCREEN)
+}, 30000)
+
+// #251: `--cwd` is the launch directory App shows in the header and prefers as the dispatch
+// target. The header line ends `· <basename>` (ui/header.ts); with opencode missing it reads
+// `opencode not installed · <basename>`, which nothing else on the screen spells.
+test.skipIf(!pty)('--cwd reaches the roster: the header names the launch directory', async () => {
+  for (const launch of ['smoke-cwd-alpha', 'smoke-cwd-beta']) {
+    const { output, exited, fleetviewPid } = start({ launch })
+    await waitFor(() => output().includes(DRAWN))
+    await waitFor(() => output().includes(`opencode not installed · ${launch}`))
+    expect(output()).not.toContain('opencode not installed · work')
+    process.kill(fleetviewPid(), 'SIGTERM')
+    await exited
+  }
+}, 60000)
+
+// #251: a signal while a session owns the terminal. The stub `claude` plays an interactive
+// session on `--resume`: it says it is up and sleeps, so fleetview has handed the terminal to a
+// pty-host child when the SIGTERM lands. The row is a roster member, and its title comes from the
+// transcript discovery reads out of ~/.claude/projects when opencode is missing.
+const SESSION = 'smoke0000-0000-4000-8000-000000000251'
+const ATTACHED = 'stub claude attached'
+test.skipIf(!pty)('a SIGTERM mid-attach restores the terminal and exits by the signal', async () => {
+  const { child, output, exited, fleetviewPid } = start({
+    claude: `#!/bin/sh\n[ "$1" = --resume ] && { echo '${ATTACHED}'; exec sleep 30; }\nexit 0\n`,
+    setup: (home) => {
+      const work = join(home, 'work')
+      const folder = join(home, '.claude', 'projects', work.replace(/[^a-zA-Z0-9]/g, '-'))
+      mkdirSync(folder, { recursive: true })
+      const record = { type: 'user', cwd: work, timestamp: new Date().toISOString(), message: { role: 'user', content: 'smoke session' } }
+      writeFileSync(join(folder, `${SESSION}.jsonl`), `${JSON.stringify(record)}\n`)
+      mkdirSync(join(home, '.config', 'fleetview'), { recursive: true })
+      const roster = { groupBy: 'state', collapsed: [], sessions: [{ worktree: work, id: SESSION, backend: 'claude' }] }
+      writeFileSync(join(home, '.config', 'fleetview', 'roster.json'), JSON.stringify(roster))
+    },
+  })
+  await waitFor(() => output().includes('smoke session'))
+  await new Promise((r) => setTimeout(r, 500)) // first frame is up before input handling is
+  child.write('\x1b[B') // down: off a group header, if the selection starts on one
+  await new Promise((r) => setTimeout(r, 100))
+  child.write('\x1b[C') // right on an empty prompt attaches the selected row
+  await waitFor(() => output().includes(ATTACHED))
+  process.kill(fleetviewPid(), 'SIGTERM')
+  await exited
+  expect(output()).toContain('EXIT=143')
+  const after = output().slice(output().lastIndexOf(ATTACHED))
+  expect(after).toContain(LEAVE_ALT_SCREEN)
+  expect(after.slice(after.lastIndexOf(LEAVE_ALT_SCREEN))).not.toContain('fleetview')
 }, 30000)
