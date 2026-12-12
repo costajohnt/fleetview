@@ -284,7 +284,9 @@ export async function isAuthEnforced(server: ServerRef, fetchImpl = globalThis.f
 // saved-credential adoption, ensureServer's probe/spawn/fallback walk, and the pid identity check.
 
 // What makeEnsureServer returns and every command takes: resolve a server, or say why not.
-export type EnsureServer = (server: ServerRef) => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
+// `mounted`: the call comes from a roster already on screen (recovery after a failed poll). Then
+// `opencode service start` is not asked: it is a blocking spawnSync of up to 35s inside the TUI.
+export type EnsureServer = (server: ServerRef, opts?: { mounted?: boolean }) => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
 type SpawnServer = typeof spawnServer
 
 // A saved password that whatever holds the port has just rejected has also been SEEN by that
@@ -656,12 +658,13 @@ export function makeEnsureServer({
   // process, with a warning. A slow service can land here too and is then not used until the next
   // run; a hang looks the same as a squatter. A restarted service has a new password and is tried.
   const shownServicePasswords = new Set<string>()
-  const useService = async (): Promise<ServerRef | null> => {
+  const useService = async (mounted: boolean): Promise<ServerRef | null> => {
     if (userPassword) return null
     if (servicePassword && env.OPENCODE_SERVER_PASSWORD === servicePassword) dropPassword(env)
     let service = opencodeService()
-    // Asked once per process: a service that will not start is not worth up to 30s every pass.
-    if (!service && !startAsked) {
+    // Asked once per process: a service that will not start is not worth up to 30s every pass. Not
+    // from a mounted roster, where the wait would freeze the screen (#259).
+    if (!service && !startAsked && !mounted) {
       startAsked = true
       startService()
       service = opencodeService()
@@ -679,8 +682,8 @@ export function makeEnsureServer({
     if (env.OPENCODE_SERVER_PASSWORD === service.password) dropPassword(env)
     return null
   }
-  return async (saved: ServerRef) => {
-    const service = await useService()
+  return async (saved: ServerRef, { mounted = false }: { mounted?: boolean } = {}) => {
+    const service = await useService(mounted)
     return service ? { ok: true, server: service } : ensure(saved, false)
   }
 }
