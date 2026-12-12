@@ -927,12 +927,13 @@ test('a persistent HTTP error with a healthy recovery never shows the unreachabl
   const deps = makeDeps()
   let n = 0
   deps.client.listProjects = vi.fn(() => (n++, Promise.reject(Object.assign(new Error('GET /project → 500: boom'), { status: 500 }))))
-  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: true, server }))
+  // Not instant: a banner put up at once would be on screen for these 50ms.
+  deps.ensureServerImpl = vi.fn(() => new Promise((r) => setTimeout(() => r({ ok: true, server }), 50)))
   const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
   let shown = false
   const watch = setInterval(() => (shown ||= lastFrame().includes('unreachable')), 5)
   try {
-    await waitFor(() => n > 20)
+    await waitFor(() => n > 10)
     await new Promise((r) => setTimeout(r, 1500)) // past the slow-recovery delay
     expect(shown).toBe(false)
   } finally {
