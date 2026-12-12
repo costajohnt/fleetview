@@ -3649,7 +3649,7 @@ test('a run that ends during a server outage reports its age, not the outage as 
   await waitFor(() => !lastFrame().includes('1 working'))
   await tick()
   expect(lastFrame()).toContain('10m')
-  expect(lastFrame()).not.toMatch(/\b[1-9]s\b/)
+  expect(lastFrame()).not.toMatch(/\b\d+s\b/)
 })
 
 // The restart path: the only thing saying c1 is claude's is the persisted membership. If that seed
