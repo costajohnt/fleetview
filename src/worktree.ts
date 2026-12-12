@@ -286,7 +286,9 @@ export type WorktreeRemoval =
   | { removed: true }
   | { removed: false; why: 'siblings' | 'unsafe' | 'unsupported' | 'failed'; reason: string }
 
-export async function removeSessionWorktree({
+// Generic over the repository's type only so a caller's safety check typed for a known `string`
+// repository (`fleetview rm`) fits without widening it.
+export async function removeSessionWorktree<Repo extends string | null | undefined>({
   dir,
   repo,
   siblings,
@@ -296,10 +298,10 @@ export async function removeSessionWorktree({
   removeLocal = removeLocalWorktree,
 }: {
   dir: string
-  repo: string | null | undefined
+  repo: Repo
   siblings: number
   remove?: (dir: string, repo?: string) => unknown
-  safety?: (dir: string, parentDir: string | null | undefined) => { removable: boolean; reason?: string | null }
+  safety?: (dir: string, parentDir: Repo) => { removable: boolean; reason?: string | null }
   isLocal?: (dir: string) => boolean
   removeLocal?: (dir: string, repo: string) => void
 }): Promise<WorktreeRemoval> {
