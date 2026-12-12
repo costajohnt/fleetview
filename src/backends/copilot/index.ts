@@ -315,7 +315,8 @@ export function createCopilotBackend({
       // the group has members, so the signal reaches what is left of this run (the native binary
       // outliving its wrapper) or nothing at all.
       const info = own === undefined ? undefined : psImpl(own.pid)
-      if (own !== undefined && (info === null || sameRun(info as PidInfo, id))) {
+      // `pid > 0` because psInfo also answers null for a non-positive pid, and -0 would signal our own group.
+      if (own !== undefined && own.pid > 0 && (info === null || sameRun(info as PidInfo, id))) {
         // Negative pid = the whole group, which is what reaches both the node wrapper and the native
         // binary it execs. ESRCH here means the run exited between the identity check and the signal
         // — a no-op, not a failure, and throwing would be the one abort in three backends that can.
