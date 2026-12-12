@@ -2124,7 +2124,7 @@ test('an explicit idle closes the span only when the seed says its timing means 
     store.apply('p', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
     store.seedStatuses('p', { s1: { type: 'idle' } }, Infinity, { closeRuns })
     const r = store.get('p', 's1')
-    if (closeRuns) expect(r.runEndedAt).toBeGreaterThan(0)
-    else expect(r.runStartedAt).toBe(0)
+    if (closeRuns) expect(typeof r.ranForMs).toBe('number')
+    else expect(r.ranForMs ?? null).toBe(null)
   }
 })
