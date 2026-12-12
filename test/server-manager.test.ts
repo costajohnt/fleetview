@@ -456,7 +456,7 @@ test('readOpencodeService refuses a record whose pid is not a live opencode serv
 test('readOpencodeService never points the password off loopback or off http', () => {
   expect(readOpencodeService(serviceFile({ ...record, url: 'http://example.com:49374' }), live)).toBeNull()
   expect(readOpencodeService(serviceFile({ ...record, url: 'https://127.0.0.1:49374' }), live)).toBeNull()
-  expect(readOpencodeService(serviceFile({ ...record, url: 'http://localhost:49374' }), live)).toBeNull() // #273: one family only
+  expect(readOpencodeService(serviceFile({ ...record, url: 'http://localhost:49374' }), live)?.host).toBe('127.0.0.1') // #273: one family only
   expect(readOpencodeService(serviceFile({ ...record, password: undefined }), live)).toBeNull()
 })
 
@@ -530,10 +530,13 @@ test('a service password a listener rejected is not offered again in this proces
     shown.push(env.OPENCODE_SERVER_PASSWORD ?? '')
     return 'unauthorized'
   }
-  const ensure = makeEnsureServer(ensureDeps({ env, probeServer, saveServer: () => {}, opencodeService: () => current }) as any)
+  const warn = vi.fn()
+  const ensure = makeEnsureServer(ensureDeps({ env, warn, probeServer, saveServer: () => {}, opencodeService: () => current }) as any)
   await ensure(own)
   await ensure(own)
   expect(shown).toEqual(['svc-pw'])
+  expect(warn).toHaveBeenCalledOnce()
+  expect(warn.mock.calls[0][0]).toContain('opencode service restart')
   current = { ...svc, password: 'restarted-pw' }
   await ensure(own)
   expect(shown).toEqual(['svc-pw', 'restarted-pw'])

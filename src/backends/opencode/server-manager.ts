@@ -64,11 +64,11 @@ export function readOpencodeService(env: NodeJS.ProcessEnv = process.env, identi
     const url = new URL(record.url)
     // The password goes wherever this points, so loopback http only. Literal addresses: `localhost`
     // resolves to one family, and another local user could bind the other.
-    if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port) return null
+    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !url.port) return null
     if (!Number.isInteger(record.pid) || typeof record.password !== 'string' || !record.password) return null
     // A record outliving its service (crash, reboot) names a pid that is gone or recycled.
     if (!identify(record.pid).ok) return null
-    return { host: url.hostname, port: Number(url.port), pid: record.pid, password: record.password, api: 2 }
+    return { host: url.hostname === 'localhost' ? '127.0.0.1' : url.hostname, port: Number(url.port), pid: record.pid, password: record.password, api: 2 }
   } catch {
     return null
   }
@@ -650,9 +650,11 @@ export function makeEnsureServer({
   // The adopted service's password, so a pass that finds the service gone (stopped, restarted) drops
   // it: left in env, ensure() would take it for the user's and arm or record a server with it.
   let servicePassword: string | undefined
-  // Service passwords a listener has seen and then failed the pid check with. opencode owns that
+  // Service passwords offered to a listener that then failed the ownership check, or that answered
+  // without asking for a password at all (the real service always enforces one). opencode owns that
   // password, so it can't be burned and rotated like fleetview's own: it is offered at most once per
-  // process. A restarted service has a new password and is tried again.
+  // process, with a warning. A slow service can land here too and is then not used until the next
+  // run; a hang looks the same as a squatter. A restarted service has a new password and is tried.
   const shownServicePasswords = new Set<string>()
   const useService = async (): Promise<ServerRef | null> => {
     if (userPassword) return null
@@ -670,7 +672,10 @@ export function makeEnsureServer({
     // Same pid-checked probe as any saved record; a no-op save, since the record is opencode's.
     const adopted = await adoptServerCredential(service, { probe: probeServer, isAuthEnforced, isOwnServer, serverFile, saveServerImpl: () => {}, env })
     if (adopted.state === 'healthy' && adopted.credential === 'kept') return service
-    if (adopted.credential === 'rejected' || adopted.credential === 'unenforced') shownServicePasswords.add(service.password)
+    if (adopted.credential === 'rejected' || adopted.credential === 'unenforced') {
+      shownServicePasswords.add(service.password)
+      warn(`opencode's service on ${service.host}:${service.port} failed fleetview's ownership check and may have seen its password; fleetview will not use it in this run. \`opencode service restart\` gives it a new one.`)
+    }
     if (env.OPENCODE_SERVER_PASSWORD === service.password) dropPassword(env)
     return null
   }

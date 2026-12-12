@@ -123,8 +123,9 @@ therefore reads opencode's own record, `$XDG_STATE_HOME/opencode/service.json` (
 `~/.local/state/opencode`), and uses that server, starting it with `opencode service start` when it
 isn't running. The record's password is presented the same way as any other server's (an
 unauthenticated request first, the password only on a 401, the pid checked in the authenticated
-answer), only to a loopback `http` URL on `127.0.0.1` or `[::1]`, at most once per process to a
-listener that fails the pid check, and is never copied into
+answer), only to a loopback `http` URL (`localhost` is read as `127.0.0.1`), at most once per
+process to a listener that fails that check or answers without asking for a password, and is never
+copied into
 `server.json`, so `fleetview server stop` never stops opencode's service (`opencode service stop`
 does). `fleetview server status` names the service when it is in use.
 

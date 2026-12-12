@@ -69,10 +69,12 @@ password until the check passes again. Some gaps remain by design:
 
 - The pid is self-reported by the server, so a squatter that reads `ps` can
   copy it. Asking the OS which process owns the port would be the upgrade.
-- opencode's 2.x service password belongs to opencode and cannot be rotated.
-  A stale `service.json` (after a crash or reboot) whose port another local
-  user has bound receives it once; fleetview then stops offering that password
-  for the rest of the process.
+- opencode's 2.x service password belongs to opencode and cannot be rotated
+  by fleetview. A stale `service.json` (after a crash or reboot) whose recorded
+  pid now belongs to another process that looks like `opencode serve`, with
+  another local user's listener on its port, receives the password once per
+  fleetview process. fleetview then warns, stops offering it for that process,
+  and `opencode service restart` rotates it.
 - opencode 1.x reports no pid, so a 1.x server cannot be pid-verified, and
   neither can a server running under a password you set yourself.
 - An `opencode` TUI that is already attached reads the password from its own
