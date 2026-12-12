@@ -50,6 +50,9 @@ export function v1Permission(p: Record<string, unknown>): PermissionAsked {
     permission: asString(p.action) ?? '',
     patterns: Array.isArray(p.resources) ? p.resources.map(String) : [],
     metadata: isRecord(p.metadata) ? p.metadata : undefined,
+    // #253: `save` is what an `always` reply persists as allow rules, 1.x's `always`. Kept so peek
+    // can show that scope next to the `a` key instead of approving it unseen.
+    ...(Array.isArray(p.save) ? { always: p.save.map(String) } : {}),
     ...(source ? { tool: { messageID: String(source.messageID), callID: String(source.id) } } : {}),
   }
 }
