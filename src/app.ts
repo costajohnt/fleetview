@@ -325,19 +325,27 @@ export function App({
   useEffect(() => {
     if (!persistSeen) return
     let timer: ReturnType<typeof setTimeout> | null = null
-    const flush = () => {
+    // A failed save must not escape the timer or the unmount cleanup that runs this: an uncaught
+    // throw there exits the TUI over a full or read-only disk. Same rule as the roster save in
+    // updateRoster. The watermarks stay in memory and the next change tries again; on the way out
+    // there is no screen left to say so on.
+    const flush = (leaving = false) => {
       timer = null
-      persistSeen(store.snapshot(), [...seededProjectKeys.current])
+      try {
+        persistSeen(store.snapshot(), [...seededProjectKeys.current])
+      } catch {
+        if (!leaving) flash("couldn't save seen state — will retry on next change")
+      }
     }
     const unsubscribe = store.subscribe(() => {
       if (timer) return
-      timer = setTimeout(flush, 1000)
+      timer = setTimeout(() => flush(), 1000)
     })
     return () => {
       unsubscribe()
       if (timer) {
         clearTimeout(timer)
-        flush()
+        flush(true)
       }
     }
   }, [store, persistSeen])
