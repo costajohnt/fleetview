@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
-import { makePersistSeen, editPrompt, listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runServer, runRm, RESTORE_SCREEN, RESET_INPUT_MODES } from '../src/cli.ts'
+import { makePersistSeen, editPrompt, listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runServer, runRm, main, RESTORE_SCREEN, RESET_INPUT_MODES } from '../src/cli.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
@@ -1555,6 +1555,35 @@ test('server status prints host/port/pid/health and exits 0 while the server ans
   await runServer({ command: 'server', serverAction: 'status' }, h.deps)
   expect(h.out).toEqual(['host     127.0.0.1', 'port     4900', 'pid      4242', 'healthy  yes'])
   expect(h.codes).toEqual([0])
+})
+
+// #255: on 2.x the roster uses opencode's background service while it runs, so status names it,
+// without its password.
+test('server status names opencode\'s background service when one runs', async () => {
+  const h = serverHarness({ healthy: true, pid: 4242 })
+  const service = { host: '127.0.0.1', port: 49374, pid: 5151, password: 'svc-pw', api: 2 as const }
+  await runServer({ command: 'server', serverAction: 'status' }, { ...h.deps, opencodeService: () => service } as any)
+  expect(h.out.at(-1)).toBe("service  http://127.0.0.1:49374 (opencode's background service, pid 5151; in use while it runs, `opencode service stop` stops it)")
+  expect(h.out.join('\n')).not.toContain('svc-pw')
+})
+
+// #255: opencode 2.x reads OPENCODE_PASSWORD first. main() copies it to the name fleetview reads
+// before building ensureServer, which is what keeps a password the user set off the 2.x service path
+// ('ensureServer keeps its own server when the user set a password' in server-manager.test.ts).
+test('main() aliases OPENCODE_PASSWORD to OPENCODE_SERVER_PASSWORD', async () => {
+  vi.stubEnv('OPENCODE_PASSWORD', 'user-set')
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', undefined)
+  const argv = process.argv
+  process.argv = [argv[0], 'fleetview', '--version']
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    await main()
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBe('user-set')
+  } finally {
+    process.argv = argv
+    log.mockRestore()
+    vi.unstubAllEnvs()
+  }
 })
 
 // Non-zero on a dead server is what makes `fleetview server status` usable from a shell script.
