@@ -3630,6 +3630,28 @@ test('claude sessions discovered in a shown directory join the roster with live 
   await waitFor(() => lastFrame().includes('ran the suite'))
 })
 
+// #280: a run that ends while the server is down has no known end. The first good poll must not
+// close it with the outage as its duration; the row falls back to its age.
+test('a run that ends during a server outage reports its age, not the outage as a duration', async () => {
+  const deps = makeDeps()
+  const created = Date.now() - 10 * 60_000
+  let down = false
+  let busy = true
+  deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { created, updated: Date.now() } }]))
+  deps.client.listProjects = vi.fn(() => (down ? Promise.reject(new Error('ECONNREFUSED')) : Promise.resolve([project])))
+  deps.client.sessionStatus = vi.fn(() => Promise.resolve(busy ? { s1: { type: 'busy' } } : {}))
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 20 }))
+  await waitFor(() => lastFrame().includes('1 working'))
+  down = true
+  await new Promise((r) => setTimeout(r, 1_100)) // a run that ended at least a second into the outage
+  busy = false
+  down = false
+  await waitFor(() => !lastFrame().includes('1 working'))
+  await tick()
+  expect(lastFrame()).toContain('10m')
+  expect(lastFrame()).not.toMatch(/\b[1-9]s\b/)
+})
+
 // The restart path: the only thing saying c1 is claude's is the persisted membership. If that seed
 // skips store.noteOrigin, the store never learns the row's origin and opencode's periodic
 // seedStatuses(closeRuns) sweep — which never lists c1 — marks the running row idle.

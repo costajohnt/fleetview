@@ -129,6 +129,9 @@ export function useDiscovery({
     let prsInFlight = false
     let prsAt = -Infinity // the first tick fetches; later ones wait out prPollMs
     let resyncAt = -Infinity // the first tick resyncs; later ones wait out resyncMs
+    // A tick threw (server down) since the last resync. Then the gap since that resync is the
+    // outage, not one interval, and a run that went absent in it has no duration worth reporting.
+    let tickFailedSinceResync = false
     // Worktrees whose periodic seed has not settled. chainSeed is not awaited by the tick, so
     // without this a listing slower than the poll queues another one every tick and the chain only
     // grows. Only the periodic pass checks it: mount, reconnect and peek still chain, because each
@@ -481,6 +484,8 @@ export function useDiscovery({
         // a listing makes the store notify and seen.json rewrite. The tick itself stays cheap.
         if (Date.now() - resyncAt < resyncMs) return
         resyncAt = Date.now()
+        const closeRuns = !tickFailedSinceResync
+        tickFailedSinceResync = false
         const statusOf = await client.statusSnapshot?.().catch(() => null)
         if (cancelled) return
         const shared = statusOf ? { mark: store.seedMark(), statusOf } : undefined
@@ -490,16 +495,17 @@ export function useDiscovery({
           if (!newOnes.includes(p) && seededProjectKeys.current.has(p.worktree) && !periodicSeeds.has(p.worktree)) {
             periodicSeeds.add(p.worktree)
             // A healthy poll: a session that has gone absent finished within the last interval, so
-            // its run span can be closed. The reconnect path deliberately does not pass this — the
+            // its run span can be closed (unless a tick failed since the last one: see closeRuns). The reconnect path deliberately does not pass this — the
             // stream may have been down for an hour and the run may have ended at the start of it.
             // `additive`, not the default replace: the pending lists are refreshed by adding what
             // the server reports and the store lacks — a permission.asked/question.asked frame the
             // stream dropped — and never by deleting. See seedLiveState for why the authoritative
             // form must not run on a timer.
-            void chainSeed(p.worktree, { additive: true, closeRuns: true, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
+            void chainSeed(p.worktree, { additive: true, closeRuns, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
           }
         }
       } catch {
+        tickFailedSinceResync = true
         // A failed round has looked too: the server-down banner, not a loading line, explains it.
         if (!cancelled) setListed?.(true)
         // transient listProjects failure — try to recover the server itself before the next poll tick
