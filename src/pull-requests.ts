@@ -147,7 +147,7 @@ export function originOwner(dir: string, run = execFileSync) {
 // only when its head lives where this checkout pushes (origin's owner): in a fork clone, every PR
 // the user opens is cross-repository, and it is theirs. When either owner can't be read, a
 // cross-repository PR is dropped: a missing badge beats a stranger's PR on the row.
-function fromHere(prs: unknown[], owner: string | null) {
+function fromHere<T>(prs: T[], owner: string | null): T[] {
   return prs.filter((p) => {
     if (!isRecord(p) || p.isCrossRepository !== true) return true
     const login = isRecord(p.headRepositoryOwner) ? p.headRepositoryOwner.login : undefined
