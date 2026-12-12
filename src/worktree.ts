@@ -11,10 +11,10 @@
 //
 // claude and copilot have no server to ask, so for them fleetview makes the worktree itself
 // (createLocalWorktree below), laid out the same way.
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ExecFileSyncOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { statSync, readdirSync, existsSync } from 'node:fs'
-import { basename, join, sep } from 'node:path'
+import { statSync, readdirSync, existsSync, realpathSync } from 'node:fs'
+import { basename, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { GIT_SAFE_ARGS, gitFilterOverrides, gitFilterSafeEnv } from './git-safe.ts'
 import { appendPrivate, stateDir } from './paths.ts'
@@ -231,6 +231,86 @@ export function deleteMergedBranch(repo: string, branch: string, run = execFileS
   try {
     git(repo, ['branch', '-d', branch], run)
   } catch {}
+}
+
+// opencode 2.x's server makes and removes the worktree but not its `opencode/` branch (#173, #224),
+// so fleetview does that half, on directories the server named, through git() like everything above.
+// The 10s cap is kept from when this lived in the HTTP client: a git hung on a server-named path
+// must not hang the dispatch waiting on it.
+export const cappedGit = (run: typeof execFileSync = execFileSync) =>
+  ((file: string, args: readonly string[], opts: ExecFileSyncOptions) => run(file, args, { ...opts, timeout: 10_000 })) as typeof execFileSync
+const serverGit = cappedGit()
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
+// #224: the `opencode/` branch a worktree of `repo` is on, read from the repository's own worktree
+// list so a branch is only ever named for a worktree that belongs to it. None on any failure.
+export function opencodeWorktreeBranch(repo: string, dir: string, run = serverGit) {
+  try {
+    const block = git(repo, ['worktree', 'list', '--porcelain'], run)
+      .split('\n\n')
+      .map((b) => b.split('\n'))
+      .find((lines) => lines[0]?.startsWith('worktree ') && real(lines[0].slice('worktree '.length)) === real(dir))
+    const ref = block?.find((l) => l.startsWith('branch refs/heads/opencode/'))
+    return ref?.slice('branch refs/heads/'.length)
+  } catch {
+    return undefined
+  }
+}
+
+// Whether the server-named `dir` is a linked worktree root of `repo`, not that repository's own
+// checkout. Checked before anything writes to it; throws when git cannot say.
+export function isNewWorktreeOf(dir: string, repo: string, run = serverGit) {
+  const top = (d: string) => realpathSync(git(d, ['rev-parse', '--show-toplevel'], run))
+  // Resolved here rather than with --path-format=absolute, which needs git 2.31.
+  const common = (d: string) => realpathSync(resolve(d, git(d, ['rev-parse', '--git-common-dir'], run)))
+  try {
+    return top(dir) === realpathSync(dir) && top(dir) !== top(repo) && common(dir) === common(repo)
+  } catch (e) {
+    throw new Error(`cannot validate worktree (${e instanceof Error ? e.message : String(e)}): ${dir}`, { cause: e })
+  }
+}
+
+// 2.x leaves a new worktree on a detached HEAD, so the `opencode/<name>` branch 1.x made is made here.
+// A branch of that name left by an earlier worktree is stepped around, never reset. Plumbing only,
+// touching neither the working tree nor the index, so no repository-controlled filter or submodule
+// recursion runs. On failure the branch is undone, then `removeWorktree` runs, and whatever could not
+// be undone is named in the rethrown error rather than dropped.
+export async function putOnOpencodeBranch(dir: string, removeWorktree: () => Promise<unknown>, run = serverGit) {
+  // Already on a branch (a server that makes it, as 1.x did): leave it there. Exit 1 is detached.
+  try {
+    git(dir, ['symbolic-ref', '-q', 'HEAD'], run)
+    return
+  } catch {}
+  const base = `opencode/${basename(dir)}`
+  let branch = base
+  let made = false
+  try {
+    const taken = new Set(git(dir, ['branch', '--list', `${base}*`, '--format=%(refname:short)'], run).split('\n'))
+    for (let n = 2; taken.has(branch); n++) branch = `${base}-${n}`
+    // The empty old value makes update-ref fail rather than move a branch that appeared meanwhile.
+    git(dir, ['update-ref', `refs/heads/${branch}`, 'HEAD', ''], run)
+    made = true
+    git(dir, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`], run)
+  } catch (e) {
+    const left: string[] = []
+    if (made) {
+      try {
+        git(dir, ['update-ref', '-d', `refs/heads/${branch}`], run)
+      } catch {
+        left.push(`branch ${branch}`)
+      }
+    }
+    await removeWorktree().catch(() => left.push(`worktree ${dir}`))
+    if (left.length && e instanceof Error) e.message += `; left behind: ${left.join(', ')}`
+    throw e
+  }
 }
 
 // What `^x^x` and `fleetview rm` are allowed to destroy. Agent view: "neither removes a worktree with
