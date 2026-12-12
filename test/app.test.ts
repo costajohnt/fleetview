@@ -222,8 +222,8 @@ test('a malformed id from createSession is refused: no prompt, no roster members
   stdin.write('do a thing')
   await tick()
   stdin.write('\r')
-  // The session exists server-side, so this is the created-but-not-prompted path.
-  await waitFor(() => lastFrame().includes('prompt not sent'))
+  await waitFor(() => lastFrame().includes('dispatch refused: the server returned a malformed session id'))
+  expect(lastFrame()).not.toContain('offline')
   expect(deps.client.promptAsync).not.toHaveBeenCalled()
   expect(JSON.stringify(deps.persistRoster?.mock?.calls ?? [])).not.toContain('-x')
 })

@@ -193,7 +193,11 @@ export async function runBg(
   const session = await client.createSession({ agent: args.agent, model }, dir)
   // The server picks this id, and it is printed raw and stored in roster.json: same shape as every
   // id that comes back from a listing.
-  assertSessionId(session.id)
+  try {
+    assertSessionId(session.id)
+  } catch (e) {
+    throw new Error(`${(e as Error).message} (the session was created on the server and is not on the roster)`)
+  }
   if (args.name) await client.renameSession(session.id, args.name, dir)
   if (args.exec) await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
   else await client.promptAsync(session.id, args.prompt ?? '', dir)

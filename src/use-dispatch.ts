@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
 import { shouldIsolate, worktreeName, logNameCollision, logDispatchDebug, createLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { stripControl, truncateGraphemes } from './text-utils.ts'
-import { assertSessionId } from './backends/session-id.ts'
+import { assertSessionId, MalformedSessionId } from './backends/session-id.ts'
 import type { AttachTarget, Backend, ListedSession, ModelPair, ProcessBackend, Project, StreamProject, Worktree } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
@@ -175,10 +175,10 @@ export function useDispatch({
       // already streaming, which includes a worktree makeWorktree just made.
       await streamProjectRef.current?.(directory)?.catch(() => {})
       const session = await client.createSession({ agent, model: dispatchModel }, directory)
-      created()
-      // The server picks this id; it goes into roster.json and onto the row. Checked after created():
-      // a refused id is still a session on the server.
+      // The server picks this id; it goes into roster.json and onto the row. Checked before
+      // created(), so an isolated worktree made for it is dropped: nothing could reach the session.
       assertSessionId(session.id)
+      created()
       // opencode names the session itself once the first turn lands; until then the row would read
       // "New session - <timestamp>", so show what was asked for.
       store.setProvisionalTitle(directory, session.id, shell ? `! ${text}` : text)
@@ -341,12 +341,15 @@ export function useDispatch({
         attach({ id, projectKey: directory }, why ? said : undefined)
       }
       else flash(said, why || when ? 5000 : undefined)
-    } catch {
+    } catch (e) {
       // The worktree was made for this session and nothing else: with no session in it, nothing
       // in the UI can reach it again (sandboxes are hidden from browse and `@repo`, and
       // removeWorktreeFor runs only on session delete). It is empty by construction, so it goes
       // without worktreeSafety. Best-effort: the dispatch has already failed either way.
       if (isolated && !created) worktreeRemoved = await route.dropWorktree(directory, target)
+      // The server answered, so it is not offline, and handing the prompt back would only make
+      // another session with the same problem.
+      if (e instanceof MalformedSessionId) return flash('dispatch refused: the server returned a malformed session id', 5000)
       // A removed worktree is a directory that no longer exists: the offline flag belongs on the
       // repository the user chose, which is the header they can see.
       if (route.marksOffline) setOfflineProjects((s) => new Set(s).add(worktreeRemoved ? target : directory))
