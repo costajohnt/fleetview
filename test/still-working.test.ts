@@ -1,7 +1,8 @@
 import { test, expect, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { createCopilotBackend } from '../src/backends/copilot/index.ts'
 import { STILL_WORKING } from '../src/backends/ps.ts'
@@ -86,4 +87,62 @@ test('copilot refuses to attach while its own run or another lock holder is aliv
   mkdirSync(join(stateDir, 'other-1'), { recursive: true })
   writeFileSync(join(stateDir, 'other-1', 'inuse.777.lock'), '777')
   expect(() => b.attach({ id: 'other-1', directory: '/repo/alpha' })).toThrow(STILL_WORKING)
+})
+
+// Fix 1: exit code null (SIGKILL / OOM) must trigger appendSyntheticResult. The old guard was
+// `if (code)` which treats null as falsy, so signal-killed runs never got a terminal line.
+test('claude writes synthetic result when child is killed by a signal (exit code null)', async () => {
+  const runDir = join(tmp(), 'runs')
+  let exitCallback: ((code: number | null) => void) | undefined
+  const mockChild = {
+    pid: 4242,
+    on: vi.fn((event: string, cb: unknown) => {
+      if (event === 'exit') exitCallback = cb as (code: number | null) => void
+    }),
+    unref: vi.fn(),
+  }
+  const spawnImpl = vi.fn(() => mockChild) as any
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl, psImpl: () => null })
+  const { id } = await b.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  expect(exitCallback).toBeDefined()
+  // Simulate SIGKILL: the Node exit event fires with code=null when the process was signaled.
+  exitCallback!(null)
+  const log = readFileSync(join(runDir, `${id}.jsonl`), 'utf8')
+  const lines = log.trim().split('\n').filter(Boolean)
+  const last = JSON.parse(lines[lines.length - 1])
+  expect(last.type).toBe('result')
+  expect(last.is_error).toBe(true)
+})
+
+// Fix 2: when fleetview restarts (or a different instance reads a dispatched run), there is no
+// child process and no exit listener. The events() polling loop must detect that the run log still
+// reads 'working' but the recorded pid is dead and write a synthetic terminal line.
+test('claude events() appends synthetic result for a run that shows working but has a dead pid', async () => {
+  const runDir = join(tmp(), 'runs')
+  mkdirSync(runDir, { recursive: true })
+  const id = randomUUID()
+  // Simulate a run dispatched by a previous fleetview: meta exists, log has only the init line.
+  writeFileSync(
+    join(runDir, `${id}.json`),
+    JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: Date.now() }),
+    { mode: 0o600 },
+  )
+  writeFileSync(
+    join(runDir, `${id}.jsonl`),
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: id }) + '\n',
+    { mode: 0o600 },
+  )
+  // pid 9999 is dead: psImpl returns null (confirmed dead, not 'unavailable').
+  const psImpl = (_pid: number) => null as any
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn() as any, psImpl, pollMs: 20 })
+  const sub = b.events({ directory: '/repo/alpha' }, { onEvent: () => {} })
+  // Allow at most a few poll cycles for the dead-pid detection to fire.
+  await new Promise<void>((r) => setTimeout(r, 100))
+  sub.stop()
+  await sub.done
+  const log = readFileSync(join(runDir, `${id}.jsonl`), 'utf8')
+  const lines = log.trim().split('\n').filter(Boolean)
+  const last = JSON.parse(lines[lines.length - 1])
+  expect(last.type).toBe('result')
+  expect(last.is_error).toBe(true)
 })
