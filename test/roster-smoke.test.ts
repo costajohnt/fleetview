@@ -1,5 +1,5 @@
-import { test, expect } from 'vitest'
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { test, expect, afterEach } from 'vitest'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { waitFor } from './helpers.ts'
@@ -18,9 +18,16 @@ try {
 
 const CLI = resolve(import.meta.dirname, '../src/cli.ts')
 const LEAVE_ALT_SCREEN = '\x1b[?1049l'
+// The dispatch input's placeholder: drawn once the roster is up, empty or not.
+const DRAWN = 'describe a task and press'
+const homes: string[] = []
+afterEach(() => {
+  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
+})
 
 function start() {
   const home = mkdtempSync(join(tmpdir(), 'fleetview-smoke-'))
+  homes.push(home)
   const bin = join(home, 'bin')
   const work = join(home, 'work')
   mkdirSync(bin)
@@ -45,20 +52,20 @@ function start() {
 
 test.skipIf(!pty)('bare fleetview opens the roster on a real terminal and ^c ^c quits it cleanly', async () => {
   const { child, output, exited } = start()
-  await waitFor(() => output().includes('no sessions yet'))
+  await waitFor(() => output().includes(DRAWN))
   child.write('\x03')
   await new Promise((r) => setTimeout(r, 100))
   child.write('\x03')
   const exit = await exited
   expect(exit.exitCode).toBe(0)
-  expect(output().slice(output().lastIndexOf('no sessions yet'))).toContain(LEAVE_ALT_SCREEN)
+  expect(output().slice(output().lastIndexOf(DRAWN))).toContain(LEAVE_ALT_SCREEN)
 }, 30000)
 
 test.skipIf(!pty)('a SIGTERM mid-roster restores the terminal and exits by the signal', async () => {
   const { child, output, exited } = start()
-  await waitFor(() => output().includes('no sessions yet'))
+  await waitFor(() => output().includes(DRAWN))
   child.kill('SIGTERM')
   const exit = await exited
   expect(exit.signal).toBe(15)
-  expect(output().slice(output().lastIndexOf('no sessions yet'))).toContain(LEAVE_ALT_SCREEN)
+  expect(output().slice(output().lastIndexOf(DRAWN))).toContain(LEAVE_ALT_SCREEN)
 }, 30000)
