@@ -3446,6 +3446,11 @@ test('^x on a session whose abort fails says it could not stop it', async () => 
   stdin.write('\x18')
   await waitFor(() => lastFrame().includes(`couldn't stop "fix tests"`))
   expect(lastFrame()).not.toContain('stopped "fix tests"')
+  // #281: a stop that threw leaves no delete armed.
+  expect(lastFrame()).not.toContain('^x again to delete')
+  stdin.write('\x18')
+  await waitFor(() => deps.client.abortSession.mock.calls.length === 2)
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 
 // L10: the header counts the fleet, not the rows currently drawn — a filter that hides a blocked

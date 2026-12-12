@@ -216,6 +216,12 @@ export function useStopDelete({
       const left = stopArmMs - (Date.now() - armedAt)
       return left > 0 ? flash(`${message} · ^x again to delete`, left) : flash(message)
     }
+    // A run that may still be going is not one to offer deleting: a second press would forget the
+    // row and could take its worktree out from under it. The arm goes, and so does the offer.
+    const refuse = (message: string) => {
+      if (stopArm.current?.key === armKey) stopArm.current = null
+      flash(message, 5000)
+    }
     const wasRunning = store.isRunning(row.projectKey, row.id)
     try {
       const result = await abortRow(row)
@@ -225,7 +231,8 @@ export function useStopDelete({
       // A row that was running a moment ago is not "nothing running": the backend could not tell
       // which process is this run (or it ended this instant), and saying so keeps the user from
       // reading a run that is still going as already finished.
-      if (isRecord(result) && result.aborted === false) return report(wasRunning ? `couldn't stop "${row.title}"` : 'nothing running to stop')
+      // The store can lag a run that just exited on its own, so the wording allows for that.
+      if (isRecord(result) && result.aborted === false) return wasRunning ? refuse(`couldn't stop "${row.title}": no live run found, it may have just finished`) : report('nothing running to stop')
       // M4: a session whose "waiting" came only from the ?-heuristic (idle underneath, no real
       // pending permission/question) won't get a session.status SSE event from this abort —
       // nothing else would ever clear the heuristic, so the row would stay stuck showing waiting.
@@ -242,7 +249,7 @@ export function useStopDelete({
       report(`stopped "${row.title}"`)
     } catch {
       setOfflineProjects((s) => new Set(s).add(row.projectKey))
-      report(`couldn't stop "${row.title}"`)
+      refuse(`couldn't stop "${row.title}"`)
     }
   }
 

@@ -94,6 +94,11 @@ test('^x on a running row the backend could not abort says it could not stop it'
   stdin.write('\x18')
   await waitFor(() => lastFrame().includes(`couldn't stop "fix tests"`))
   expect(lastFrame()).not.toContain('nothing running to stop')
+  // #281: the run may still be going, so there is no delete offer and a second ^x only arms again.
+  expect(lastFrame()).not.toContain('^x again to delete')
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('stopping "fix tests"'))
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 
 // A server that answers the rename with an HTTP refusal is online; only unreachability is "offline".
