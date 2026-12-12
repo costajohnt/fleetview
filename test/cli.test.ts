@@ -5,10 +5,11 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
-import { makePersistSeen, editPrompt, listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runServer, runRm, RESTORE_SCREEN, RESET_INPUT_MODES } from '../src/cli.ts'
+import { makePersistSeen, editPrompt, listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runServer, runRm, main, RESTORE_SCREEN, RESET_INPUT_MODES } from '../src/cli.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
+import { SERVER_FILE, ROSTER_FILE } from './helpers.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -33,7 +34,7 @@ test('restoreScreen puts back the input modes as well as the mouse, cursor and a
 const server = { host: '127.0.0.1', port: 4900, pid: null }
 
 test('healthy server → {ok:true, same server}, no spawn', async () => {
-  const deps = { isServerHealthy: () => Promise.resolve(true), spawnServer: () => { throw new Error('should not spawn') }, saveServer: () => { throw new Error('should not save') }, serverFile: '/tmp/s.json', env: {} }
+  const deps = { isServerHealthy: () => Promise.resolve(true), spawnServer: () => { throw new Error('should not spawn') }, saveServer: () => { throw new Error('should not save') }, serverFile: SERVER_FILE, env: {} }
   expect(await makeEnsureServer(deps as any)(server)).toEqual({ ok: true, server })
 })
 
@@ -44,7 +45,7 @@ test('adopting a healthy server that does not enforce a set password warns once'
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: { OPENCODE_SERVER_PASSWORD: 'set-by-user' } as NodeJS.ProcessEnv,
     warn,
   }
@@ -60,7 +61,7 @@ test('adopting a healthy server that enforces auth does not warn', async () => {
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     warn,
   }
@@ -75,7 +76,7 @@ test('dead server → spawn, save pid, poll until healthy → {ok:true, the ref 
     isServerHealthy: () => Promise.resolve(++calls > 2), // healthy on 3rd poll
     spawnServer: () => 777,
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env: { OPENCODE_SERVER_PASSWORD: 'set-by-user' },
@@ -86,8 +87,8 @@ test('dead server → spawn, save pid, poll until healthy → {ok:true, the ref 
   // Saved twice on purpose: once before the spawn (a crash in between must not strand the server),
   // once with the pid. User-set password is never copied to disk either time.
   expect(saved).toEqual([
-    ['/tmp/s.json', { ...server, pid: null }],
-    ['/tmp/s.json', { ...server, pid: 777 }],
+    [SERVER_FILE, { ...server, pid: null }],
+    [SERVER_FILE, { ...server, pid: 777 }],
   ])
 })
 
@@ -101,7 +102,7 @@ test('spawning a server with no password set mints one, hands it to the child en
     isServerHealthy: () => Promise.resolve(spawned.length > 0),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env,
@@ -112,8 +113,8 @@ test('spawning a server with no password set mints one, hands it to the child en
   // The password-bearing record lands before the spawn, then again with the pid: a crash in the gap
   // used to leave a detached armed server whose password existed only in a dead process's env.
   expect(saved).toEqual([
-    ['/tmp/s.json', { ...server, password, pid: null }],
-    ['/tmp/s.json', { ...server, password, pid: 777 }],
+    [SERVER_FILE, { ...server, password, pid: null }],
+    [SERVER_FILE, { ...server, password, pid: 777 }],
   ])
 })
 
@@ -128,7 +129,7 @@ test('a recovery re-entry with the returned ref keeps the minted password on dis
     isServerHealthy: () => Promise.resolve(alive),
     spawnServer: () => ((alive = true), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env,
@@ -156,7 +157,7 @@ test('a spawn onto a server that does not enforce the minted password is persist
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     warn,
@@ -180,7 +181,7 @@ test('a user-set password over a still-running fleetview server re-probes with t
     probeServer: () => Promise.resolve(env.OPENCODE_SERVER_PASSWORD === 'generated-earlier' ? 'healthy' : 'unauthorized'),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     warn,
     env,
@@ -199,7 +200,7 @@ test('a genuinely dead server with a stale saved password still respawns, under 
     isServerHealthy: () => Promise.resolve(spawned.length > 0),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env,
@@ -220,7 +221,7 @@ test('a port answering 401 is left alone rather than spawned onto', async () => 
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn,
@@ -244,7 +245,7 @@ test('a saved password rejected by whatever holds the port is not reused for the
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -271,7 +272,7 @@ test('a user-set password rejected on the configured port is not reused for the 
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -296,7 +297,7 @@ test('a rejected OPENCODE_PASSWORD is dropped under both names before the replac
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawnedEnv.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: () => (spawnedEnv.push({ ...env }), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -320,7 +321,7 @@ test('a fallback candidate whose listener saw the password is followed by one ar
     probeServer: (s: any) => Promise.resolve(s.port === 4901 ? 'unauthorized' : s.port === 4902 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -348,7 +349,7 @@ test('a fallback candidate that 401s and then answers healthy is not trusted', a
       Promise.resolve(s.port === 4901 ? (polls4901++ === 0 ? 'unauthorized' : 'healthy') : s.port === 4902 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -369,7 +370,7 @@ test('a walk that ends with every candidate rejecting leaves no seen password in
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unreachable' : 'unauthorized'),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -391,7 +392,7 @@ test('an unconfirmed answer from a listener that is not fleetview\'s own burns t
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     warn: vi.fn(),
     env,
@@ -409,7 +410,7 @@ test('an unconfirmed answer from fleetview\'s own live server keeps the saved pa
     identifyServer: () => ({ ok: true, command: 'opencode serve' }),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('nothing to burn') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     env,
   }
@@ -426,7 +427,7 @@ test('the spawn poll probes for the pid it just spawned', async () => {
     probeServer: (s: any) => (probed.push(s.pid), Promise.resolve(probed.length > 1 ? 'healthy' : 'unreachable')),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     env: {},
@@ -445,7 +446,7 @@ test('a server spawned from an opencode 2.x binary is recorded as api 2', async 
     probeServer: (s: any) => (probed.push(s), Promise.resolve(probed.length > 1 ? 'healthy' : 'unreachable')),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({ stdout: 'opencode v2.3.2\n' }),
     env: {},
@@ -470,7 +471,7 @@ test('server.json\'s pid is checked only while its own password is the one prese
       identifyServer: () => ({ ok: true, command: 'opencode serve' }),
       spawnServer: () => { throw new Error('should not spawn') },
       saveServer: () => {},
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       env,
     }
     await makeEnsureServer(deps as any)(saved)
@@ -489,7 +490,7 @@ test('a user-set password replaced after a failed spawn window is warned about',
     probeServer: (s: any) => Promise.resolve(s.port !== server.port ? 'healthy' : first ? ((first = false), 'unreachable') : 'unauthorized'),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn,
@@ -546,7 +547,7 @@ test('a poll window that ends unhealthy after the password was presented rotates
     identifyServer: () => ({ ok: true, command: 'opencode serve' }), // the child stays alive
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -570,7 +571,7 @@ test('an unconfirmed poll answer while the spawned child is gone abandons the ca
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -590,7 +591,7 @@ test('adopting a healthy server whose enforcement check fails stops presenting t
     isAuthEnforced: () => Promise.resolve(null),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('nothing to burn: it was never shown') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -610,7 +611,7 @@ test('a user-set password withheld after a failed enforcement check is presented
     isAuthEnforced: () => (checks.push(env.OPENCODE_SERVER_PASSWORD), Promise.resolve(enforced)),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -634,7 +635,7 @@ test('a spawned server whose enforcement check fails keeps its record but is not
     isAuthEnforced: () => Promise.resolve(null),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -657,7 +658,7 @@ test('adopting a healthy server that does not enforce auth drops the saved passw
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -665,7 +666,7 @@ test('adopting a healthy server that does not enforce auth drops the saved passw
   const result = await makeEnsureServer(deps as any)({ ...server, password: 'from-server-json' })
   expect(result).toEqual({ ok: true, server })
   expect(env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
-  expect(saved).toEqual([['/tmp/s.json', server]])
+  expect(saved).toEqual([[SERVER_FILE, server]])
   expect(deps.warn.mock.calls[0][0]).toMatch(/will not send the password/)
 })
 
@@ -676,7 +677,7 @@ test('adopting a healthy server that does not enforce auth stops presenting a us
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('nothing saved, nothing to burn') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -696,7 +697,7 @@ test('a saved password rejected on the M4 retry is burned even when opencode is 
     probeServer: () => (probed.push(env.OPENCODE_SERVER_PASSWORD), Promise.resolve('unauthorized')),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     warn: vi.fn(),
@@ -705,7 +706,7 @@ test('a saved password rejected on the M4 retry is burned even when opencode is 
   const result = await makeEnsureServer(deps as any)({ ...server, password: 'generated-earlier' })
   expect(result).toEqual({ ok: false, server, reason: OPENCODE_MISSING })
   expect(probed).toEqual(['set-by-user', 'generated-earlier'])
-  expect(saved).toEqual([['/tmp/s.json', server]])
+  expect(saved).toEqual([[SERVER_FILE, server]])
   expect(env.OPENCODE_SERVER_PASSWORD).toBeUndefined() // both were shown to the rejecting listener
 })
 
@@ -719,7 +720,7 @@ test('an M4 retry that is not healthy arms the replacement with neither password
     probeServer: () => Promise.resolve(spawned.length > 0 ? 'healthy' : env.OPENCODE_SERVER_PASSWORD === 'set-by-user' ? 'unauthorized' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -740,7 +741,7 @@ test('the M4 retry only follows a 401, not a server that is simply not answering
     probeServer: () => (probed.push(env.OPENCODE_SERVER_PASSWORD), Promise.resolve('unreachable')),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     env,
@@ -759,7 +760,7 @@ test('adopting a server fleetview did not spawn says so, once', async () => {
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     notice,
     env: { OPENCODE_SERVER_PASSWORD: 'set-by-user' } as NodeJS.ProcessEnv,
@@ -781,7 +782,7 @@ test('the adoption notice names the no-password case rather than staying silent'
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     notice,
     env: {} as NodeJS.ProcessEnv,
@@ -797,7 +798,7 @@ test('reusing fleetview’s own still-running server is not announced as a forei
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     identifyServer: (pid: number) => ({ ok: pid === 777, command: 'opencode serve' }),
     notice,
     env: {} as NodeJS.ProcessEnv,
@@ -812,7 +813,7 @@ test('a password persisted for a still-running spawned server is adopted before 
     isServerHealthy: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
   }
   const stored = { ...server, password: 'from-server-json' }
@@ -830,7 +831,7 @@ test('a minted password survives onto the fallback-port save', async () => {
     isServerHealthy: (s: any) => Promise.resolve(s.port === server.port + 1),
     spawnServer: () => 777,
     saveServer: (file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     env,
@@ -850,7 +851,7 @@ test('a stored password does not clobber a password the user set in the environm
     isServerHealthy: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
   }
   await makeEnsureServer(deps as any)({ ...server, password: 'from-server-json' })
@@ -863,7 +864,7 @@ test('adopting an externally started passwordless server mints nothing', async (
     isServerHealthy: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
   }
   expect(await makeEnsureServer(deps as any)(server)).toEqual({ ok: true, server })
@@ -879,7 +880,7 @@ test('a fallback walk that ends ok:false leaves no generated password in env', a
     probeServer: () => Promise.resolve('unauthorized'),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
     pollMs: 1,
     processKill: () => true,
@@ -911,7 +912,7 @@ test('a user-set password reaches the user\'s own server on a pid-less 2.x recor
       isAuthEnforced: (s: any) => isAuthEnforced(s, fetchImpl as any),
       spawnServer,
       saveServer: () => {},
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       pollMs: 1,
       spawnSyncImpl: () => ({}),
       identifyServer: () => ({ ok: false }),
@@ -938,7 +939,7 @@ test('a stranger answer is not retried with the saved password', async () => {
     probeServer: probe,
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => true,
     spawnSyncImpl: () => ({}),
@@ -956,7 +957,7 @@ test('a fallback walk that ends ok:false keeps a user-set password nothing was s
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
     pollMs: 1,
     processKill: () => true,
@@ -975,7 +976,7 @@ test('a stranger on the port gets its own warning, not the rejected-password one
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'stranger' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn,
@@ -994,7 +995,7 @@ test('spawn that never becomes healthy, no fallback candidate works → {ok:fals
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds — not an install problem
@@ -1008,7 +1009,7 @@ test('reap: initial candidate poll timeout kills its pid before the fallback wal
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     processKill: (pid: any, sig: any) => killed.push([pid, sig]),
@@ -1025,7 +1026,7 @@ test('reap: a failed fallback candidate is killed before trying the next one (Im
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => { spawnCalls += 1; return 700 + spawnCalls },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     processKill: (pid: any, sig: any) => killed.push([pid, sig]),
@@ -1041,7 +1042,7 @@ test('reap: processKill throwing (already-dead pid) does not crash ensureServer'
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     processKill: () => { throw new Error('ESRCH') },
@@ -1059,7 +1060,7 @@ test('ENOENT (opencode not installed) fails before any spawn or poll, with its o
     isServerHealthy: () => { healthChecks += 1; return Promise.resolve(false) },
     spawnServer: () => { spawnCalls += 1; return 777 },
     saveServer: () => { throw new Error('should not save a record for a server that cannot exist') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     spawnSyncImpl: vi.fn(() => ({ error: { code: 'ENOENT' } })),
@@ -1131,11 +1132,11 @@ const bgHarness = ({ createSession, ...clientOverrides }: any = {}) => {
   const codes: any[] = []
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     loadServerImpl: () => null,
     createClient: vi.fn(() => client),
     realpath: (p: any) => (p === '/link' ? '/real/repo' : p), // stands in for realpathSync: a symlinked cwd must resolve
-    rosterFile: '/tmp/roster.json',
+    rosterFile: ROSTER_FILE,
     loadRosterImpl: () => ({ groupBy: 'state', sessions: [], collapsed: [] }),
     saveRosterImpl: (file: any, roster: any) => saved.push([file, roster]),
     now: () => 1_700_000_000_000,
@@ -1155,11 +1156,19 @@ test('bg creates a session in the resolved cwd, prompts it, joins the roster and
     ['promptAsync', 'ses_new', 'ship it', '/real/repo'],
   ])
   expect(h.saved).toEqual([[
-    '/tmp/roster.json',
+    ROSTER_FILE,
     { groupBy: 'state', collapsed: [], sessions: [{ worktree: '/real/repo', id: 'ses_new', addedAt: 1_700_000_000_000, prompt: 'ship it' }] },
   ]])
   expect(h.out).toEqual(['ses_new  ship it'])
   expect(h.codes).toEqual([])
+})
+
+test('bg refuses a malformed id from createSession before prompting, saving or printing it (#274)', async () => {
+  const h = bgHarness({ createSession: () => Promise.resolve({ id: '--evil\x1b]8;;' }) })
+  await expect(runBg({ command: 'bg', prompt: 'ship it' }, h.deps)).rejects.toThrow('malformed session id')
+  expect(h.calls.map((c: any) => c[0])).toEqual(['createSession'])
+  expect(h.saved).toEqual([])
+  expect(h.out).toEqual([])
 })
 
 // The provider/model split is the only thing that can be checked here, and it has to be checked
@@ -1257,7 +1266,7 @@ const rmHarness = ({ safety = { removable: true, reason: null }, sandbox = false
   }
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => client),
     rosterFile,
     worktreeSafetyImpl: vi.fn(() => safety),
@@ -1334,9 +1343,9 @@ const addHarness = ({ sessions = [{ id: 'ses_abc123', createdAt: 0 }], projects 
   }
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => client),
-    rosterFile: '/tmp/roster.json',
+    rosterFile: ROSTER_FILE,
     loadRosterImpl: () => structuredClone(existingRoster),
     saveRosterImpl: (file: any, roster: any) => saved.push([file, roster]),
     now: () => 1_700_000_000_000,
@@ -1352,7 +1361,7 @@ test('add writes session+worktree to the roster and prints confirmation', async 
   await runAdd({ command: 'add', id: 'ses_abc1' }, h.deps)
   expect(h.deps.createClient).toHaveBeenCalledWith('http://127.0.0.1:4900')
   expect(h.saved).toEqual([[
-    '/tmp/roster.json',
+    ROSTER_FILE,
     { groupBy: 'state', collapsed: [], sessions: [{ worktree: '/x/repo', id: 'ses_abc123', addedAt: 1_700_000_000_000 }] },
   ]])
   expect(h.out).toEqual(['added ses_abc123'])
@@ -1476,7 +1485,7 @@ const serverHarness = ({ healthy = true, pid = 4242, identity = { ok: true, comm
   const health = Array.isArray(healthy) ? healthy : [healthy]
   let probe = 0
   const deps = {
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid }),
     isServerHealthyImpl: () => Promise.resolve(health[Math.min(probe++, health.length - 1)]),
     identifyServer: vi.fn(() => identity),
@@ -1504,7 +1513,7 @@ test('server status burns a saved password the port occupant rejected', async ()
   await runServer(
     { command: 'server', serverAction: 'status' },
     {
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid: 4242, password: 'saved-secret' }),
       probeServerImpl: () => Promise.resolve('unauthorized'),
       saveServerImpl: (_file: any, server: any) => saved.push(server),
@@ -1528,7 +1537,7 @@ test('server status burns a saved password and drops a user-set one after a 401'
   await runServer(
     { command: 'server', serverAction: 'status' },
     {
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid: 4242, password: 'saved-secret' }),
       probeServerImpl: () => Promise.resolve('unauthorized'),
       saveServerImpl: (_file: any, server: any) => saved.push(server),
@@ -1547,6 +1556,35 @@ test('server status prints host/port/pid/health and exits 0 while the server ans
   await runServer({ command: 'server', serverAction: 'status' }, h.deps)
   expect(h.out).toEqual(['host     127.0.0.1', 'port     4900', 'pid      4242', 'healthy  yes'])
   expect(h.codes).toEqual([0])
+})
+
+// #255: on 2.x the roster uses opencode's background service while it runs, so status names it,
+// without its password.
+test('server status names opencode\'s background service when one runs', async () => {
+  const h = serverHarness({ healthy: true, pid: 4242 })
+  const service = { host: '127.0.0.1', port: 49374, pid: 5151, password: 'svc-pw', api: 2 as const }
+  await runServer({ command: 'server', serverAction: 'status' }, { ...h.deps, opencodeService: () => service } as any)
+  expect(h.out.at(-1)).toBe("service  http://127.0.0.1:49374 (opencode's background service, pid 5151; in use while it runs, `opencode service stop` stops it)")
+  expect(h.out.join('\n')).not.toContain('svc-pw')
+})
+
+// #255: opencode 2.x reads OPENCODE_PASSWORD first. main() copies it to the name fleetview reads
+// before building ensureServer, which is what keeps a password the user set off the 2.x service path
+// ('ensureServer keeps its own server when the user set a password' in server-manager.test.ts).
+test('main() aliases OPENCODE_PASSWORD to OPENCODE_SERVER_PASSWORD', async () => {
+  vi.stubEnv('OPENCODE_PASSWORD', 'user-set')
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', undefined)
+  const argv = process.argv
+  process.argv = [argv[0], 'fleetview', '--version']
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    await main()
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBe('user-set')
+  } finally {
+    process.argv = argv
+    log.mockRestore()
+    vi.unstubAllEnvs()
+  }
 })
 
 // Non-zero on a dead server is what makes `fleetview server status` usable from a shell script.
@@ -1639,7 +1677,7 @@ const passwordedHarness = (env: NodeJS.ProcessEnv = {}) => {
   const codes: any[] = []
   let running = true
   const deps = {
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid: 4242, password: 'from-server-json' }),
     // Stands in for the real probe: 401 (read as unhealthy) unless the request carries the password.
     isServerHealthyImpl: () => Promise.resolve(running && env.OPENCODE_SERVER_PASSWORD === 'from-server-json'),
@@ -1700,7 +1738,7 @@ test('a retry under the saved password that fails burns it and presents neither 
   expect(h.env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
   // That listener has now seen the saved password and rejected it, so it is burned exactly as the
   // adopted path burns it; otherwise every later `server` run would present it again.
-  expect(saved).toEqual([['/tmp/s.json', { host: '127.0.0.1', port: 4900, pid: 4242 }]])
+  expect(saved).toEqual([[SERVER_FILE, { host: '127.0.0.1', port: 4900, pid: 4242 }]])
 })
 
 // `server` is the one command that must never spawn: `status` answers about the world as it is.
@@ -1857,7 +1895,7 @@ test('port bind-fails on the configured port → falls back to the next free por
     isServerHealthy: (s: any) => Promise.resolve(s.port !== 4900), // 4900 never comes up; anything else does
     spawnServer: (s: any) => { spawnCalls.push(s.port); return 555 },
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {} as NodeJS.ProcessEnv,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
@@ -1868,7 +1906,7 @@ test('port bind-fails on the configured port → falls back to the next free por
   expect(password).toMatch(/^[0-9a-f-]{36}$/)
   expect(result).toEqual({ ok: true, server: { host: '127.0.0.1', port: 4901, pid: 555, password } })
   expect(spawnCalls).toEqual([4900, 4901])
-  expect(saved.at(-1)).toEqual(['/tmp/s.json', { host: '127.0.0.1', port: 4901, pid: 555, password }])
+  expect(saved.at(-1)).toEqual([SERVER_FILE, { host: '127.0.0.1', port: 4901, pid: 555, password }])
 })
 
 test('port fallback exhausted (all 10 candidates unhealthy) → {ok:false, reason}', async () => {
@@ -1876,7 +1914,7 @@ test('port fallback exhausted (all 10 candidates unhealthy) → {ok:false, reaso
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 555,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     spawnSyncImpl: () => ({}),
@@ -2067,7 +2105,7 @@ function lsDeps(clientOverrides: any = {}) {
 
 test('ls seeds pending permissions, so a blocked session reports blocked with waitingFor', async () => {
   const { client, printed, opts, ensureServer } = lsDeps()
-  await listSessions({ command: 'ls', json: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
   expect(client.listPermissions).toHaveBeenCalledWith('/x/alpha')
   expect(client.listQuestions).toHaveBeenCalledWith('/x/alpha')
   const rows = JSON.parse(printed.join('\n'))
@@ -2084,7 +2122,7 @@ test('ls seeds pending questions too, and reports input needed', async () => {
       Promise.resolve([{ id: 'q1', sessionID: 's1', questions: [{ question: 'merge?', header: 'merge', options: [] }] }]),
     ),
   })
-  await listSessions({ command: 'ls', json: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
   expect(JSON.parse(printed.join('\n'))[0]).toMatchObject({ id: 's1', state: 'blocked', waitingFor: 'input needed' })
 })
 
@@ -2102,7 +2140,7 @@ test('#45: ls reports a previously-errored session as failed, not done', async (
   opts.loadSeenImpl = () => ({
     '/x/alpha:s1': { updated: 2000, hasRun: true, stopped: false, error: 'APIError: No endpoints found that support tool use' },
   })
-  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, SERVER_FILE, opts)
   const rows = JSON.parse(printed.join('\n'))
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({ id: 's1', state: 'failed' })
@@ -2119,7 +2157,7 @@ test('#225: ls --all lists a roster session in a directory no opencode project n
     listPermissions: vi.fn(() => Promise.resolve([])),
   })
   opts.loadRosterImpl = () => ({ sessions: [{ worktree: '/x/unborn', id: 'ses_glob1' }] }) as any
-  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, SERVER_FILE, opts)
   expect(client.listSessions).toHaveBeenCalledWith('/x/unborn')
   expect(JSON.parse(printed.join('\n')).map((r: any) => r.id)).toEqual(['ses_glob1'])
 })
@@ -2148,7 +2186,7 @@ test('#107: ls --cwd resolves a relative path so it matches the roster', async (
     setExitCode: vi.fn(),
   }
   const ensureServer = vi.fn(() => Promise.resolve({ ok: true, server }))
-  await listSessions({ command: 'ls', json: true, cwd: 'sub-project' } as any, ensureServer, '/tmp/s.json', opts as any)
+  await listSessions({ command: 'ls', json: true, cwd: 'sub-project' } as any, ensureServer, SERVER_FILE, opts as any)
   const rows = JSON.parse(printed.join('\n'))
   expect(rows).toHaveLength(1)
   expect(rows[0].id).toBe('s1')
@@ -2159,7 +2197,7 @@ test('a failing pending read leaves the rest of the listing intact', async () =>
     listPermissions: vi.fn(() => Promise.reject(new Error('down'))),
     listQuestions: vi.fn(() => Promise.reject(new Error('down'))),
   })
-  await listSessions({ command: 'ls', json: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
   const rows = JSON.parse(printed.join('\n'))
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({ id: 's1', state: 'working' })
@@ -2189,7 +2227,7 @@ const answerHarness = ({
   }
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => client),
     log: (m: any) => out.push(m),
     error: (m: any) => errs.push(m),
@@ -2328,7 +2366,7 @@ const watchHarness = () => {
   const stop = vi.fn()
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => ({
       listProjects: () => Promise.resolve([{ id: '/x/repo', worktree: '/x/repo', repoPath: '/x/repo' }]),
       listSessions: () => Promise.resolve([{ id: 'ses_abc123', createdAt: 0 }]),
@@ -2484,7 +2522,7 @@ const statusHarness = ({ sessions = [] as any[], statuses = {} as any, permissio
   const codes: any[] = []
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => ({
       listProjects: () => Promise.resolve([{ id: '/x/repo', worktree: '/x/repo', repoPath: '/x/repo' }]),
       listSessions: () => Promise.resolve(sessions),

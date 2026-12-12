@@ -12,7 +12,7 @@ import type { ProcessBackend, BackendEventHandlers, EventSubscription, SessionRe
 import { claudeNormaliser, normaliseClaudeSessions } from '../../backend-normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { encodeProjectDir, listTranscripts, projectsDir, readTranscriptMessages, TAIL_WINDOW } from './projects.ts'
-import { emptyTranscriptState, parseStreamChunk, reduceRun } from './stream.ts'
+import { emptyRunState, emptyTranscriptState, parseStreamChunk, reduceRun, type ClaudeRunState } from './stream.ts'
 import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
@@ -31,6 +31,10 @@ const CAPABILITIES = {
 // backend's latency, and it is a local file stat: 500ms costs nothing and keeps a row within half a
 // second of the truth.
 const POLL_MS = 500
+// How often the dead-pid sweep may ask ps about one working run.
+const SWEEP_MS = 5_000
+// A process that started this long after the run's meta was written is not the run's child.
+const RECYCLED_AFTER_MS = 5_000
 
 // What fleetview records for a session it dispatched, next to the log. The pid is the only handle
 // abort() has, and the directory is what lets events() find this run's log from a directory alone.
@@ -122,7 +126,7 @@ export function createClaudeBackend({
     // folded and the row renders `idle`: indistinguishable from a session created and never used.
     // The child is detached and unref'd, so this listener costs nothing.
     child.on('exit', (code) => {
-      if (code) appendSyntheticResult()
+      if (code !== 0) appendSyntheticResult()
     })
     child.unref()
     // The child duplicated the descriptor; the parent's copy is dead weight and would leak one fd
@@ -201,6 +205,14 @@ export function createClaudeBackend({
       let wake: (() => void) | undefined
       // One tail cursor per file (see tail.ts), so each poll reads only what was appended.
       const cursors = new Map<string, TailCursor>()
+      // Accumulated run state across polls — used by the dead-pid check below to detect runs that
+      // still read 'working' after the process has exited (e.g. SIGKILL, OOM, machine reboot).
+      // Lives here rather than in the while loop so it persists between polls and prevents
+      // re-writing the synthetic result on every subsequent cycle.
+      const runFolded = new Map<string, ClaudeRunState>()
+      // When the sweep last ran ps for a run: psInfo is a synchronous fork, so once per SWEEP_MS per
+      // working run, not once per poll.
+      const sweptAt = new Map<string, number>()
 
       // Reads whatever has been appended to `file` since the last call and hands each parsed line to
       // onEvent. Keyed separately from the path so a run log and a transcript can never share a
@@ -246,6 +258,14 @@ export function createClaudeBackend({
         // has no `result`, so seeding 'working' would strand it there); a run's lines are untagged
         // and seed 'working' as before.
         for (const e of events) onEvent(directory, source === 'transcript' ? { ...(e as Record<string, unknown>), __source: 'transcript' } : e)
+        // Accumulate the folded run state across polls so the dead-pid check below can compare
+        // against the full picture rather than just this poll's new lines.
+        if (source === 'run') {
+          const runId = key.slice('run:'.length)
+          // A reset re-reads the log from the top (tail.ts), so the old fold must go with it.
+          const prev = (r.reset ? undefined : runFolded.get(runId)) ?? emptyRunState()
+          runFolded.set(runId, reduceRun(events, prev))
+        }
       }
 
       const done = (async () => {
@@ -283,7 +303,46 @@ export function createClaudeBackend({
             live.add(`transcript:${t.id}`)
             tail(`transcript:${t.id}`, join(projectsDir(home), encodeProjectDir(directory), `${t.id}.jsonl`), 'transcript')
           }
-          for (const key of cursors.keys()) if (!live.has(key)) cursors.delete(key)
+          for (const key of cursors.keys()) {
+            if (live.has(key)) continue
+            cursors.delete(key)
+            runFolded.delete(key.slice('run:'.length))
+            sweptAt.delete(key.slice('run:'.length))
+          }
+          // Dead-pid detection: covers runs whose process was killed by a signal (SIGKILL, OOM,
+          // machine reboot) when no exit listener is present — i.e. fleetview restarted or a
+          // different instance is reading a run it did not dispatch. For every run still showing
+          // 'working' after all tailing, check whether the recorded pid is actually alive. If ps
+          // confirms the pid is gone (null, not 'unavailable'), write a synthetic result once and
+          // mark the in-memory state as failed so subsequent polls do not re-append.
+          const at = now()
+          for (const id of dispatched) {
+            const state = runFolded.get(id)
+            if (!state || state.status !== 'working') continue
+            if (at - (sweptAt.get(id) ?? -Infinity) < SWEEP_MS) continue
+            sweptAt.set(id, at)
+            // From disk, not the cache: another instance's resume rewrites the pid, and a cached
+            // finished pid would read as dead while the new run is live.
+            metaCache.delete(id)
+            const meta = readMeta(id)
+            if (!meta?.pid) continue
+            const info = psImpl(meta.pid)
+            // ps can't say, or the pid is alive and still this run: leave it. A live pid counts as
+            // recycled (after a reboot, say) only when its argv does not name the run AND it started
+            // well after this run did: ps can truncate or a process can retitle its argv, and a
+            // failure line in a live run's log is worse than a row left working.
+            if (info === 'unavailable') continue
+            if (info !== null && (sameRun(info, id) || info.startedAt <= meta.startedAt + RECYCLED_AFTER_MS)) continue
+            // Process confirmed dead but log still shows working: write a synthetic result once.
+            runFolded.set(id, { ...state, status: 'failed' })
+            try {
+              // Leading newline: a run killed mid-write leaves a partial last line, and this one
+              // would otherwise join it into one unparseable line. Blank lines are skipped.
+              appendFileSync(logPath(id), `\n${JSON.stringify({ type: 'result', is_error: true, subtype: 'error_during_execution', session_id: id })}\n`)
+            } catch {
+              // the log is gone; the session is unreadable either way
+            }
+          }
           if (stopped) break
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, pollMs)
@@ -338,7 +397,7 @@ export function createClaudeBackend({
       // spawner's synthetic failure. On a run that had already finished, the run's own result is
       // already first and this line is ignored by the fold.
       try {
-        appendFileSync(logPath(id), `${JSON.stringify({ type: 'result', is_error: true, subtype: 'aborted', session_id: id })}\n`)
+        appendFileSync(logPath(id), `\n${JSON.stringify({ type: 'result', is_error: true, subtype: 'aborted', session_id: id })}\n`)
       } catch {
         // the log is gone; the session is unreadable either way
       }
