@@ -402,7 +402,7 @@ async function rosterLoop(
         React.createElement(App, {
           server: r.server,
           client,
-          ensureServerImpl: ensureServer,
+          ensureServerImpl: () => ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER),
           serverReady: r.ok || local !== null,
           serverFailReason: r.reason,
           seen,

@@ -767,6 +767,9 @@ test('repoll recovers from a dead server: shows a banner then clears it once hea
     listProjectsFailing = true // next repoll tick fails, driving the recovery attempt
     await waitFor(() => lastFrame().includes('opencode server unreachable — will keep retrying'))
     expect(deps.ensureServerImpl.mock.calls.length).toBeGreaterThanOrEqual(1)
+    // Never handed App's own `server`: on opencode 2.x that is the service's record, and recovery
+    // from it spawned a private server on the service's port under the service's password.
+    expect(deps.ensureServerImpl.mock.calls.every((c: unknown[]) => c.length === 0)).toBe(true)
     listProjectsFailing = false // recovery: the next repoll tick succeeds again (via listProjects, not ensureServerImpl)
     await waitFor(() => !lastFrame().includes('will keep retrying'))
   } finally {
