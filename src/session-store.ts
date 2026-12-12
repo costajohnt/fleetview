@@ -314,6 +314,10 @@ export function createStore() {
   // record is pruned by the next listSessions, which App now runs on the project poll rather than
   // only at first sight and on reconnect, so the window really is one poll interval wide.
   const childIds = new Set<string>()
+  // Keys some listing has already carried in this mount. `seen` is the launch-time read, so its
+  // timestamps only say anything about activity before this mount: after the first listing, a bump
+  // is this mount's own business (a ^r rename included) and is not evidence of a run.
+  const listedKeys = new Set<string>()
   const listeners = new Set<() => void>()
   const key = (projectKey: string, id: string) => `${projectKey}:${id}`
   const notify = () => listeners.forEach((fn) => fn())
@@ -502,7 +506,12 @@ export function createStore() {
         // is closed will show it as completed. Treating a bump as "no run" instead would lose the
         // far more common genuine case, so the inference stays — it is stated here rather than
         // being a surprise.
-        const hasRun = prev?.hasRun || Boolean(persisted && (persisted.hasRun || updatedAt > persisted.updated))
+        // Only the first listing of a key compares against `seen` (listedKeys above). Known cost: an
+        // opencode run that starts and ends inside a stream outage, on a session already listed this
+        // mount, stays idle.
+        const firstListing = !listedKeys.has(k)
+        listedKeys.add(k)
+        const hasRun = prev?.hasRun || Boolean(persisted && (persisted.hasRun || (firstListing && updatedAt > persisted.updated)))
         // An error is the last word only until the session does something else. Activity recorded
         // after the error — a turn run from opencode's own TUI, or one fleetview missed while its
         // stream was down — retires it, instead of showing red forever for a session that
@@ -608,7 +617,11 @@ export function createStore() {
       if (retire && !list.truncated) {
         const listedIds = new Set(list.map((s) => s.id))
         for (const [k, r] of sessions) {
-          if (!r.origin && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) sessions.delete(k)
+          // listedKeys too: a session that leaves and is listed again this mount gets the inference.
+          if (!r.origin && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) {
+            sessions.delete(k)
+            listedKeys.delete(k)
+          }
         }
       }
       notify()
@@ -749,6 +762,7 @@ export function createStore() {
         notify()
       } else if (event.type === 'session.deleted') {
         const p = event.properties
+        listedKeys.delete(key(projectKey, p.info?.id))
         if (sessions.delete(key(projectKey, p.info?.id))) notify()
       }
       // all other bus events: ignore
@@ -929,7 +943,12 @@ export function createStore() {
         // `!r.origin`: same rule the sweep and the seeds follow — a claude/copilot row's synthetic
         // "needs input" permission is not opencode's to clear.
         if (r.lastStatus === 'idle' && !r.origin) {
-          if (isRunOpen(r)) r.runEndedAt = now // closes the span ranForMs reports
+          // Closes the span ranForMs reports, when this seed's timing means anything (closeRuns);
+          // otherwise the run ended at some unknown point before now, so its start is forgotten.
+          if (isRunOpen(r)) {
+            if (closeRuns) r.runEndedAt = now
+            else r.runStartedAt = 0
+          }
           r.pendingPermissions.clear()
           r.pendingQuestions.clear()
           // Must be >= mark, or the SAME seedLiveState call's seedPermissions/seedQuestions

@@ -62,10 +62,11 @@ export function createClaudeBackend({
   const logPath = (id: string) => join(runDir, `${id}.jsonl`)
   const metaPath = (id: string) => join(runDir, `${id}.json`)
 
-  // Rewritten only by run() (a resume records the new child's pid), and run() refreshes the cache
-  // itself, so a successful read is cached — without it every poll re-reads and re-parses every run
-  // fleetview has ever dispatched, forever, and the run dir only grows. A failed read isn't cached:
-  // the meta of a run being dispatched right now appears a moment later.
+  // Rewritten by run() (a resume records the new child's pid), and run() refreshes the cache
+  // itself (another fleetview's resume rewrites it too: freshMeta below), so a successful read is
+  // cached — without it every poll re-reads and re-parses every run fleetview has ever dispatched,
+  // forever, and the run dir only grows. A failed read isn't cached: the meta of a run being
+  // dispatched right now appears a moment later.
   const metaCache = new Map<string, RunMeta>()
   const readMeta = (id: string): RunMeta | null => {
     const cached = metaCache.get(id)
@@ -78,6 +79,14 @@ export function createClaudeBackend({
     } catch {
       return null // absent (a discovered session fleetview never dispatched) or torn; both mean "no pid"
     }
+  }
+
+  // For the decisions that act on a pid (prompt, attach, abort, the dead-pid sweep): another
+  // fleetview's resume rewrites meta.json, and only this process's run() refreshes the cache, so
+  // those read the file. The poll loop only needs `directory`, which never changes, and stays cached.
+  const freshMeta = (id: string): RunMeta | null => {
+    metaCache.delete(id)
+    return readMeta(id)
   }
 
   // The pair is keyed off the log (run-logs.ts): a reaped run's meta and cache entry go with it.
@@ -187,7 +196,7 @@ export function createClaudeBackend({
     // one transcript and overwrite the meta pid abort() needs.
     prompt: async (id, text, directory) => {
       assertSessionId(id) // before the meta read, which builds a path from it
-      if (isLiveRun(readMeta(id)?.pid, id, psImpl)) throw new Error(STILL_WORKING)
+      if (isLiveRun(freshMeta(id)?.pid, id, psImpl)) throw new Error(STILL_WORKING)
       return run(['--resume', id,'-p', '--output-format=stream-json', '--verbose', '--', text], id, directory)
     },
 
@@ -321,10 +330,9 @@ export function createClaudeBackend({
             if (!state || state.status !== 'working') continue
             if (at - (sweptAt.get(id) ?? -Infinity) < SWEEP_MS) continue
             sweptAt.set(id, at)
-            // From disk, not the cache: another instance's resume rewrites the pid, and a cached
-            // finished pid would read as dead while the new run is live.
-            metaCache.delete(id)
-            const meta = readMeta(id)
+            // From disk (freshMeta): a cached finished pid would read as dead while another
+            // instance's resume is live.
+            const meta = freshMeta(id)
             if (!meta?.pid) continue
             const info = psImpl(meta.pid)
             // ps can't say, or the pid is alive and still this run: leave it. A live pid counts as
@@ -374,7 +382,7 @@ export function createClaudeBackend({
     // --resume beside the headless run is a second writer on one transcript.
     attach: ({ id }: SessionRef) => {
       assertSessionId(id)
-      if (isLiveRun(readMeta(id)?.pid, id, psImpl)) throw new Error(STILL_WORKING)
+      if (isLiveRun(freshMeta(id)?.pid, id, psImpl)) throw new Error(STILL_WORKING)
       return ['claude', '--resume', id]
     },
 
@@ -382,7 +390,7 @@ export function createClaudeBackend({
     // leader, and killing the pid alone would leave its tool subprocesses (a running test suite, a
     // build) orphaned and still writing.
     abort: async (id) => {
-      const meta = readMeta(id)
+      const meta = freshMeta(id)
       if (!meta?.pid) return { aborted: false }
       // The meta outlives the run by up to KEEP_RUNS_MS, so this pid can be weeks stale and the OS
       // may have handed it to an unrelated process — which the group signal below would kill. A
