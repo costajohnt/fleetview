@@ -12,13 +12,13 @@ import { loadServer, childEnv } from './registry.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { loadRoster, saveRoster, withRosterLock, defaultRosterFile } from './roster-store.ts'
-import { createStore, memberTitle, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
+import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
 import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
-import { stripControl } from './text-utils.ts'
+import { stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import { isListedSession, isRecord } from './types.ts'
@@ -487,9 +487,24 @@ export async function runAnswer(
     return
   }
 
+  if (args.request !== undefined && !isPermissionReply) {
+    error('--request only applies to a permission reply: y, a or d')
+    setExitCode(1)
+    return
+  }
+
   if (isPermissionReply) {
     if (!permission) {
       error(question ? `${session.id} is waiting on a question, not a permission — answer it with an option number` : `nothing is waiting on ${session.id}`)
+      setExitCode(1)
+      return
+    }
+    // One line: a multi-line command would otherwise read as several outputs (`⏎` marks the breaks).
+    const label = oneLine(permissionLabel(permission))
+    // #253: the oldest request is answered, and it can change between the notification and this
+    // call. A caller that names the request it read gets a refusal instead of approving another.
+    if (args.request !== undefined && permission.id !== args.request) {
+      error(`${stripControl(args.request)} is not the oldest pending permission on ${session.id}; nothing was answered. Oldest is ${stripControl(permission.id)}: ${label}`)
       setExitCode(1)
       return
     }
@@ -501,7 +516,11 @@ export async function runAnswer(
       setExitCode(1)
       return
     }
-    log(`${decision} — ${session.id}`)
+    // Say what was answered, and for `always` what it saves, so the reply is tied to the request.
+    // Array.isArray: the wire field is unchecked, and throwing here would hide a reply already sent.
+    const saved = Array.isArray(permission.always) ? permission.always.map(String) : []
+    const scope = decision === 'always' && saved.length ? ` (saves ${oneLine(saved.join(', '))})` : ''
+    log(`${decision} — ${session.id} ${stripControl(permission.id)}: ${label}${scope}`)
     return
   }
 
@@ -822,7 +841,12 @@ export async function listSessions(
     for (const session of group.sessions)
       rows.push(
         sessionJson(
-          { ...session, title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)) },
+          {
+            ...session,
+            title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)),
+            // #253: the request `answer --request` names, so a script can tie its reply to it.
+            permission: store.pendingFor(group.projectKey, session.id)[0],
+          },
           { repo, worktree: group.projectKey },
         ),
       )

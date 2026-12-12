@@ -2115,6 +2115,15 @@ test('ls seeds pending permissions, so a blocked session reports blocked with wa
   expect(rows[0].waitingSince).toBeGreaterThan(0)
 })
 
+// #253: the id `answer --request` takes comes from here.
+test('ls --json names the oldest pending permission by id and label', async () => {
+  const { printed, opts, ensureServer } = lsDeps({
+    listPermissions: vi.fn(() => Promise.resolve([{ id: 'p1', sessionID: 's1', permission: 'bash', patterns: ['git push'] }])),
+  })
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
+  expect(JSON.parse(printed.join('\n'))[0]).toMatchObject({ id: 's1', permissionId: 'p1', permissionLabel: 'bash git push' })
+})
+
 // A pending question is the other `waiting` path, and it reports a different reason.
 test('ls seeds pending questions too, and reports input needed', async () => {
   const { printed, opts, ensureServer } = lsDeps({
@@ -2249,9 +2258,47 @@ test('answer y/a/d map to the same replies the peek keys send', async () => {
     const h = answerHarness({ permissions: [pendingPermission] })
     await runAnswer({ command: 'answer', id: 'ses_abc1', reply }, h.deps)
     expect(h.client.respondPermission).toHaveBeenCalledWith('per_1', decision, '/x/repo')
-    expect(h.out).toEqual([`${decision} — ses_abc123`])
+    expect(h.out).toEqual([`${decision} — ses_abc123 per_1: bash`])
     expect(h.codes).toEqual([])
   }
+})
+
+// #253: the answer names the request it answered, and --request refuses a stale approval.
+test('answer prints the label it answered, and what `a` saves', async () => {
+  const h = answerHarness({ permissions: [{ ...pendingPermission, patterns: ['git push'], always: ['git push*'] }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'a' }, h.deps)
+  expect(h.out).toEqual(['always — ses_abc123 per_1: bash git push (saves git push*)'])
+})
+
+test('answer prints a multi-line label on one line, and survives a non-array `always`', async () => {
+  const h = answerHarness({ permissions: [{ ...pendingPermission, patterns: ['echo a\necho b'], always: 'echo*' }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'a' }, h.deps)
+  expect(h.out).toEqual(['always — ses_abc123 per_1: bash echo a⏎echo b'])
+  expect(h.codes).toEqual([])
+})
+
+test('answer --request refuses when the oldest pending permission is a different one', async () => {
+  const h = answerHarness({ permissions: [{ ...pendingPermission, id: 'per_2', patterns: ['rm -rf x'] }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'y', request: 'per_1' }, h.deps)
+  expect(h.client.respondPermission).not.toHaveBeenCalled()
+  expect(h.errs).toEqual(['per_1 is not the oldest pending permission on ses_abc123; nothing was answered. Oldest is per_2: bash rm -rf x'])
+  expect(h.codes).toEqual([1])
+  expect(h.out).toEqual([])
+})
+
+test('answer --request answers when it names the oldest pending permission', async () => {
+  const h = answerHarness({ permissions: [pendingPermission] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'y', request: 'per_1' }, h.deps)
+  expect(h.client.respondPermission).toHaveBeenCalledWith('per_1', 'once', '/x/repo')
+  expect(h.codes).toEqual([])
+})
+
+test('answer --request with a non-permission reply refuses', async () => {
+  const h = answerHarness({ questions: [pendingQuestion] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '1', request: 'per_1' }, h.deps)
+  expect(h.client.respondQuestion).not.toHaveBeenCalled()
+  expect(h.errs).toEqual(['--request only applies to a permission reply: y, a or d'])
+  expect(h.codes).toEqual([1])
 })
 
 test('answer only touches the permission raised for that session', async () => {

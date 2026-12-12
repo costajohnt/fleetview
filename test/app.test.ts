@@ -1,6 +1,6 @@
 import React from 'react'
 import { test, expect, vi, afterEach } from 'vitest'
-import { showCaret, tick, waitFor, WAIT_MS } from './helpers.ts'
+import { showCaret, tick, typeText, waitFor, WAIT_MS } from './helpers.ts'
 import type { RosterClient } from '../src/backends/opencode/client.ts'
 import { render as inkRender } from 'ink-testing-library'
 import { execFileSync } from 'node:child_process'
@@ -15,6 +15,7 @@ import { createOpencodeBackend } from '../src/backends/opencode/index.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
+import { ownershipLost, ownershipVerified } from '../src/backends/opencode/request.ts'
 import { claudeNormaliser, copilotNormaliser, normaliseClaudeSessions, normaliseCopilotSessions } from '../src/backend-normalise.ts'
 import { headerRows } from '../src/ui/header.ts'
 
@@ -62,7 +63,13 @@ function sectionBody(frame: string, label: string) {
   return lines.slice(start + 1, end).join('\n')
 }
 
-function makeDeps(): any {
+// Checked against App's own props: a renamed prop (resyncMs, prPollMs) fails tsc here and in every
+// createElement override below instead of silently falling back to the production default. Values
+// stay `any` so tests can reach into the mocks.
+type AppProps = React.ComponentProps<typeof App>
+type Deps = Record<Exclude<keyof AppProps, 'onAction'>, any>
+
+function makeDeps(): Deps {
   const client = {
     listProjects: vi.fn(() => Promise.resolve([project])),
     listSessions: vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: Date.now() } }])),
@@ -94,15 +101,15 @@ function makeDeps(): any {
     serverReady: true,
     // default fixture: s1 is already a roster member so listing/CRUD tests that predate the
     // membership model keep working without every test wiring up dispatch/browse first.
-    roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }] },
-    persistRoster: vi.fn(),
+    roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }], collapsed: [] },
+    persistRoster: vi.fn((_roster: unknown) => {}),
     // The re-sync of already-streaming projects runs on every tick here, as the periodic-reseed
     // tests below expect; production waits resyncMs (30s) between passes.
     resyncMs: 0,
     // Dispatch refuses a target directory that is gone (#22); these fixtures' paths never existed
     // on disk, so the on-disk check is stubbed to "present" unless a test says otherwise.
     dirExistsImpl: () => true,
-  }
+  } satisfies Partial<AppProps> as Deps
 }
 
 // Writes a key until the condition holds. Node 24 drops the first stdin chunk written after an
@@ -205,8 +212,7 @@ test('typing a prompt and pressing Enter dispatches createSession + promptAsync 
   const deps = makeDeps()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r') // input holds text → dispatch, not attach
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   // no title: opencode names it. agent/model ride along, unset unless @agent or /model said so.
@@ -219,8 +225,7 @@ test('a malformed id from createSession is refused: no prompt, no roster members
   deps.client.createSession = vi.fn(() => Promise.resolve({ id: '-x\x1b[2J' }))
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('dispatch refused: the server returned a malformed session id'))
   expect(lastFrame()).not.toContain('offline')
@@ -235,8 +240,7 @@ test('launch --model / --agent seed the dispatch model and default agent (#87)',
     React.createElement(App, { ...deps, onAction: vi.fn(), initialModel: model, initialAgent: 'reviewer' }),
   )
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => deps.client.createSession.mock.calls.length > 0)
   expect(deps.client.createSession).toHaveBeenCalledWith({ agent: 'reviewer', model }, '/x/alpha')
@@ -279,8 +283,7 @@ test('dispatch auto-adds the new session to the roster and persists before promp
   })
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => order.length >= 3)
   expect(order[0]).toBe('createSession')
@@ -298,8 +301,7 @@ test('dispatch selects the new session, so Enter attaches to it', async () => {
   const onAction = vi.fn()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('dispatched into'))
   // empty input + Enter attaches the selected row — it must be the session just dispatched,
@@ -323,8 +325,7 @@ test('an arrow-key move while the dispatch is in flight wins over the auto-selec
   const onAction = vi.fn()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
   await waitFor(() => lastFrame().includes('other work'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r') // dispatch, now held open inside promptAsync
   await waitFor(() => !!release)
   stdin.write('\x1B[B') // user steps onto s2 while the dispatch is still in flight
@@ -341,8 +342,7 @@ test('dispatch membership survives a promptAsync failure', async () => {
   deps.client.promptAsync = vi.fn(() => Promise.reject(new Error('down')))
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => deps.persistRoster.mock.calls.some((c: any) => c[0].sessions.some((s: any) => s.id === 's9')))
   expect(deps.persistRoster).toHaveBeenCalledWith(
@@ -452,8 +452,7 @@ test('dispatch failure flags project offline instead of crashing', async () => {
   deps.client.createSession = vi.fn(() => Promise.reject(new Error('server down')))
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await tick()
   stdin.write('\x02') // offline is flagged on the project header — visible in browse
@@ -467,8 +466,7 @@ test('r renames selected session', async () => {
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
   stdin.write('\x12')
   await tick()
-  stdin.write(' v2')
-  await tick()
+  await typeText(stdin, lastFrame, ' v2')
   stdin.write('\r')
   await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
   expect(deps.client.renameSession).toHaveBeenCalledWith('s1', 'fix tests v2', '/x/alpha')
@@ -482,8 +480,7 @@ test('#112.3: rename input strips control bytes and escape residue from a paste'
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
   stdin.write('\x12')
   await tick()
-  stdin.write(' v2\x00\x07\x1f') // NUL, BEL, and a C0 unit-separator byte from a paste
-  await tick()
+  await typeText(stdin, lastFrame, ' v2\x00\x07\x1f', ' v2') // NUL, BEL, and a C0 unit-separator byte from a paste
   stdin.write('\r')
   await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
   expect(deps.client.renameSession).toHaveBeenCalledWith('s1', 'fix tests v2', '/x/alpha')
@@ -497,10 +494,9 @@ test('M3: backspace in the rename input after an emoji removes the whole emoji, 
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
   stdin.write('\x12')
   await tick()
-  stdin.write('🔥')
-  await tick()
+  await typeText(stdin, lastFrame, '🔥')
   stdin.write('\x7F') // backspace
-  await tick()
+  await waitFor(() => lastFrame().includes('Rename: fix tests█'))
   stdin.write('\r')
   await waitFor(() => deps.client.renameSession.mock.calls.length > 0)
   expect(deps.client.renameSession).toHaveBeenCalledWith('s1', 'fix tests', '/x/alpha')
@@ -514,8 +510,7 @@ test('rename failure flags project offline instead of crashing', async () => {
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
   stdin.write('\x12')
   await tick()
-  stdin.write(' v2')
-  await tick()
+  await typeText(stdin, lastFrame, ' v2')
   stdin.write('\r')
   await tick()
   stdin.write('\x02') // offline is flagged on the project header — visible in browse
@@ -553,8 +548,7 @@ test('a succeeding CRUD call clears a sticky offline flag from an earlier failur
   deps.client.renameSession = vi.fn(() => Promise.resolve({}))
   stdin.write('\x12')
   await tick()
-  stdin.write(' v2')
-  await tick()
+  await typeText(stdin, lastFrame, ' v2')
   stdin.write('\r')
   await tick()
   await waitFor(() => !lastFrame().includes('offline')) // renameSession success on the same project clears it
@@ -572,6 +566,24 @@ test('reconnect (onOnline) re-syncs the session list', async () => {
   onOnline('/x/alpha')
   await tick()
   await waitFor(() => lastFrame().includes('renamed while offline'))
+})
+
+// #216: a stream that drops with ownership lost withholds the password until a probe re-checks the
+// server, so the probe (a poll round) runs right away, not up to projectPollMs later.
+test('a stream drop with ownership lost re-probes the server immediately', async () => {
+  const deps = makeDeps()
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 60_000 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  const before = deps.client.listProjects.mock.calls.length
+  const base = `http://${server.host}:${server.port}`
+  ownershipLost(base)
+  try {
+    deps.connectEventsImpl.mock.calls[0][1].onOffline('/x/alpha')
+    // The 60s poll cannot have fired: only the drop's own re-probe lists projects again.
+    await waitFor(() => deps.client.listProjects.mock.calls.length > before)
+  } finally {
+    ownershipVerified(base) // module state: don't leak a lost origin into later tests
+  }
 })
 
 test('session.deleted SSE event prunes roster membership and persists (explicit delete evidence, F1)', async () => {
@@ -605,7 +617,7 @@ test('killing the selected last row clamps selection; Enter targets the remainin
   stdin.write('\x1B[B') // down arrow → select s2 (last row)
   await tick()
   stdin.write('\x0f') // main: remove s2 from roster (not a hard delete)
-  await tick()
+  await waitFor(() => !lastFrame().includes('second'))
   stdin.write('\r')
   await waitFor(() => onAction.mock.calls.length > 0)
   expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ type: 'enter', sessionId: 's1', worktree: '/x/alpha' }))
@@ -622,9 +634,9 @@ test('browse caps to 10 most-recent sessions per project and shows hidden count'
   }))
   deps.client.listSessions = vi.fn(() => Promise.resolve(sessions))
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
-  await tick()
+  await waitFor(() => deps.client.listSessions.mock.calls.length > 0)
   stdin.write('\x02')
-  await tick()
+  await waitFor(() => lastFrame().includes('… 2 more'))
   const frame = lastFrame()
   for (let i = 0; i < 10; i++) expect(frame).toContain(`session ${i}`)
   expect(frame).not.toContain('session 10')
@@ -718,12 +730,14 @@ test('a mid-arm reorder cannot make the second ^x delete a different session tha
   // selection index now points at a different session than the one the arm was taken on.
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's2', status: { type: 'busy' } } })
-  await tick()
+  const rowOf = (title: string) => lastFrame().split('\n').findIndex((l) => l.includes(title) && !l.includes(`"${title}"`))
+  await waitFor(() => rowOf('second') >= 0 && rowOf('second') < rowOf('first')) // the reorder has rendered
   stdin.write('\x18')
-  await tick()
   // The arm is keyed on the session, not the row index — and since #18 the selection is too, so it
   // rides the reorder down with s1 and this second press confirms the delete on the session the
   // user actually armed. Either way s2, which merely slid into s1's old slot, is never touched.
+  // Waited for first: on an empty call list the every() checks below would hold vacuously.
+  await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
   expect(deps.client.deleteSession.mock.calls.every((c: any[]) => c[0] === 's1')).toBe(true)
   expect(deps.client.abortSession.mock.calls.every((c: any[]) => c[0] === 's1')).toBe(true)
 })
@@ -1485,7 +1499,7 @@ test('peek: pending permission banner renders (id fallback); y answers the oldes
   stdin.write(' ') // open peek on s1
   await waitFor(() => lastFrame().includes('⚠ permission'))
   expect(lastFrame()).toContain('⚠ permission: bash') // real schema: labeled by `permission`, not id
-  expect(lastFrame()).toContain('y allow · a always · d deny')
+  expect(lastFrame()).toContain('y allow · d deny') // no scope reported, so no `a` (#253)
   stdin.write('y')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'once', '/x/alpha')
@@ -1497,10 +1511,10 @@ test('peek: a answers "always"', async () => {
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
-  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', always: ['bash*'] } })
   await tick()
   stdin.write(' ')
-  await waitFor(() => lastFrame().includes('⚠ permission'))
+  await waitFor(() => lastFrame().includes('a always (bash*)'))
   stdin.write('a')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'always', '/x/alpha')
@@ -1518,6 +1532,70 @@ test('peek: d answers "reject"', async () => {
   stdin.write('d')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'reject', '/x/alpha')
+})
+
+// #253: a request peek cannot show in full is never approved from peek; deny still works.
+test('peek: y and a do nothing when the permission label does not fit; d still denies', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  const patterns = [Array.from({ length: 200 }, (_, i) => `echo ${i}`).join('\n')]
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', patterns } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  expect(lastFrame()).toContain('→ attach to review · d deny')
+  stdin.write('y')
+  stdin.write('a')
+  await waitFor(() => lastFrame().includes('request not fully shown: → to attach, d to deny')) // says why
+  expect(deps.client.respondPermission).not.toHaveBeenCalled()
+  expect(lastFrame()).toContain('⚠ permission') // still pending, and the keys typed nothing
+  expect(lastFrame()).not.toContain('> y')
+  stdin.write('d')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
+  expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'reject', '/x/alpha')
+})
+
+// #253: the fit Peek recorded belongs to one request; a newer one that does not fit is not approved.
+test('peek: after a short p1 is answered, a long p2 does not take y', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', patterns: ['ls'] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('y allow'))
+  stdin.write('y')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length === 1)
+  const patterns = [Array.from({ length: 200 }, (_, i) => `echo ${i}`).join('\n')]
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p2', permission: 'bash', patterns } })
+  stdin.write('y')
+  await waitFor(() => lastFrame().includes('→ attach to review'))
+  stdin.write('y')
+  await tick()
+  expect(deps.client.respondPermission).toHaveBeenCalledTimes(1)
+  expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'once', '/x/alpha')
+})
+
+// #253: a scope that does not fit its row withdraws `a` only.
+test('peek: a does nothing when the scope it saves does not fit; y still allows once', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', patterns: ['ls'], always: ['x'.repeat(300)] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  expect(lastFrame()).toContain('y allow · → attach to review what a saves · d deny')
+  stdin.write('a')
+  await tick()
+  expect(deps.client.respondPermission).not.toHaveBeenCalled()
+  stdin.write('y')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
+  expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'once', '/x/alpha')
 })
 
 test('peek: multiple pending permissions show "(+N more)" and answer oldest first', async () => {
@@ -1990,8 +2068,11 @@ test('the selection follows a session that changes state group, so a late second
   stdin.write('\x18') // second ^x, too late to confirm the delete — it must re-target s1, not s2
   await waitFor(() => deps.client.abortSession.mock.calls.length > beforeSecond || deps.client.deleteSession.mock.calls.length > 0)
   // Whatever the late press did (re-arm or delete), it did it to the session that was selected.
-  expect(deps.client.abortSession.mock.calls.every((c: any[]) => c[0] === 's1')).toBe(true)
-  expect(deps.client.deleteSession.mock.calls.every((c: any[]) => c[0] === 's1')).toBe(true)
+  // Only the calls this press made: the first ^x's abort on s1 would make an every() over all of
+  // abortSession's calls hold no matter where the late press went, and an empty list holds vacuously.
+  const late = [...deps.client.abortSession.mock.calls.slice(beforeSecond), ...deps.client.deleteSession.mock.calls]
+  expect(late.length).toBeGreaterThan(0)
+  expect(late.every((c: any[]) => c[0] === 's1')).toBe(true)
   expect(sectionOf('sleep 301 command')).toBe('working') // the other session is untouched
 }, 15000) // the 2s arm window is real time
 
@@ -2474,8 +2555,7 @@ test('↑ in a multi-line prompt moves the caret up a line instead of changing t
   await tick()
   stdin.write('\x1b[A') // ↑: column 3 on line two → end of line one
   await tick()
-  stdin.write('X')
-  await tick()
+  await typeText(stdin, lastFrame, 'X')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   expect(deps.client.promptAsync).toHaveBeenCalledWith('s9', 'oneX\ntwo', '/x/alpha')
@@ -2878,8 +2958,7 @@ test('a dispatch whose session creation fails removes the worktree it just made'
   deps.client.createSession = vi.fn(() => Promise.reject(new Error('POST /session → 500')))
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('dispatch failed'))
   expect(deps.client.removeWorktree).toHaveBeenCalledWith(wt, '/x/alpha')
@@ -2896,8 +2975,7 @@ test('a dispatch whose prompt fails after the session exists keeps the worktree'
   deps.client.promptAsync = vi.fn(() => Promise.reject(new Error('POST /prompt_async → 500')))
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('session created, prompt not sent'))
   expect(deps.client.removeWorktree).not.toHaveBeenCalled()
@@ -2914,8 +2992,7 @@ test('a repository that already has worktrees still isolates, and avoids the tak
   )
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   expect(deps.client.createWorktree).toHaveBeenCalledWith('fix-the-thing-2', '/x/alpha')
@@ -2933,8 +3010,7 @@ test('a worktree already streamed is not seeded a second time by the dispatch pa
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
   await waitFor(() => wtConns() === 1) // discovery already opened the worktree's event stream
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   expect(wtConns()).toBe(1) // one live stream, not a second one with an unreachable stop()
@@ -2944,8 +3020,7 @@ test('isolate=false dispatches into the checkout, no worktree, and says so (#88)
   const { deps } = isolatingDeps()
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn(), isolate: false }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   // no worktree made; the session runs in the repository itself
@@ -3016,8 +3091,7 @@ test('#225: an isolation refusal shows the server message, not the request line'
   )
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('not isolated (worktree failed: 400: fatal: no source branch)'))
 })
@@ -3361,8 +3435,7 @@ test('/fork copies the selected session and sends the argument as the fork promp
   deps.client.forkSession = vi.fn(() => Promise.resolve({ id: 'ses_forked' }))
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('/fork try the other approach')
-  await tick()
+  await typeText(stdin, lastFrame, '/fork try the other approach')
   stdin.write('\r')
   await waitFor(() => deps.client.forkSession.mock.calls.length > 0)
   expect(deps.client.forkSession).toHaveBeenCalledWith('s1', '/x/alpha')
@@ -3554,8 +3627,7 @@ test('@backend routes the dispatch to that backend, never to the opencode client
     React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude } }),
   )
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('@claude fix the tests')
-  await tick()
+  await typeText(stdin, lastFrame, '@claude fix the tests')
   stdin.write('\r')
   await waitFor(() => claude.dispatch.mock.calls.length > 0)
   expect(claude.dispatch).toHaveBeenCalledWith({ prompt: 'fix the tests', directory: '/x/alpha', agent: undefined, model: undefined })
@@ -3591,8 +3663,7 @@ test('an unprefixed dispatch still goes to opencode when a second backend is mer
     React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude } }),
   )
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => deps.client.createSession.mock.calls.length > 0)
   expect(claude.dispatch).not.toHaveBeenCalled()
@@ -3610,8 +3681,7 @@ test('--backend claude makes an unprefixed dispatch land on claude', async () =>
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => claude.dispatch.mock.calls.length > 0)
   expect(deps.client.createSession).not.toHaveBeenCalled()
@@ -3629,8 +3699,7 @@ test('a `!` shell job is refused on a backend with no shell surface', async () =
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests')) // #168: wait for the row, not a fixed tick
-  stdin.write('!npm test')
-  await tick()
+  await typeText(stdin, lastFrame, '!npm test')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('shell jobs run on opencode'))
   expect(claude.dispatch).not.toHaveBeenCalled()
@@ -3657,7 +3726,7 @@ test('claude sessions discovered in a shown directory join the roster with live 
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
       // Browse shows every discovered session, member or not — the roster's main view is memberships.
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
@@ -3703,7 +3772,7 @@ test('a claude row restored from the roster survives the opencode status sweep',
       ...deps,
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] },
       projectPollMs: 20,
     }),
   )
@@ -3730,6 +3799,7 @@ test('rows carry a backend tag only once a second backend has sessions', async (
           { worktree: '/x/alpha', id: 's1', addedAt: 1 },
           { worktree: '/x/alpha', id: 'c1', addedAt: 2 },
         ],
+        collapsed: [],
       },
     }),
   )
@@ -3760,7 +3830,7 @@ test('peeking a row whose backend has no message API says so instead of fetching
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
@@ -3778,7 +3848,7 @@ test('^r on a row whose backend cannot rename says so instead of opening the dia
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
@@ -3797,12 +3867,11 @@ test('/fork on a row whose backend cannot fork says so instead of calling forkSe
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
-  stdin.write('/fork')
-  await tick()
+  await typeText(stdin, lastFrame, '/fork')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes("claude can't fork a session"))
   expect(deps.client.forkSession).not.toHaveBeenCalled()
@@ -3823,12 +3892,11 @@ test("/fork and peek on a non-opencode row that can fork and read messages use t
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
-  stdin.write('/fork go on')
-  await tick()
+  await typeText(stdin, lastFrame, '/fork go on')
   stdin.write('\r')
   await waitFor(() => claude.prompt.mock.calls.length > 0)
   expect(claude.fork).toHaveBeenCalledWith('c1', '/x/alpha')
@@ -3862,7 +3930,7 @@ test("peek on a claude row shows the session's transcript", async () => {
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id, addedAt: 1, backend: 'claude' }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id, addedAt: 1, backend: 'claude' }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('tidy the parser'))
@@ -3882,7 +3950,7 @@ test('^x stops a claude row through its own adapter, not the opencode client', a
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
@@ -3900,7 +3968,7 @@ test("^x^x on a row whose backend cannot delete says so, keeps the project onlin
       onAction: vi.fn(),
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
@@ -3924,7 +3992,7 @@ test('attaching a claude row tells the host which backend to launch', async () =
       onAction,
       backends: { opencode: opencodeStub(deps), claude },
       initialBackend: 'claude',
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }] },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }], collapsed: [] },
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
@@ -3966,8 +4034,7 @@ test('@claude into a git repository runs in a fresh worktree, streamed and remem
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude } }))
   await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
   await tick()
-  stdin.write('@claude fix the tests')
-  await tick()
+  await typeText(stdin, lastFrame, '@claude fix the tests')
   stdin.write('\r')
   await waitFor(() => claude.dispatch.mock.calls.length > 0)
   const { directory } = (claude.dispatch.mock.calls as any)[0][0]
@@ -3989,8 +4056,7 @@ test('FLEETVIEW_NO_ISOLATE (isolate=false) sends a claude dispatch into the chec
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), isolate: false, backends: { opencode: opencodeStub(deps), claude } }))
   await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
   await tick()
-  stdin.write('@claude fix the tests')
-  await tick()
+  await typeText(stdin, lastFrame, '@claude fix the tests')
   stdin.write('\r')
   await waitFor(() => claude.dispatch.mock.calls.length > 0)
   expect((claude.dispatch.mock.calls as any)[0][0].directory).toBe(repo)
@@ -4006,8 +4072,7 @@ test('a failed claude dispatch removes the worktree it made and hands the prompt
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude } }))
   await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
   await tick()
-  stdin.write('@claude fix the tests')
-  await tick()
+  await typeText(stdin, lastFrame, '@claude fix the tests')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('claude dispatch failed'))
   const { directory } = (claude.dispatch.mock.calls as any)[0][0]
@@ -4025,8 +4090,7 @@ test('a dispatch onto a backend the registry does not hold is refused by name', 
     React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps) }, initialBackend: 'claude' }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('no claude backend'))
   expect(deps.client.createSession).not.toHaveBeenCalled()
@@ -4043,8 +4107,7 @@ test('with no project at all, each route says so in its own words', async () => 
     )
     await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
     await tick()
-    stdin.write('do a thing')
-    await tick()
+    await typeText(stdin, lastFrame, 'do a thing')
     stdin.write('\r')
     await waitFor(() => lastFrame().includes(said))
     expect(lastFrame()).toContain('do a thing') // refused before the input is cleared
@@ -4073,8 +4136,7 @@ test('launched inside a git repository opencode has never seen, a dispatch runs 
   )
   await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
   await tick()
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   expect(lastFrame()).not.toContain('no opencode projects discovered yet')
@@ -4093,13 +4155,12 @@ test('a dispatch into an unlisted launch directory streams it straight away', as
   deps.client.listProjects = vi.fn(() => Promise.resolve([]))
   deps.client.listSessions = vi.fn(() => Promise.resolve([]))
   deps.roster = { groupBy: 'state', sessions: [] }
-  const { stdin } = render(
+  const { stdin, lastFrame } = render(
     React.createElement(App, { ...deps, onAction: vi.fn(), cwd: repo, launchDir: launchDirectory(repo), isolate: false }),
   )
   await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
   await tick()
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   expect(deps.client.createSession).toHaveBeenCalledWith({ agent: undefined, model: null }, repo)
@@ -4112,8 +4173,7 @@ test('a relist that fails after an opencode dispatch reports a stale list, not a
   deps.client.listSessions = vi.fn((dir: string) => (deps.client.promptAsync.mock.calls.length ? Promise.reject(new Error('GET /session → 500')) : list(dir)))
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('session started, but the project list is stale'))
   expect(lastFrame()).not.toContain('do a thing█') // the prompt is not handed back for a second dispatch
@@ -4130,8 +4190,7 @@ test('a relist that fails after a claude dispatch reports a stale list and flags
     React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude }, initialBackend: 'claude' }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('session started, but the project list is stale'))
   stdin.write('\x02')
@@ -4149,8 +4208,7 @@ test('a failed claude dispatch hands the prompt back without flagging the projec
     React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude }, initialBackend: 'claude' }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('claude dispatch failed'))
   expect(lastFrame()).toContain('do a thing')
@@ -4173,8 +4231,7 @@ test('a stream failure on a worktree that was made still dispatches into it, wit
   })
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   expect(failed).toBe(true)
@@ -4192,8 +4249,7 @@ test('a local worktree that cannot be made sends a claude dispatch into the chec
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude } }))
   await waitFor(() => deps.client.listProjects.mock.calls.length > 0)
   await tick()
-  stdin.write('@claude fix the tests')
-  await tick()
+  await typeText(stdin, lastFrame, '@claude fix the tests')
   stdin.write('\r')
   await waitFor(() => claude.dispatch.mock.calls.length > 0)
   expect((claude.dispatch.mock.calls as any)[0][0].directory).toBe(repo)
@@ -4212,7 +4268,7 @@ test('a claude row in a local worktree groups under its repository, not the work
   const { deps, repo, root } = localRepoDeps()
   const { wt, claude, members } = await localMember(repo, root)
   const { lastFrame } = render(
-    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'project', sessions: members }, backends: { opencode: opencodeStub(deps), claude } }),
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'project', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
   expect(lastFrame()).toContain(basename(repo))
@@ -4223,7 +4279,7 @@ test('^x^x on a claude row in its own clean worktree drops the row and removes t
   const { deps, repo, root } = localRepoDeps()
   const { wt, claude, members } = await localMember(repo, root)
   const { stdin, lastFrame } = render(
-    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members }, backends: { opencode: opencodeStub(deps), claude } }),
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
   stdin.write('\x18')
@@ -4240,7 +4296,7 @@ test('^x^x keeps a local worktree holding uncommitted work, and says why', async
   const { wt, claude, members } = await localMember(repo, root)
   writeFileSync(join(wt, 'a.txt'), 'edited by the agent\n')
   const { stdin, lastFrame } = render(
-    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members }, backends: { opencode: opencodeStub(deps), claude } }),
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
   stdin.write('\x18')
@@ -4257,7 +4313,7 @@ test('^x^x keeps a local worktree another session still runs in', async () => {
     { id: 'c2', title: 'sibling work' },
   ])
   const { stdin, lastFrame } = render(
-    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members }, backends: { opencode: opencodeStub(deps), claude } }),
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
   )
   await waitFor(() => lastFrame().includes('claude work') && lastFrame().includes('sibling work'))
   stdin.write('\x18')
@@ -4491,8 +4547,7 @@ test('#43: a session dispatched into a not-yet-published worktree is never ghost
   deps.projectPollMs = 30 // several polls run inside this test, all of them without the worktree
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
   expect(deps.client.createSession).toHaveBeenCalledWith(expect.anything(), wt)
@@ -4911,10 +4966,10 @@ test('sessions render before the pull-request fetch settles, and a slow fetch is
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
-  // Several ticks pass with gh still out, and none of them starts a second round.
-  await new Promise((r) => setTimeout(r, 120))
+  // Several ticks pass with gh still out (the local tick kept going), and none of them starts a
+  // second round.
+  await waitFor(() => deps.client.listProjects.mock.calls.length > 6)
   expect(calls).toEqual(['/x/alpha'])
-  expect(deps.client.listProjects.mock.calls.length).toBeGreaterThan(2) // the local tick kept going
   release()
   stdin.write(' ')
   await waitFor(() => lastFrame().includes('#77'))
@@ -4961,8 +5016,7 @@ test('a listing slower than the poll does not queue a relist per tick, and none 
   const { unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
   await waitFor(() => calls > 1)
   await new Promise((r) => setTimeout(r, SLOW_MS * 4))
-  // 4 slow listings fit in the window; a relist queued per 10ms tick would be 60+.
-  expect(calls).toBeLessThanOrEqual(8)
+  // No count bound here: seeds are chained per worktree, so listings run one at a time with or without the guard; only the backlog differs, which the after-unmount check sees.
   unmount()
   const atUnmount = calls
   await new Promise((r) => setTimeout(r, SLOW_MS * 3))
@@ -5009,8 +5063,7 @@ test('a dispatch says what it is doing between Enter and the confirmation', asyn
   deps.client.createSession = vi.fn(() => new Promise((r) => (makeSession = r)))
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('fix the thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'fix the thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('dispatching into alpha — creating worktree…'))
   makeWorktree({ name: 'fix-the-thing', branch: 'opencode/fix-the-thing', directory: wt })
@@ -5025,8 +5078,7 @@ test('a failed dispatch replaces the progress line with the failure', async () =
   deps.client.createSession = vi.fn(() => Promise.reject(new Error('boom')))
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  stdin.write('do a thing')
-  await tick()
+  await typeText(stdin, lastFrame, 'do a thing')
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('dispatch failed'))
   expect(lastFrame()).not.toContain('dispatching into')
