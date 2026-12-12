@@ -666,7 +666,7 @@ export function makeEnsureServer({
       startService()
       service = opencodeService()
     }
-    if (!service || shownServicePasswords.has(service.password)) return null
+    if (!service?.password || shownServicePasswords.has(service.password)) return null
     env.OPENCODE_SERVER_PASSWORD = servicePassword = service.password
     delete env.OPENCODE_PASSWORD
     // Same pid-checked probe as any saved record; a no-op save, since the record is opencode's.
