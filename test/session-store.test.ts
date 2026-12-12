@@ -191,10 +191,10 @@ test('the first listing still infers a run from seen, even when the record alrea
     'repoA:s1': { updated: 5, hasRun: true },
     'repoA:s2': { updated: 5, hasRun: false },
   })
-  expect(store.get('repoA', 's1').hasRun).toBe(true)
-  expect(store.get('repoA', 's2').hasRun).toBe(true)
+  expect(store.get('repoA', 's1').status).toBe('done')
+  expect(store.get('repoA', 's2').status).toBe('done')
   store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], { 'repoA:s1': { updated: 5, hasRun: true } })
-  expect(store.get('repoA', 's1').hasRun).toBe(true)
+  expect(store.get('repoA', 's1').status).toBe('done')
 })
 
 test('snapshot returns updated+hasRun+stopped per key for round-tripping to seen-store', () => {
@@ -2149,5 +2149,5 @@ test('a session deleted and listed again this mount still infers a run from seen
   store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], seen)
   store.apply('repoA', { type: 'session.deleted', properties: { info: { id: 's1' } } })
   store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 10 } }], seen)
-  expect(store.get('repoA', 's1').hasRun).toBe(true)
+  expect(store.get('repoA', 's1').status).toBe('done')
 })
