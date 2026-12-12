@@ -103,9 +103,8 @@ export function loadServer(file: string): ServerRef | null {
   // (including a legacy ~/.config/roost one) with a non-loopback host would bind the RCE-capable
   // server to the network, silently turning the localhost-only threat model into a LAN one. Reject
   // anything that isn't loopback and fall back to the default, which fleetview rebuilds.
-  // #273: `localhost` resolves to one address family and another local user could bind the other,
-  // so it is read as the IPv4 literal; the server's own checks then decide whether it is ours.
-  if (parsed.host === 'localhost') parsed.host = '127.0.0.1'
+  // #273: `localhost` is not accepted either. It resolves to one address family, and another local
+  // user could bind the other; reading it as 127.0.0.1 would show the password to that listener.
   if (!LOOPBACK_HOSTS.has(parsed.host)) {
     setAside(file)
     return null

@@ -64,11 +64,11 @@ export function readOpencodeService(env: NodeJS.ProcessEnv = process.env, identi
     const url = new URL(record.url)
     // The password goes wherever this points, so loopback http only. Literal addresses: `localhost`
     // resolves to one family, and another local user could bind the other.
-    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !url.port) return null
+    if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port) return null
     if (!Number.isInteger(record.pid) || typeof record.password !== 'string' || !record.password) return null
     // A record outliving its service (crash, reboot) names a pid that is gone or recycled.
     if (!identify(record.pid).ok) return null
-    return { host: url.hostname === 'localhost' ? '127.0.0.1' : url.hostname, port: Number(url.port), pid: record.pid, password: record.password, api: 2 }
+    return { host: url.hostname, port: Number(url.port), pid: record.pid, password: record.password, api: 2 }
   } catch {
     return null
   }

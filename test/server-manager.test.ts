@@ -456,7 +456,7 @@ test('readOpencodeService refuses a record whose pid is not a live opencode serv
 test('readOpencodeService never points the password off loopback or off http', () => {
   expect(readOpencodeService(serviceFile({ ...record, url: 'http://example.com:49374' }), live)).toBeNull()
   expect(readOpencodeService(serviceFile({ ...record, url: 'https://127.0.0.1:49374' }), live)).toBeNull()
-  expect(readOpencodeService(serviceFile({ ...record, url: 'http://localhost:49374' }), live)?.host).toBe('127.0.0.1') // #273: one family only
+  expect(readOpencodeService(serviceFile({ ...record, url: 'http://localhost:49374' }), live)).toBeNull() // #273: one family only
   expect(readOpencodeService(serviceFile({ ...record, password: undefined }), live)).toBeNull()
 })
 
