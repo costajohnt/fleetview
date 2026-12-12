@@ -1082,12 +1082,6 @@ export async function runStop(args: ParsedArgs, deps: SessionCommandDeps) {
   // A process backend answers {aborted:false} when nothing of this session's is running (no pid, a
   // pid that is no longer this run, or one that already exited); "stopped" would claim otherwise.
   // The same goes for an opencode session the status map showed idle.
-  // The same words the roster uses: the status read can lag a run that just exited on its own.
-  if (isRecord(result) && result.aborted === false && wasRunning) {
-    d.error(`couldn't stop ${found.id}: no live run found, it may have just finished`)
-    d.setExitCode(1)
-    return
-  }
   if ((isRecord(result) && result.aborted === false) || (!wasRunning && !statusUnread)) return d.log(`nothing running to stop on ${found.id}`)
   d.log(`stopped ${found.id}`)
   if (statusUnread) return d.error(`couldn't read ${found.id}'s status before stopping it, so the stop isn't recorded; ls may show it as done`)

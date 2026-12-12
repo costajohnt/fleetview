@@ -3,13 +3,16 @@ import { withMember, withoutMember, type Roster } from './roster-store.ts'
 import { isSandbox, isLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { STATE_GROUPS } from './state-groups.ts'
 import { isRecord } from './types.ts'
+import { DEFAULT_BACKEND } from './backends/index.ts'
 import type { AttachTarget, Backend, BackendCapabilities } from './types.ts'
 import { abortStopped } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 import type { RosterSession } from './ui/view-types.ts'
 
-export type StopArm = { key: string; at: number; held?: { group: string | undefined; updatedAt: number } }
+// `settled: false` while a stop's abort is still out: the second press must not delete a row whose
+// run may not have stopped (#281).
+export type StopArm = { key: string; at: number; held?: { group: string | undefined; updatedAt: number }; settled?: boolean }
 
 // ^x on a row (stop, then delete) and on a group header (delete the group), lifted out of App the
 // same way useDispatch was. Re-invoked per render, so both callbacks close over that render's
@@ -170,7 +173,7 @@ export function useStopDelete({
       return flash(`removed "${row.title}"`)
     }
     const armKey = `${row.projectKey}:${row.id}`
-    const armed = stopArm.current && stopArm.current.key === armKey && Date.now() - stopArm.current.at < stopArmMs
+    const armed = stopArm.current && stopArm.current.key === armKey && stopArm.current.settled !== false && Date.now() - stopArm.current.at < stopArmMs
     if (armed) {
       stopArm.current = null
       setNotice(null)
@@ -201,18 +204,19 @@ export function useStopDelete({
     const armedAt = Date.now()
     // Where the row is right now, before the abort marks it stopped — stateGroups holds it here
     // until the arm lapses so the confirming press targets a row that hasn't moved (#15).
-    stopArm.current = { key: armKey, at: armedAt, held: { group: STATE_GROUPS.find((g) => g.match(row))?.key, updatedAt: row.updatedAt ?? 0 } }
+    stopArm.current = { key: armKey, at: armedAt, held: { group: STATE_GROUPS.find((g) => g.match(row))?.key, updatedAt: row.updatedAt ?? 0 }, settled: false }
     if (armTimer.current) clearTimeout(armTimer.current)
     armTimer.current = setTimeout(rerender, stopArmMs + 50) // just past the window, so the released row repaints
     // The arm is immediate — the two-press window must not wait on the network — but the notice
     // reports the outcome, not the intention. It used to say `stopped "<title>"` before the abort
     // had even been sent, and never corrected itself when the abort threw: a session that is still
     // running reads as stopped, and the user finds out by watching it keep working.
-    flash(`stopping "${row.title}" · ^x again to delete`)
+    flash(`stopping "${row.title}"`)
     // What is true once the abort settles. "^x again to delete" is only an offer while the arm is
     // live, so it is repeated only for whatever is left of that window — a notice that outlived the
     // arm would invite a second press that arms again instead of deleting.
     const report = (message: string) => {
+      if (stopArm.current?.key === armKey) stopArm.current.settled = true
       const left = stopArmMs - (Date.now() - armedAt)
       return left > 0 ? flash(`${message} · ^x again to delete`, left) : flash(message)
     }
@@ -248,7 +252,9 @@ export function useStopDelete({
       })
       report(`stopped "${row.title}"`)
     } catch {
-      setOfflineProjects((s) => new Set(s).add(row.projectKey))
+      // Only opencode's failure says anything about the server: a claude or copilot signal refused
+      // (EPERM) must not blank the opencode rows sharing the directory.
+      if (backendNameOf(row) === DEFAULT_BACKEND) setOfflineProjects((s) => new Set(s).add(row.projectKey))
       refuse(`couldn't stop "${row.title}"`)
     }
   }

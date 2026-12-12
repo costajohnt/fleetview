@@ -220,16 +220,6 @@ test('stop on a claude session signals its run through the claude adapter', asyn
   expect(h.out).toEqual([`stopped ${CLAUDE_ID}`])
 })
 
-test('stop on a running claude session its backend could not stop fails, rather than "nothing running" (#281)', async () => {
-  const h = setup({ opencodeUp: false })
-  startRun(h.runDir)
-  vi.spyOn(h.claude, 'abort').mockResolvedValue({ aborted: false })
-  await runStop({ command: 'stop', id: CLAUDE_ID }, h.deps)
-  expect(h.errs).toEqual([`couldn't stop ${CLAUDE_ID}: no live run found, it may have just finished`])
-  expect(h.out).toEqual([])
-  expect(h.codes).toEqual([1])
-})
-
 test('stop on a claude session with nothing running says so rather than "stopped"', async () => {
   const h = setup({ opencodeUp: false })
   await runStop({ command: 'stop', id: CLAUDE_ID }, h.deps)

@@ -1838,7 +1838,7 @@ test('main: ^x on an idle session still stops it, and arms the delete', async ()
   await waitFor(() => lastFrame().includes('fix tests'))
   stdin.write('\x18')
   await waitFor(() => deps.client.abortSession.mock.calls.length > 0)
-  expect(lastFrame()).toContain('^x again to delete')
+  await waitFor(() => lastFrame().includes('^x again to delete')) // offered once the stop settles
 })
 
 test('main: abortSession failure flags the project offline, same as other CRUD', async () => {
@@ -3433,7 +3433,11 @@ test('^x reports the stop only once it happened, and says so when it fails', asy
   stdin.write('\x18')
   await waitFor(() => lastFrame().includes('stopping "fix tests"'))
   expect(lastFrame()).not.toContain('stopped "fix tests"') // nothing has stopped yet
-  expect(lastFrame()).toContain('^x again to delete') // the arm is live regardless
+  // #281: no delete offer, and no delete, until the stop is known to have happened.
+  expect(lastFrame()).not.toContain('^x again to delete')
+  stdin.write('\x18')
+  await waitFor(() => deps.client.abortSession.mock.calls.length === 2)
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
   gate.resolve({})
   await waitFor(() => lastFrame().includes('stopped "fix tests"'))
 })
