@@ -1195,6 +1195,43 @@ test('a reconnect sweep leaves an open run unmeasured rather than reporting the 
   expect(row.ranForMs).toBe(null) // honest unknown, not the length of the outage
 })
 
+// The reconnect sweep above only skipped the close. It left the record idle with its span still
+// open, so the first healthy poll afterwards closed it — stamping the outage as the run's length —
+// and a run first seen by a later seed kept the old start.
+test('the healthy poll after a reconnect sweep does not measure the outage as the run', () => {
+  const clock = fakeClock()
+  try {
+    const store: any = createStore()
+    store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    clock.advance(60 * 60 * 1000) // the stream is down for an hour
+    store.seedStatuses('r', {}) // reconnect: absent, end time unknown
+    clock.advance(30_000)
+    store.seedStatuses('r', {}, Infinity, { closeRuns: true }) // the next periodic seed
+    expect(store.get('r', 's1').ranForMs).toBe(null)
+  } finally {
+    clock.restore()
+  }
+})
+
+test('a run first seen by a seed after a reconnect sweep starts its own span', () => {
+  const clock = fakeClock()
+  try {
+    const store: any = createStore()
+    store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    clock.advance(60 * 60 * 1000)
+    store.seedStatuses('r', {}) // reconnect: absent
+    clock.advance(10_000)
+    store.seedStatuses('r', { s1: { type: 'busy' } }, Infinity, { closeRuns: true }) // running again
+    clock.advance(20_000)
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+    expect(store.get('r', 's1').ranForMs).toBe(20_000) // this run, not the hour before it
+  } finally {
+    clock.restore()
+  }
+})
+
 test('a healthy-poll sweep does close the run, since it is at most an interval late', () => {
   const store: any = createStore()
   store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])

@@ -962,7 +962,16 @@ export function createStore() {
         // payload, and its statusSeq was stamped when it went busy — long before this seed's mark —
         // so without the tag the sweep marks a running run idle and closeRuns ends its span.
         if (!r.origin && r.projectKey === projectKey && !(r.id in map) && !((r.statusSeq as number) >= mark)) {
-          if (closeRuns && isRunOpen(r)) r.runEndedAt = now
+          if (isRunOpen(r)) {
+            // Only a session that was running going into this seed ended within the last interval.
+            // Any other open span here was left by a seed that could not time it, and closing it now
+            // would report however long ago that was as the run's length.
+            if (closeRuns && isRunningStatus(r.lastStatus)) r.runEndedAt = now
+            // Not closable honestly, so not left open either: an idle record with an open span is
+            // closed by the next healthy poll, with the outage as its duration, and a later run
+            // would inherit this start. Forgetting the start reports the span as unknown instead.
+            else r.runStartedAt = 0
+          }
           r.lastStatus = 'idle'
         }
       }
