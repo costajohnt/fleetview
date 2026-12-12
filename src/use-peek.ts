@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useInput } from 'ink'
 import { EMPTY, atEnd, backspaceAt, deleteForwardAt, insertAt, motionOf, move, type TextCursor } from './text-cursor.ts'
 import { parseMouseEvents } from './ui/mouse.ts'
-import { questionOptions, suggestedReply, type PermissionFit } from './ui/peek.ts'
+import { questionOptions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
 import { OPENCODE_CAPABILITIES } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { STILL_WORKING } from './backends/ps.ts'
@@ -316,10 +316,10 @@ export function usePeek({
           return setPeekError({ id: peekTarget.id, message: 'this backend has no way to take an answer — → to attach' })
         }
         // #253: peek could not show the whole request (or, for `a`, what it saves), so it only takes
-        // a deny; approving means attaching and reading it there. The hint says so. The id check
-        // keeps a fit recorded for an earlier request from approving a newer one.
-        const shown = permissionFit.current
-        if (input !== 'd' && (shown.id !== payload.id || !shown.fits || (input === 'a' && !shown.always))) return
+        // a deny; approving means attaching and reading it there. The hint says so, and a refused key
+        // says why in the error line rather than doing nothing.
+        const problem = input === 'd' ? null : approvalProblem(permissionFit.current, payload, input === 'a' ? 'a' : 'y')
+        if (problem) return setPeekError({ id: peekTarget.id, message: problem })
         const reply = input === 'y' ? 'once' : input === 'a' ? 'always' : 'reject'
         setPeekError(null)
         // optimistic: apply the reply locally exactly as the real SSE permission.replied would,

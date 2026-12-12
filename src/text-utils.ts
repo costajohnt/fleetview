@@ -41,7 +41,8 @@ export const stripControl = (text: string): string => {
 
 // #253: zero-width and bidi format characters render as nothing or reorder what is around them, so
 // in text the user approves (a permission label) they can hide or disguise part of a command.
-export const stripInvisible = (text: string): string => text.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+// \p{Cf} is every Unicode format character: zero-width, bidi, soft hyphen, tag characters and more.
+export const stripInvisible = (text: string): string => text.replace(/\p{Cf}/gu, '')
 
 // Wire text made safe and kept to one line: newlines become a visible `⏎` rather than breaking it.
 export const oneLine = (text: string): string => stripInvisible(stripControl(text)).replace(/\n/g, '⏎')

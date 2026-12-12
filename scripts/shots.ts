@@ -65,7 +65,7 @@ const question: PeekQuestion = {
 }
 
 // permission.asked's verified shape: {id, sessionID, permission, patterns, ...}
-const permission: PeekPermission = { id: 'p1', sessionID: 's1', permission: 'bash', patterns: ['git push'] }
+const permission: PeekPermission = { id: 'p1', sessionID: 's1', permission: 'bash', patterns: ['git push'], always: ['git push*'] }
 
 // ── scenes ──────────────────────────────────────────────────────────────────────────────────────
 const scenes: Record<string, React.ReactElement> = {}

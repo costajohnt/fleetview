@@ -1485,7 +1485,7 @@ test('peek: pending permission banner renders (id fallback); y answers the oldes
   stdin.write(' ') // open peek on s1
   await waitFor(() => lastFrame().includes('⚠ permission'))
   expect(lastFrame()).toContain('⚠ permission: bash') // real schema: labeled by `permission`, not id
-  expect(lastFrame()).toContain('y allow · a always · d deny')
+  expect(lastFrame()).toContain('y allow · d deny') // no scope reported, so no `a` (#253)
   stdin.write('y')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'once', '/x/alpha')
@@ -1497,10 +1497,10 @@ test('peek: a answers "always"', async () => {
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
-  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', always: ['bash*'] } })
   await tick()
   stdin.write(' ')
-  await waitFor(() => lastFrame().includes('⚠ permission'))
+  await waitFor(() => lastFrame().includes('a always (bash*)'))
   stdin.write('a')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'always', '/x/alpha')
@@ -1534,7 +1534,7 @@ test('peek: y and a do nothing when the permission label does not fit; d still d
   expect(lastFrame()).toContain('→ attach to review · d deny')
   stdin.write('y')
   stdin.write('a')
-  await tick()
+  await waitFor(() => lastFrame().includes('request not fully shown: → to attach, d to deny')) // says why
   expect(deps.client.respondPermission).not.toHaveBeenCalled()
   expect(lastFrame()).toContain('⚠ permission') // still pending, and the keys typed nothing
   expect(lastFrame()).not.toContain('> y')

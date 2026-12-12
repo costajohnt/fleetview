@@ -2,7 +2,7 @@ import React from 'react'
 import { basename } from 'node:path'
 import { Box, Text } from 'ink'
 import stringWidth from 'string-width'
-import { graphemes, truncateGraphemes, osc8, stripControl, oneLine } from '../text-utils.ts'
+import { graphemes, osc8, stripControl, oneLine } from '../text-utils.ts'
 import { caretParts } from '../text-cursor.ts'
 import { caretChildren } from './caret.ts'
 import { prStatus, prColor } from '../pull-requests.ts'
@@ -120,7 +120,26 @@ export type PeekTarget = Pick<RosterSession, 'title' | 'projectKey' | 'waitingSi
 // an array = the loaded turns (possibly empty).
 export type PeekMessages = OpencodeMessage[] | null | 'error' | 'unsupported'
 
-export type PermissionFit = { id?: string; fits: boolean; always: boolean }
+// What peek last showed for the oldest permission: which request, its label and the scope `a`
+// saves, and whether the label (`fits`) and the scope (`always`) were on screen in full.
+export type PermissionFit = { id?: string; label?: string; scope?: string; fits: boolean; always: boolean }
+
+// The scope `a` saves as allow rules, when the backend says (opencode 2.x `save`, 1.x `always`), as
+// one line. Empty when absent or not a list. Shared with use-peek so both compare the same text.
+export const permissionScope = (p: PeekPermission | undefined): string => {
+  const always: unknown = p?.always
+  return Array.isArray(always) && always.length ? oneLine(always.map(String).join(', ')) : ''
+}
+
+// Why y or a may not approve `payload`, or null when it may. Peek must have last shown this very
+// request (id, label and scope all equal, so a re-ask under the same id with new content is not
+// approved off the old render) with its whole label, and for `a` the whole scope it saves.
+export function approvalProblem(shown: PermissionFit, payload: PeekPermission, key: 'y' | 'a'): string | null {
+  const same = shown.id === payload.id && shown.label === permissionLabel(payload) && shown.scope === permissionScope(payload)
+  if (!same || !shown.fits) return 'request not fully shown: → to attach, d to deny'
+  if (key === 'a' && !shown.always) return 'what a saves is not shown: → to attach, y or d'
+  return null
+}
 
 export type PeekProps = {
   target: PeekTarget
@@ -205,13 +224,13 @@ export function Peek({
   // String(), not `?? ''`: `url` is optional on the wire type, and the line itself already
   // interpolates it — so an absent url renders exactly what it always did rather than silently
   // becoming a hyperlink to nowhere.
-  const prRows = prs.map((pr) => ({ text: pr.url ? osc8(pr.url, truncateGraphemes(prLine(pr), columns)) : truncateGraphemes(prLine(pr), columns), color: prColor(pr) }))
+  const prRows = prs.map((pr) => ({ text: pr.url ? osc8(pr.url, oneRow(prLine(pr), columns)) : oneRow(prLine(pr), columns), color: prColor(pr) }))
   // No pull requests and a reason means gh could not answer. Saying so here rather than as a
   // startup notice keeps fleetview from nagging in every repository that will never have one.
-  const prReasonRow = prs.length === 0 && prReason ? truncateGraphemes(prReason, columns) : null
+  const prReasonRow = prs.length === 0 && prReason ? oneRow(prReason, columns) : null
   // Truncated, not wrapped, for the same reason the pull request lines are: a long repository path
   // would otherwise eat the panel on a narrow terminal.
-  const mergeBackRow = mergeBack ? truncateGraphemes(`merge back: ${mergeBack}`, columns) : null
+  const mergeBackRow = mergeBack ? oneRow(`merge back: ${mergeBack}`, columns) : null
   const permLineText = pending.length > 0
     ? `⚠ permission: ${permissionLabel(pending[0])}${pending.length > 1 ? ` (+${pending.length - 1} more)` : ''}`
     : null
@@ -229,14 +248,20 @@ export function Peek({
   const permFits = permFull.length <= permRoom
   // Still too long: show what fits, and the hint below withdraws y/a in favour of attaching.
   const permRows = permFits || !permLineText ? permFull : wrapBanner(permLineText, columns, Math.max(1, permRoom))
-  // What `a` saves as allow rules, when the backend says (opencode 2.x `save`, 1.x `always`). Shown
-  // whole or not at all: a scope cut with `…` would be approving rules the user never read, so when
-  // it does not fit on the hint row `a` is withdrawn like y/a are for a label that does not fit.
-  const always = pending[0]?.always
-  const scope = Array.isArray(always) && always.length ? oneLine(always.map(String).join(', ')) : ''
-  const fullHint = `y allow · a always${scope ? ` (${scope})` : ''} · d deny`
-  const scopeFits = !scope || wrapLines(fullHint, columns).length === 1
-  if (permissionFit) permissionFit.current = { id: pending[0]?.id, fits: permFits, always: permFits && scopeFits }
+  // What `a` saves is shown whole or not at all: a scope cut with `…`, or one the backend did not
+  // report, would be approving rules the user never read, so `a` is withdrawn in both cases.
+  const scope = permissionScope(pending[0])
+  const fullHint = `y allow · a always (${scope}) · d deny`
+  const scopeFits = scope !== '' && wrapLines(fullHint, columns).length === 1
+  if (permissionFit) {
+    permissionFit.current = {
+      id: pending[0]?.id,
+      label: pending[0] ? permissionLabel(pending[0]) : undefined,
+      scope,
+      fits: permFits,
+      always: permFits && scopeFits,
+    }
+  }
   const permHint = oneRow(
     !canAnswer
       ? `${backend ?? 'this backend'} can't be answered from here — → to attach`
@@ -244,7 +269,9 @@ export function Peek({
         ? '→ attach to review · d deny'
         : scopeFits
           ? fullHint
-          : 'y allow · → attach to review what a saves · d deny',
+          : scope
+            ? 'y allow · → attach to review what a saves · d deny'
+            : 'y allow · d deny',
     columns,
   )
   // "When the session asks a question with predefined choices, the peek panel shows them as a
@@ -279,6 +306,7 @@ export function Peek({
   const truncated = rows.length > bodyRows
   const slice = truncated ? rows.slice(0, Math.max(0, bodyRows - 1)) : rows
 
+  const titleText = oneRow(target.title ?? '', Math.max(8, Math.floor(columns / 2)))
   return React.createElement(
     Box,
     { flexDirection: 'column' },
@@ -287,10 +315,11 @@ export function Peek({
       { gap: 1 },
       // The title is unbounded — it holds the whole dispatch prompt until opencode names the
       // session — so it has to be cut here too, or this "one row" wraps to several.
-      React.createElement(Text, { bold: true }, truncateGraphemes(target.title ?? '', Math.max(8, Math.floor(columns / 2)))),
-      React.createElement(Text, { dimColor: true }, basename(target.projectKey) || target.projectKey),
+      // Cut in cells (#253): a wide title or project name must not wrap this row either.
+      React.createElement(Text, { bold: true }, titleText),
+      React.createElement(Text, { dimColor: true }, oneRow(basename(target.projectKey) || target.projectKey, Math.max(1, columns - stringWidth(titleText) - 1))),
     ),
-    waited ? React.createElement(Text, { key: 'waited', dimColor: true }, waited) : null,
+    waited ? React.createElement(Text, { key: 'waited', dimColor: true }, oneRow(waited, columns)) : null,
     ...prRows.map((r, i) => React.createElement(Text, { key: `pr${i}`, color: r.color }, r.text)),
     prReasonRow ? React.createElement(Text, { key: 'prReason', dimColor: true }, prReasonRow) : null,
     mergeBackRow ? React.createElement(Text, { key: 'mergeBack', dimColor: true }, mergeBackRow) : null,
@@ -300,7 +329,7 @@ export function Peek({
       : null,
     ...questionRows.map((t, i) => React.createElement(Text, { key: `q${i}`, color: theme.info }, t)),
     ...options.map((o, i) =>
-      React.createElement(Text, { key: `opt${i}` }, `  ${i + 1}. ${o.label}`),
+      React.createElement(Text, { key: `opt${i}` }, oneRow(`  ${i + 1}. ${o.label}`, columns)),
     ),
     questionLineText
       ? React.createElement(
@@ -316,11 +345,11 @@ export function Peek({
           ),
         )
       : null,
-    error ? React.createElement(Text, { color: theme.danger }, error) : null,
+    error ? React.createElement(Text, { color: theme.danger }, oneRow(error, columns)) : null,
     // "Undeliverable replies are saved and sent when the session's process starts again, and the
     // error message says the reply was saved."
     savedReply
-      ? React.createElement(Text, { color: theme.warn }, `saved — will send when it is reachable: ${truncateGraphemes(savedReply, Math.max(8, columns - 40))}`)
+      ? React.createElement(Text, { color: theme.warn }, oneRow(`saved — will send when it is reachable: ${savedReply}`, columns))
       : null,
     ...slice.map((l, i) => React.createElement(Text, { key: i, dimColor: l.dim, color: l.color }, l.text)),
     truncated ? React.createElement(Text, { dimColor: true }, '…') : null,
