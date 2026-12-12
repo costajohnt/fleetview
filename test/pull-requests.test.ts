@@ -100,7 +100,7 @@ test('a cross-repository PR is kept only when its head is origin\'s owner (#275)
   ]) })
   const numbers = async (owner: string | null) => (await fetchPullRequests('/r', gh as any, {}, () => owner)).prs.map((p: any) => p.number)
   expect(await numbers('me')).toEqual([1, 3]) // a fork clone: the user's own cross-repo PR stays
-  expect(await numbers(null)).toEqual([1, 2, 3]) // origin unreadable: nothing dropped
+  expect(await numbers(null)).toEqual([1]) // origin unreadable: cross-repository PRs are dropped
 })
 
 test('originOwner reads the owner from https, ssh and scp remotes', () => {

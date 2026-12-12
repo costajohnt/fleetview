@@ -145,13 +145,13 @@ export function originOwner(dir: string, run = execFileSync) {
 // gh lists another fork's pull request under that fork's branch name, so a stranger's `main` or a
 // matching `opencode/<slug>` would label this repository's session. A cross-repository PR is kept
 // only when its head lives where this checkout pushes (origin's owner): in a fork clone, every PR
-// the user opens is cross-repository, and it is theirs. An unreadable origin keeps them all.
+// the user opens is cross-repository, and it is theirs. When either owner can't be read, a
+// cross-repository PR is dropped: a missing badge beats a stranger's PR on the row.
 function fromHere(prs: unknown[], owner: string | null) {
-  if (!owner) return prs
   return prs.filter((p) => {
     if (!isRecord(p) || p.isCrossRepository !== true) return true
     const login = isRecord(p.headRepositoryOwner) ? p.headRepositoryOwner.login : undefined
-    return typeof login !== 'string' || login.toLowerCase() === owner.toLowerCase()
+    return Boolean(owner) && typeof login === 'string' && login.toLowerCase() === owner!.toLowerCase()
   })
 }
 
