@@ -3062,6 +3062,7 @@ test('deleting an isolated session removes its worktree when nothing would be lo
   )
   await waitFor(() => lastFrame().includes('in the worktree'))
   stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete')) // #281: the delete arms once the stop settles
   stdin.write('\x18')
   await waitFor(() => deps.client.removeWorktree.mock.calls.length > 0)
   expect(deps.client.deleteSession).toHaveBeenCalledWith('s9', wt)
@@ -3082,6 +3083,7 @@ test('deleting an isolated session keeps a worktree holding commits, and says wh
   )
   await waitFor(() => lastFrame().includes('in the worktree'))
   stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete')) // #281: the delete arms once the stop settles
   stdin.write('\x18')
   await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
   await waitFor(() => lastFrame().includes('2 unpushed commits'))
@@ -3122,6 +3124,7 @@ test('a worktree with another session left in it is never removed', async () => 
   )
   await waitFor(() => lastFrame().includes('in the worktree'))
   stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete')) // #281: the delete arms once the stop settles
   stdin.write('\x18')
   await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
   await tick()

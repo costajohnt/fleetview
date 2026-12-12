@@ -97,7 +97,7 @@ test('^x on a running row the backend could not abort says it could not stop it'
   // #281: the run may still be going, so there is no delete offer and a second ^x only arms again.
   expect(lastFrame()).not.toContain('^x again to delete')
   stdin.write('\x18')
-  await waitFor(() => lastFrame().includes('stopping "fix tests"'))
+  await waitFor(() => opencode.abort.mock.calls.length === 2) // arms (and stops) again; no delete
   expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 
