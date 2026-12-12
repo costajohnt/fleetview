@@ -63,9 +63,10 @@ export function createClaudeBackend({
   const metaPath = (id: string) => join(runDir, `${id}.json`)
 
   // Rewritten by run() (a resume records the new child's pid), and run() refreshes the cache
-  // itself (another fleetview's resume rewrites it too: freshMeta below), so a successful read is cached — without it every poll re-reads and re-parses every run
-  // fleetview has ever dispatched, forever, and the run dir only grows. A failed read isn't cached:
-  // the meta of a run being dispatched right now appears a moment later.
+  // itself (another fleetview's resume rewrites it too: freshMeta below), so a successful read is
+  // cached — without it every poll re-reads and re-parses every run fleetview has ever dispatched,
+  // forever, and the run dir only grows. A failed read isn't cached: the meta of a run being
+  // dispatched right now appears a moment later.
   const metaCache = new Map<string, RunMeta>()
   const readMeta = (id: string): RunMeta | null => {
     const cached = metaCache.get(id)
