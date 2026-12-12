@@ -12,6 +12,14 @@ import type { RosterClient } from './backends/opencode/client.ts'
 import { ownershipKnown } from './backends/opencode/request.ts'
 import type { Roster } from './roster-store.ts'
 import type { connectEvents } from './backends/opencode/event-mux.ts'
+import { noteExit } from './paths.ts'
+
+// undici's "fetch failed" keeps the useful part (ECONNREFUSED, ENOTFOUND) on `cause`.
+export const errorText = (e: unknown) => {
+  if (!(e instanceof Error)) return String(e)
+  const cause = isRecord(e.cause) ? asString(e.cause.code) ?? asString(e.cause.message) : undefined
+  return cause ? `${e.message} (${cause})` : e.message
+}
 
 // repoll keeps stale (vanished) projects in place — only union in what's fresh, never drop.
 // `time` is a project row's own wire field, so the sort reads it the way every other payload is
@@ -28,6 +36,8 @@ const mergeProjects = (prev: Project[], fresh: Project[]) => {
 // elsewhere), and it costs a listing plus the status/permission/question reads per worktree — so it
 // runs at the old 30s cadence while the cheap tick above it stays at a couple of seconds.
 export const RESYNC_MS = 30_000
+// How long recovery may run before the server-down banner goes up without waiting for its answer.
+export const SLOW_RECOVERY_MS = 1000
 
 // The discovery/streaming effect: project polling, per-worktree seeding and SSE streams, the
 // non-opencode backend discovery loop, pull-request refresh, and the external-roster sync — lifted
@@ -109,7 +119,8 @@ export function useDiscovery({
   activateBackendRef: { current: ((name: string) => Promise<void>) | null }
   flushSavedReplies: { current: () => void }
   setOfflineProjects: (updater: (s: Set<string>) => Set<string>) => void
-  setServerDown: (down: boolean) => void
+  // `reason` is shown on the banner; a call without one keeps the reason already there.
+  setServerDown: (down: boolean, reason?: string) => void
   // Flipped once the first round has seeded what it found (or failed): until then an empty roster
   // means "not looked yet", not "nothing here", and App draws a loading line instead of the
   // empty-state hint.
@@ -145,6 +156,17 @@ export function useDiscovery({
       resyncAt = -Infinity
     }
     let pendingReconnect = false
+    // exit.log never rotates, so a failure that repeats every tick is written once until it changes.
+    // Keyed with the digits blanked, so a status, port or count that varies (or two failures that
+    // alternate) is still one line; cleared when full so a long session can log a new one later.
+    const logged = new Set<string>()
+    const logOnce = (line: string) => {
+      const key = line.replace(/\d+/g, '#')
+      if (logged.has(key)) return
+      if (logged.size >= 32) logged.clear()
+      logged.add(key)
+      noteExit(line)
+    }
     let intervalId: ReturnType<typeof setInterval> | undefined
 
     // Live-state reconciliation: GET /session/status + GET /permission + GET /question catch a
@@ -506,36 +528,52 @@ export function useDiscovery({
             void chainSeed(p.worktree, { additive: true, closeRuns, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
           }
         }
-      } catch {
+      } catch (e) {
         tickFailedSinceResync = true
         tickFailedAt = Date.now()
+        const failure = errorText(e)
         // A failed round has looked too: the server-down banner, not a loading line, explains it.
         if (!cancelled) setListed?.(true)
+        // Up while recovery is still running (it can walk ports for many seconds), but not at once:
+        // a tick can throw with the server healthy (an HTTP 500, a backend listing), and a recovery
+        // that finds it healthy within the second must not flash "unreachable" every tick.
+        const early = setTimeout(() => {
+          if (!cancelled) setServerDown(true, failure)
+        }, SLOW_RECOVERY_MS)
         // transient listProjects failure — try to recover the server itself before the next poll tick
         try {
           // A caller that wired no recovery (a test harness) has nothing to try — the server stays
           // flagged down, which is exactly where calling a missing impl already landed.
           // No argument: `server` may be the opencode service's record, which is not fleetview's to
           // respawn from or to save (see AppProps.ensureServerImpl).
-          const r = ensureServerImpl ? await ensureServerImpl() : null
+          let r: Awaited<ReturnType<NonNullable<typeof ensureServerImpl>>> | null
+          try {
+            r = ensureServerImpl ? await ensureServerImpl() : null
+          } finally {
+            clearTimeout(early)
+          }
           if (cancelled) return
           if (!r?.ok) {
-            setServerDown(true)
+            setServerDown(true, r?.reason ?? failure)
           } else if (r.server.port === server.port) {
             setServerDown(false) // same port came back healthy — streams self-recover
+            // The server is fine, so the tick failed for some other reason. Kept, not lost every 2s.
+            logOnce(`poll failed with the server healthy: ${failure}`)
           } else if (attachedRef?.current) {
             // Remounting Ink now would fight the pty child that owns the terminal. server.json
             // already names the new port; remount on the first poll after the user detaches.
             pendingReconnect = true
-            setServerDown(true)
+            setServerDown(true, failure)
           } else {
             // ensureServer fell back to a different port and already persisted it to server.json —
             // remount on it rather than performing live client/stream surgery here.
             onAction({ type: 'reconnect' })
             exit()
           }
-        } catch {
-          if (!cancelled) setServerDown(true)
+        } catch (e2) {
+          // Recovery itself threw (an unreadable server.json, say): not a server state, so logged too.
+          logOnce(`server recovery failed: ${errorText(e2)}`)
+          if (!cancelled) setServerDown(true, errorText(e2))
         }
       } finally {
         polling = false

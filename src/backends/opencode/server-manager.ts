@@ -4,7 +4,7 @@ import { closeSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerRef } from '../../types.ts'
-import { loadServer, openPrivateAppend, saveServer, withServerLock } from '../../registry.ts'
+import { forgetServer, loadServer, openPrivateAppend, saveServer, withServerLock } from '../../registry.ts'
 import { stripControl } from '../../text-utils.ts'
 import { authHeader, isV2Info, isV2Unauthorized, noteOpencodeApi } from './client.ts'
 import { serverHome } from './client-v2.ts'
@@ -682,9 +682,35 @@ export function makeEnsureServer({
     if (env.OPENCODE_SERVER_PASSWORD === service.password) dropPassword(env)
     return null
   }
+  // The service the last pass used, null once a pass moved off it, undefined if none ever did. Each
+  // move between the service and another server is said once: it changes which sessions show.
+  let lastService: ServerRef | null | undefined
+  let forgetWarned = false
   return async (saved: ServerRef, { mounted = false }: { mounted?: boolean } = {}) => {
     const service = await useService(mounted)
-    return service ? { ok: true, server: service } : ensure(saved, false)
+    if (service) {
+      // 0.14.0 recorded the service as fleetview's own server. Kept, a pass that finds the service gone
+      // would spawn a private server on the service's port. Matched on the address alone: the service
+      // rotates its password on restart, and a verified service holds that port, so no live
+      // fleetview server can be there.
+      if (saved.host === service.host && saved.port === service.port) {
+        try {
+          forgetServer(serverFile)
+        } catch (e) {
+          if (!forgetWarned) warn(`fleetview: could not remove ${serverFile}, which names opencode's service as fleetview's own server: ${(e as Error).message}`)
+          forgetWarned = true
+        }
+      }
+      if (lastService === null) notice(`fleetview: back on opencode's service on ${service.host}:${service.port}.`)
+      lastService = service
+      return { ok: true, server: service }
+    }
+    const r = await ensure(saved, false)
+    if (lastService && r.ok) {
+      notice(`fleetview: could not use opencode's service on ${lastService.host}:${lastService.port}, so now using the opencode server on ${r.server.host}:${r.server.port}. Sessions started outside fleetview show as idle there until fleetview is back on the service, which it tries on every pass.`)
+      lastService = null
+    }
+    return r
   }
 }
 
