@@ -259,7 +259,7 @@ export class OpencodeV2Client {
 
   // 2.x's active map is server-wide and says only "running"; the status seed upserts every id it
   // is given, so it is cut down to this directory's sessions. Absent means idle, as in 1.x.
-  sessionStatus(directory?: string): Promise<Record<string, OpencodeSessionStatus>> {
+  sessionStatus(directory?: string): Promise<Record<string, OpencodeSessionStatus> | null> {
     return this.statusSnapshot()(directory)
   }
 
@@ -269,10 +269,13 @@ export class OpencodeV2Client {
   // `listed` is a listing of the directory the caller already holds, saving one per directory.
   statusSnapshot() {
     let active: Promise<unknown> | undefined
-    return async (directory?: string, listed?: ListedSession[]): Promise<Record<string, OpencodeSessionStatus>> => {
+    return async (directory?: string, listed?: ListedSession[]): Promise<Record<string, OpencodeSessionStatus> | null> => {
       active ??= this.req('GET', '/api/session/active').then(unwrap)
       const map = await active
-      if (!isRecord(map)) return {}
+      // An unreadable map (an empty 2xx body, an array, a changed shape) is no information, not
+      // "nobody is running": `{}` here made the next seed mark every session idle and close its
+      // run. null is what every caller already reads as "skip this one".
+      if (!isRecord(map)) return null
       const mine = directory ? new Set((listed ?? (await this.listSessions(directory))).map((s) => s.id)) : null
       const out: Record<string, OpencodeSessionStatus> = {}
       for (const id of Object.keys(map)) if (!mine || mine.has(id)) out[id] = { type: 'busy' }
