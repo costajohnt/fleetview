@@ -169,10 +169,34 @@ test("listSessions reads the directory's sessions off disk", async () => {
 // The node wrapper and the native binary it execs are two processes; killing the wrapper alone was
 // verified to leave the native one running and the session still locked.
 test('abort signals the whole process group of a run fleetview started', async () => {
-  const { backend, killImpl } = harness({ pid: 777 })
+  const { backend, killImpl } = harness({ pid: 777, psImpl: () => ({ startedAt: Date.now(), command: 'copilot --resume=session-1' }) })
   await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
   expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(-777, 'SIGTERM')
+})
+
+// The pid of a run this process started is remembered until the row is removed, which can be long
+// after the run ended. By then the OS may have handed the pid to something else, and a group signal
+// to it would kill that instead.
+test('abort does not signal a pid it started once that now belongs to another process', async () => {
+  const { backend, killImpl } = harness({ pid: 777, psImpl: () => ({ startedAt: Date.now(), command: 'vim notes.txt' }) })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: false })
+  expect(killImpl).not.toHaveBeenCalled()
+})
+
+// The wrapper fleetview spawned can be gone while the native process it started still holds the
+// session: the recorded pid no longer answers for the run, but the lock does.
+test('abort falls back to the lock when the pid it started no longer names the run', async () => {
+  const { backend, killImpl, stateDir } = harness({
+    pid: 777,
+    psImpl: (pid: number) => (pid === 555 ? { startedAt: Date.now(), command: 'copilot --resume=session-1' } : null),
+  })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  writeSession(stateDir, 'session-1', '/repo/alpha', { pid: 555 })
+  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: true })
+  expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
+  expect(killImpl).not.toHaveBeenCalledWith(-777, 'SIGTERM')
 })
 
 // Started by another fleetview run or by the user: the lock names the native process, which is not a

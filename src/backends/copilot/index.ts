@@ -308,14 +308,21 @@ export function createCopilotBackend({
       const own = started.get(id)
       if (own !== undefined) {
         started.delete(id)
-        // Negative pid = the whole group, which is what reaches both the node wrapper and the native
-        // binary it execs. ESRCH means the run already finished — aborting a finished session is a
-        // no-op, not a failure, and throwing here would be the one abort in three backends that can.
-        try {
-          killImpl(-own.pid, 'SIGTERM')
-          return { aborted: true }
-        } catch {
-          return { aborted: false }
+        // The pid is kept for as long as this process lives, and ^x on a row that finished hours ago
+        // is how it gets removed — by then the pid may belong to something else, and the group signal
+        // would kill that. So the same identity check the lock path makes: only a pid whose argv
+        // still names this session is signalled. One that does not falls through to the lock, which
+        // names the native process if the run is in fact still going.
+        if (sameRun(psImpl(own.pid), id)) {
+          // Negative pid = the whole group, which is what reaches both the node wrapper and the native
+          // binary it execs. ESRCH means the run already finished — aborting a finished session is a
+          // no-op, not a failure, and throwing here would be the one abort in three backends that can.
+          try {
+            killImpl(-own.pid, 'SIGTERM')
+            return { aborted: true }
+          } catch {
+            return { aborted: false }
+          }
         }
       }
       // Started by another fleetview run, or by the user directly. The lock names the native process
