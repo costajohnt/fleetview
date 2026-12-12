@@ -55,6 +55,10 @@ jobs:
           "$RUNNER_TEMP/smoke/node_modules/.bin/fleetview" --version
           cd "$RUNNER_TEMP/smoke"
           node -e "import('node-pty').then((p) => new Promise((ok, fail) => p.spawn('/bin/sh', ['-c', 'exit 0'], {}).onExit(({ exitCode }) => (exitCode === 0 ? ok() : fail(new Error('pty child exited ' + exitCode)))))).then(() => console.log('node-pty ok'), (e) => { console.error(e); process.exit(1) })"
+      # The roster itself, from the installed artifact: the smoke in test/roster-smoke.test.ts runs
+      # bare `fleetview` under a pty, quits it and SIGTERMs it, here against the tarball's bin.
+      - name: Installed roster smoke
+        run: FLEETVIEW_SMOKE_BIN="$RUNNER_TEMP/smoke/node_modules/.bin/fleetview" npx vitest run test/roster-smoke.test.ts
       # npm 11 only warns about unreviewed install scripts today and says a future release will block
       # them, which would cost Linux its node-pty build and fleetview its spawn-helper chmod. This is
       # that future: strict mode with exactly the allow list the README tells users to pass. Global

@@ -18,6 +18,9 @@ try {
 }
 
 const CLI = resolve(import.meta.dirname, '../src/cli.ts')
+// CI's pack step points this at the installed tarball's bin, so the same smoke runs the published
+// artifact (its `#!/usr/bin/env node` finds the sandbox's node symlink).
+const BIN = process.env.FLEETVIEW_SMOKE_BIN
 const LEAVE_ALT_SCREEN = '\x1b[?1049l'
 // The dispatch input's placeholder: drawn once the roster is up, empty or not.
 const DRAWN = 'describe a task and press'
@@ -55,8 +58,8 @@ function start() {
   // Under a shell that outlives fleetview: node-pty can drop a child's last bytes when the child's
   // exit closes the pty, and those bytes are exactly the restore sequence. The shell reports the
   // exit status (128 + signal for a signal) and holds the pty open while they drain.
-  const script = `"$0" "$1" --cwd "$2"; echo "EXIT=$?"; sleep 0.3`
-  const child = pty.spawn('/bin/sh', ['-c', script, process.execPath, CLI, work], { name: 'xterm-256color', cols: 100, rows: 30, cwd: work, env })
+  const argv = BIN ? [BIN, '--cwd', work] : [process.execPath, CLI, '--cwd', work]
+  const child = pty.spawn('/bin/sh', ['-c', '"$@"; echo "EXIT=$?"; sleep 0.3', 'sh', ...argv], { name: 'xterm-256color', cols: 100, rows: 30, cwd: work, env })
   children.push(child)
   let out = ''
   child.onData((d: string) => {
