@@ -1,4 +1,4 @@
-import { test, expect } from 'vitest'
+import { test, expect, vi } from 'vitest'
 import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readdirSync, statSync, existsSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -97,8 +97,15 @@ test('a port outside 1..65535 or not an integer is set aside', () => {
   }
 })
 
+// #273: `localhost` resolves to one address family; another local user can bind the other.
+test('a localhost record is set aside like any non-literal host', () => {
+  const file = tmpFile()
+  saveServer(file, { host: 'localhost', port: 4900, pid: 1 })
+  expect(loadServer(file)).toBe(null)
+})
+
 test('loopback hosts still load', () => {
-  for (const host of ['127.0.0.1', '::1', 'localhost']) {
+  for (const host of ['127.0.0.1', '::1']) {
     const file = tmpFile()
     saveServer(file, { host, port: 4900, pid: 1 })
     expect(loadServer(file)?.host).toBe(host)
@@ -166,4 +173,31 @@ test('withServerLock breaks a lock its holder stopped touching, and releases its
   const waited = await withServerLock(file, async (w) => (expect(existsSync(`${file}.lock`)).toBe(true), w))
   expect(waited).toBe(true)
   expect(existsSync(`${file}.lock`)).toBe(false)
+})
+
+// #270: a spawn walk can outlast SERVER_LOCK_STALE_MS (15s) many times over; the holder's heartbeat
+// keeps its lock fresh so a second fleetview waits instead of breaking it and double-spawning.
+// Fake Date too: the heartbeat stamps the lock with `new Date()` and the waiter ages it by Date.now().
+test('withServerLock keeps a live holder\'s lock fresh past the stale threshold', async () => {
+  vi.useFakeTimers({ now: Date.now(), toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  try {
+    const file = tmpFile()
+    const lock = `${file}.lock`
+    let release!: () => void
+    const held = withServerLock(file, () => new Promise<void>((r) => { release = r }))
+    const mtime0 = statSync(lock).mtimeMs
+    let secondRan = false
+    const second = withServerLock(file, async (w) => { secondRan = true; return w })
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(secondRan).toBe(false)
+    expect(existsSync(lock)).toBe(true)
+    expect(statSync(lock).mtimeMs).toBeGreaterThan(mtime0 + 30_000)
+    release()
+    await held
+    await vi.advanceTimersByTimeAsync(200)
+    expect(await second).toBe(true)
+    expect(existsSync(lock)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })

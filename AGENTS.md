@@ -39,8 +39,9 @@ input context.
    opencode's background service); on 1.x `fleetview server stop`, then start `fleetview` once
    (it respawns the server). The keybind is loaded by the **server**, not the attach client — editing
    the config without a server restart changes nothing.
-4. Verify without a human: spawn `opencode attach <server-url> -s <session-id> --dir <dir>`
-   under a pty, wait ~5s for the TUI, write `\x1b[D`, and confirm the process exits within a
+4. Verify without a human: spawn the attach command under a pty (on 2.x, which has no `attach`,
+   `opencode --server <server-url> -s <session-id> <dir>`; on 1.x
+   `opencode attach <server-url> -s <session-id> --dir <dir>`), wait ~5s for the TUI, write `\x1b[D`, and confirm the process exits within a
    couple of seconds. With text typed first, the same key must NOT exit.
 
 Caveats to tell the user: this also makes standalone `opencode` exit on `←`-when-empty, and it
