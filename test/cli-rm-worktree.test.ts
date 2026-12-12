@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runRm } from '../src/cli.ts'
+import { SERVER_FILE } from './helpers.ts'
 
 // `fleetview rm` on an isolated session: when its worktree goes, and what it says about it (H5, L1).
 const worktree = '/x/wt/ses-abc'
@@ -18,7 +19,7 @@ const harness = ({ sessions = [{ id: 'ses_abc123' }] as any, removeWorktree = vi
   }
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: () => client,
     rosterFile,
     worktreeSafetyImpl: vi.fn(() => safety),

@@ -176,6 +176,26 @@ test('abort is interrupt; location-scoped calls carry the directory header', asy
   expect(calls.at(-1)!.headers['x-opencode-directory']).toBe('%2Fa%20b')
 })
 
+// #269: the 2.x side of client.test.ts's 1.x route table. Routes and bodies are client-v2.ts's own
+// (read from opencode v2.3.2's source, not a live 2.4.x server); this pins them on the wire.
+test.each([
+  ['delete', (c: OpencodeClient) => c.deleteSession('ses/1', '/a b'), 'DELETE', '/api/session/ses%2F1', undefined],
+  ['rename', (c: OpencodeClient) => c.renameSession('ses/1', 'new name', '/a b'), 'PATCH', '/api/session/ses%2F1', { title: 'new name' }],
+  ['fork', (c: OpencodeClient) => c.forkSession('ses/1', '/a b'), 'POST', '/api/session/ses%2F1/fork', {}],
+  ['shell', (c: OpencodeClient) => c.runShell('ses/1', 'ls -la', '/a b', 'build'), 'POST', '/api/session/ses%2F1/shell', { command: 'ls -la' }],
+])('%s goes out as its 2.x route, body and directory header', async (_verb, call, method, path, body) => {
+  // A wrong route answers 404 and the call throws before the assertion.
+  const { c, calls } = client({ [`${method} ${path}`]:{ data: { id: 'ses_2', location: { directory: '/a b' }, time: {} } } })
+  await call(c)
+  const sent = calls.at(-1)!
+  expect({ method: sent.method, path: sent.url.slice(new URL(sent.url).origin.length), body: sent.body, dir: sent.headers['x-opencode-directory'] }).toEqual({
+    method,
+    path,
+    body,
+    dir: '%2Fa%20b',
+  })
+})
+
 test('a permission reply is routed through its session with `decision`', async () => {
   const { c, calls } = client({
     'GET /api/permission/request': { data: [{ id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['rm -rf x'] }] },

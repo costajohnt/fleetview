@@ -13,7 +13,9 @@ fleetview and the sessions keep running — reopen and pick up where you left of
     fleetview
 
 Or try it without installing: `npx fleetview`. Nothing is installed globally, but the opencode
-server it starts keeps running after you quit; `fleetview server stop` stops it.
+server it uses keeps running after you quit. On opencode 2.x that is opencode's own background
+service, which `opencode service stop` stops; on 1.x it is the `opencode serve` fleetview spawned,
+which `fleetview server stop` stops.
 
 npm 11 warns about the install scripts of `fleetview` and `node-pty` (the terminal attach
 helper). To approve just those two, install with `npm i -g fleetview --allow-scripts=node-pty,fleetview`.
@@ -84,7 +86,7 @@ plans and design notes are kept in [`docs/archive/`](docs/archive/).
 ↑↓ move · ⏎ attach, or dispatch if there's text · space peek · ^z detach · ^s regroup ·
 ^t pin · ^r rename · ^x stop (again: delete) · ^b browse all sessions · ? everything else
 
-`?` shows the full list, generated from the same table the keys are bound from.
+`?` shows the full list.
 
 ## Learn more
 
