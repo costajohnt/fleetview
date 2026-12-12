@@ -1,0 +1,68 @@
+{
+  "name": "fleetview",
+  "version": "0.15.0",
+  "description": "Claude Code's agent view for opencode, Claude Code and GitHub Copilot CLI: a roster TUI for backgrounded sessions — dispatch, watch, answer, attach",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "postinstall": "node scripts/fix-pty-permissions.mjs",
+    "preview": "node scripts/preview.ts",
+    "shots": "node scripts/shots.ts",
+    "demo": "vhs demo.tape",
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "opencode",
+    "claude-code",
+    "agent-view",
+    "tui",
+    "ink",
+    "terminal",
+    "agents",
+    "roster",
+    "cli"
+  ],
+  "author": "John Costa <costajohnt@gmail.com>",
+  "license": "ISC",
+  "type": "module",
+  "bin": {
+    "fleetview": "dist/preflight.js"
+  },
+  "homepage": "https://fleetview.jcosta.tech",
+  "bugs": {
+    "url": "https://github.com/costajohnt/fleetview/issues"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "string-width": "^8.3.0"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "ink-testing-library": "^4.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.12"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/costajohnt/fleetview.git"
+  },
+  "files": [
+    "dist",
+    "scripts/fix-pty-permissions.mjs",
+    "README.md",
+    "LICENSE"
+  ]
+}

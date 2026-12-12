@@ -1,0 +1,628 @@
+import { useEffect, useRef } from 'react'
+import { hasSession } from './roster-store.ts'
+import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
+import { sandboxParents, allProjectDirectories } from './worktree.ts'
+import { byBranch } from './pull-requests.ts'
+import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
+import { asNumber, asString, isRecord } from './types.ts'
+import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from './types.ts'
+import type { SeenMap } from './seen-store.ts'
+import type { SessionStore } from './session-store.ts'
+import type { RosterClient } from './backends/opencode/client.ts'
+import { ownershipKnown } from './backends/opencode/request.ts'
+import type { Roster } from './roster-store.ts'
+import type { connectEvents } from './backends/opencode/event-mux.ts'
+import { noteExit } from './paths.ts'
+
+// undici's "fetch failed" keeps the useful part (ECONNREFUSED, ENOTFOUND) on `cause`.
+export const errorText = (e: unknown) => {
+  if (!(e instanceof Error)) return String(e)
+  const cause = isRecord(e.cause) ? asString(e.cause.code) ?? asString(e.cause.message) : undefined
+  return cause ? `${e.message} (${cause})` : e.message
+}
+
+// repoll keeps stale (vanished) projects in place — only union in what's fresh, never drop.
+// `time` is a project row's own wire field, so the sort reads it the way every other payload is
+// read: narrowed, and treated as "no timestamp" when it isn't the number it is meant to be.
+const projectUpdatedAt = (p: Project) => (isRecord(p.time) ? asNumber(p.time.updated) ?? 0 : 0)
+const sortProjects = (list: Project[]) => [...list].sort((a, b) => projectUpdatedAt(b) - projectUpdatedAt(a))
+const mergeProjects = (prev: Project[], fresh: Project[]) => {
+  const freshKeys = new Set(fresh.map((p) => p.worktree))
+  return sortProjects([...fresh, ...prev.filter((p) => !freshKeys.has(p.worktree))])
+}
+
+// How often the projects already streaming are re-listed and re-reconciled. The stream is the live
+// source for them; this pass only heals what it dropped (a lost status frame, a session retired
+// elsewhere), and it costs a listing plus the status/permission/question reads per worktree — so it
+// runs at the old 30s cadence while the cheap tick above it stays at a couple of seconds.
+export const RESYNC_MS = 30_000
+// How long recovery may run before the server-down banner goes up without waiting for its answer.
+export const SLOW_RECOVERY_MS = 1000
+
+// The discovery/streaming effect: project polling, per-worktree seeding and SSE streams, the
+// non-opencode backend discovery loop, pull-request refresh, and the external-roster sync — lifted
+// out of App the same way usePeek was, so the roster closure stops carrying them. Everything App
+// owns and this needs is passed in explicitly; the hook publishes its three entry points back
+// through the refs App hands it (`reconcileRef`, `streamProjectRef`, `activateBackendRef`), which
+// were already the seam between this effect and the rest of App.
+export function useDiscovery({
+  serverReady,
+  cwd,
+  client,
+  store,
+  seen,
+  server,
+  connectEventsImpl,
+  ensureServerImpl,
+  onAction,
+  exit,
+  projectPollMs,
+  prPollMs,
+  resyncMs,
+  initialBackend,
+  backendRegistry,
+  fetchPullRequestsImpl,
+  branchOfImpl,
+  persistRoster,
+  rosterRef,
+  setRosterState,
+  seededProjectKeys,
+  knownWorktrees,
+  projectsListed,
+  reconcileRef,
+  resyncNowRef,
+  streamProjectRef,
+  activateBackendRef,
+  flushSavedReplies,
+  setOfflineProjects,
+  setServerDown,
+  setListed,
+  setProjects,
+  setPullRequests,
+  // App-side roster removal (updateRoster + withoutMember): explicit delete evidence from the
+  // stream is the only path allowed to prune members — see the onEvent handler below.
+  onSessionDeleted,
+  attachedRef,
+}: {
+  serverReady: boolean
+  // The launch directory. Without opencode there is no project list, so this and the roster's own
+  // member directories are the projects (M7).
+  cwd?: string
+  client: RosterClient
+  store: SessionStore
+  seen?: SeenMap
+  server: ServerRef
+  connectEventsImpl: typeof connectEvents
+  ensureServerImpl?: () => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
+  onAction: (action: AppAction) => unknown
+  exit: () => void
+  projectPollMs: number
+  // How often the pull-request labels are re-fetched, on the projects tick but far less often.
+  prPollMs: number
+  // How often the already-streaming projects are re-listed and re-reconciled; the tick between
+  // those passes still discovers new projects, re-reads the roster and lists claude/copilot.
+  resyncMs: number
+  initialBackend: string
+  backendRegistry: Record<string, Backend>
+  fetchPullRequestsImpl: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
+  branchOfImpl: (dir: string) => string | null
+  persistRoster?: ((roster: Roster) => void) & { reload?: () => Roster | null; adopt?: (members: Roster['sessions']) => void }
+  rosterRef: { current: Roster }
+  setRosterState: (roster: Roster) => void
+  seededProjectKeys: { current: Set<string> }
+  knownWorktrees: { current: Set<string> }
+  projectsListed: { current: boolean }
+  reconcileRef: { current: SeedChain | null }
+  // Published by this hook: the next tick re-syncs the streaming projects now, not at resyncMs.
+  resyncNowRef: { current: (() => void) | null }
+  streamProjectRef: { current: StreamProject | null }
+  activateBackendRef: { current: ((name: string) => Promise<void>) | null }
+  flushSavedReplies: { current: () => void }
+  setOfflineProjects: (updater: (s: Set<string>) => Set<string>) => void
+  // `reason` is shown on the banner; a call without one keeps the reason already there.
+  setServerDown: (down: boolean, reason?: string) => void
+  // Flipped once the first round has seeded what it found (or failed): until then an empty roster
+  // means "not looked yet", not "nothing here", and App draws a loading line instead of the
+  // empty-state hint.
+  setListed?: (listed: boolean) => void
+  setProjects: (updater: (prev: Project[]) => Project[]) => void
+  setPullRequests: (prs: { byBranch: Map<string, PullRequest[]>; branches: Map<string, string>; reasons: Map<string, string> }) => void
+  onSessionDeleted: (directory: string, id: string) => void
+  // True while a pty child owns the terminal; a fallback-port remount waits for it to hand back.
+  attachedRef?: { current: boolean }
+}) {
+  const conns = useRef(new Map<string, EventSubscription>()) // worktree -> stream handle, for unmount cleanup
+  useEffect(() => {
+    let cancelled = false
+    let polling = false
+    let prsInFlight = false
+    let prsAt = -Infinity // the first tick fetches; later ones wait out prPollMs
+    let resyncAt = -Infinity // the first tick resyncs; later ones wait out resyncMs
+    // A tick threw (server down) since the last resync. Then the gap since that resync is the
+    // outage, not one interval, and a run that went absent in it has no duration worth reporting.
+    let tickFailedSinceResync = false
+    // When a tick last threw. A seed queued on a healthy resync can land its status answer after an
+    // outage that began while it was out; it only closes runs if no tick failed since it started.
+    let tickFailedAt = -Infinity
+    // Worktrees whose periodic seed has not settled. chainSeed is not awaited by the tick, so
+    // without this a listing slower than the poll queues another one every tick and the chain only
+    // grows. Only the periodic pass checks it: mount, reconnect and peek still chain, because each
+    // of those carries a reason the in-flight seed may not cover.
+    const periodicSeeds = new Set<string>()
+    // A flag on the clock, not a second pass: the next tick (a couple of seconds away) does the
+    // same additive, chained re-sync it would have done at resyncMs, so it keeps every guard the
+    // periodic one has — a worktree whose previous seed has not settled is still skipped.
+    resyncNowRef.current = () => {
+      resyncAt = -Infinity
+    }
+    let pendingReconnect = false
+    // exit.log never rotates, so a failure that repeats every tick is written once until it changes.
+    // Keyed with the digits blanked, so a status, port or count that varies (or two failures that
+    // alternate) is still one line; cleared when full so a long session can log a new one later.
+    const logged = new Set<string>()
+    const logOnce = (line: string) => {
+      const key = line.replace(/\d+/g, '#')
+      if (logged.has(key)) return
+      if (logged.size >= 32) logged.clear()
+      logged.add(key)
+      noteExit(line)
+    }
+    let intervalId: ReturnType<typeof setInterval> | undefined
+
+    // Live-state reconciliation: GET /session/status + GET /permission + GET /question catch a
+    // session mid-run or a permission/question already pending at fleetview launch/reconnect that a
+    // fresh SSE stream wouldn't otherwise report until its next change. Best-effort — failures
+    // never block seeding.
+    // I2: statuses seed FIRST and are awaited before permissions+questions seed — session.status's
+    // idle-clear must land ahead of the fresh pending seed, not race it, or a handler-style
+    // clear could wipe an entry the authoritative reseed was about to (re)add. The __seq mark is
+    // captured BEFORE issuing the GETs (the very first line) and passed to both seeds — it lets
+    // seedPermissions/seedQuestions tell a pre-seed entry (safe to drop if the fresh list lacks it)
+    // from one that landed live while these GETs were still in flight (must survive the replace).
+    // That watermark is what makes it safe to connect the SSE stream before this seed lands (below).
+    // Reports each list separately. A single combined flag conflated three independent requests:
+    // a peek path that only cares whether `/question` succeeded would see failure because
+    // `/session/status` timed out, and blind-re-add a question the fresh list had correctly
+    // dropped — resurrecting a request the server has already accepted an answer for, which is
+    // exactly what the fallback exists to avoid.
+    // `additive: true` is the periodic pass's form of the pending seed. The default replace is
+    // *authoritative* — an entry missing from the response is dropped — which is right when
+    // reconnecting after missing events, but wrong to repeat on a timer: if `GET /permission` ever
+    // omitted a genuinely pending request, a rare reconnect-only drop would become a recurring one.
+    // So the timer used to seed statuses only. That left a real hole: a lost `session.status` frame
+    // self-heals within one poll, but a lost `permission.asked`/`question.asked` frame had no
+    // recovery path at all, and the row sat rendering "working" with a blocked run behind it and no
+    // token spend until the user restarted. Systematic rather than rare, because opencode's event
+    // stream is per-directory and a dispatched session runs in its own git worktree — statuses for
+    // those still refresh (the poll hits GET /session/status per worktree), permissions and
+    // questions had no equivalent. The additive mode only ADDS what the store is missing and never
+    // deletes, so the timer can run it without the omission risk, and the authoritative replace
+    // stays exactly where it was: mount, reconnect, and the peek reconcile paths.
+    const seedLiveState = async (worktree: string, { pending = true, additive = false, closeRuns = false, relist = false, shared }: SeedOptions = {}): Promise<SeedOutcome> => {
+      const startedAt = Date.now()
+      // Before anything else, because `setSessions` is the only thing that learns which sessions are
+      // subagents, and every seed below can otherwise mint a row for one. A subagent spawned since
+      // the last listing is unknown, so its first `session.status` creates a record; this is what
+      // closes that window on the poll interval instead of leaving it open until the next reconnect
+      // or dispatch. It also retires a session that has vanished from the listing — deleted from
+      // opencode's own TUI, or by a `session.deleted` the stream was down for — with one exception
+      // fleetview cannot close: a record it has never listed, which is indistinguishable from a
+      // session created since the last listing (the row a dispatch has this instant created).
+      let listed: ListedSession[] | undefined
+      if (relist) {
+        try {
+          const list = await client.listSessions(worktree)
+          listed = list
+          if (cancelled) return { permissions: false, questions: false }
+          seededProjectKeys.current.add(worktree)
+          // The one reconcileListing caller, because it is the one chainSeed serializes per worktree —
+          // so a stale listing can never land after a newer one and delete what the newer one just
+          // saw. Every other listing goes through setSessions, which never retires.
+          store.reconcileListing(worktree, list, seen)
+        } catch {
+          // A failed relist is not worth flagging the project offline for — the stream is the
+          // authority on that, and the next tick tries again.
+        }
+      }
+      // A shared status answer was fetched after its own watermark, which is the one that holds it.
+      const mark = shared?.mark ?? store.seedMark()
+      await (shared ? shared.statusOf(worktree, listed) : client.sessionStatus(worktree))
+        .then((s) => store.seedStatuses(worktree, s, mark, { closeRuns: closeRuns && tickFailedAt < startedAt }))
+        .catch(() => {})
+      if (!pending) return { permissions: true, questions: true }
+      // M4: a half that fails here silently no-ops, so a session whose status just seeded idle can
+      // still show "waiting" off a stale pending entry until the next reconnect's seedLiveState run.
+      // Self-healing; accepted rather than adding retry/backoff to a best-effort catch-up path.
+      return seedPending(store, client, worktree, mark, additive)
+    }
+
+    // M2: per-worktree promise chain — mount/onOnline/repoll/reconcile all route seedLiveState
+    // calls through this, so two seeds for the same worktree never overlap outside the watermark
+    // protocol above. Also eliminates the startup double-fetch: mount's initial seed and the first
+    // onOnline resync now run sequentially instead of both firing their GETs concurrently.
+    const seedChains = new Map<string, Promise<SeedOutcome>>()
+    const chainSeed: SeedChain = (w, options) => {
+      const failed = { permissions: false, questions: false }
+      const next = (seedChains.get(w) ?? Promise.resolve()).then(() => seedLiveState(w, options)).catch(() => failed)
+      seedChains.set(w, next)
+      return next
+    }
+    // Published so the peek reconcile paths use the same chain. They used to call seedMark() and
+    // seedPermissions/seedQuestions directly, which is exactly the overlap the chain prevents: a
+    // reconnect's older snapshot could land after a newer one and re-insert a permission the
+    // server had already accepted an answer for.
+    reconcileRef.current = chainSeed
+    streamProjectRef.current = (w) => seedAndStream(w)
+
+    const seedAndStream = async (worktree: string) => {
+      // M14: idempotency lives here, not at callers — the dispatch path and a poll tick can both
+      // reach this for the same worktree (the poll awaits gh calls before computing newOnes), and
+      // a second run's `conns.current.set` would orphan the first connection's stop() so it
+      // reconnects and double-delivers forever. knownWorktrees covers the in-flight window (it is
+      // added below and deleted on failure, so retries still work); conns covers established ones.
+      if (conns.current.has(worktree) || knownWorktrees.current.has(worktree)) return
+      knownWorktrees.current.add(worktree)
+      try {
+        const sessions = await client.listSessions(worktree)
+        if (cancelled) return
+        seededProjectKeys.current.add(worktree)
+        store.setSessions(worktree, sessions, seen)
+        const conn = connectEventsImpl(
+          { ...server, directory: worktree },
+          {
+            onEvent: (directory, e: OpencodeEvent) => {
+              store.apply(directory, e)
+              // Explicit delete evidence only — never prune members merely absent from a listing;
+              // offline projects must keep members (F1).
+              const id = e.type === 'session.deleted' ? e.properties?.info?.id : undefined
+              if (id && hasSession(rosterRef.current, directory, id)) {
+                onSessionDeleted(directory, id)
+              }
+            },
+            onOffline: (directory) => {
+              setOfflineProjects((s) => new Set(s).add(directory))
+              // #216: a lost stream withholds the password until a probe re-checks the server; the
+              // poll's recovery path is that probe, so run it now rather than up to an interval later.
+              if (!ownershipKnown(`http://${server.host}:${server.port}`)) void refresh()
+            },
+            onOnline: (directory) => {
+              setOfflineProjects((s) => {
+                const next = new Set(s)
+                next.delete(directory)
+                return next
+              })
+              // project's stream just came back: re-seed in case we missed events while offline.
+              // fire-and-forget — a racing failure re-flags it offline via other paths.
+              client
+                .listSessions(directory)
+                .then((list) => {
+                  seededProjectKeys.current.add(directory)
+                  store.setSessions(directory, list, seen)
+                  chainSeed(directory)
+                })
+                .catch(() => {})
+            },
+          },
+        )
+        if (cancelled) return conn.stop()
+        conns.current.set(worktree, conn)
+        // I2: fire-and-forget, not awaited — the stream is already connecting above, and the
+        // seq-watermark inside seedLiveState makes a seed that resolves after live events have
+        // already landed safe (event-fresh entries survive the replace instead of being deleted).
+        // M2: routed through chainSeed, not called directly — serializes against any other
+        // pending seed for this worktree (e.g. a fast onOnline flap right after mount).
+        chainSeed(worktree)
+      } catch {
+        if (!cancelled) {
+          setOfflineProjects((s) => new Set(s).add(worktree))
+          knownWorktrees.current.delete(worktree) // let the next repoll retry it fully, not skip it forever
+        }
+      }
+    }
+
+    // Backends other than opencode, streamed only once something has asked for them: the launch
+    // default (--backend / FLEETVIEW_BACKEND), a roster membership left by a previous run, or an
+    // `@backend` dispatch. A pure-opencode user never activates one, so nothing here ever runs for
+    // them — no extra polling, and no other tool's sessions in their roster.
+    // Without opencode (M7) the registry holds no opencode adapter, and every backend it does hold
+    // is active from the start: they are the whole roster now, not an opt-in beside opencode.
+    const hasOpencode = Boolean(backendRegistry[DEFAULT_BACKEND])
+    const activeBackends = new Set<string>(hasOpencode ? [DEFAULT_BACKEND, initialBackend] : Object.keys(backendRegistry))
+    for (const m of rosterRef.current.sessions) {
+      // `backend` is a member field the roster file carries, so it is read like every other one:
+      // narrowed first. Absent (or anything but a name) means opencode, which is the default.
+      const memberBackend = asString(m.backend)
+      if (memberBackend && memberBackend !== DEFAULT_BACKEND) {
+        activeBackends.add(memberBackend)
+        // Without this a restored row is untagged in the store, and so swept as opencode's by the
+        // three seeds the moment its project comes online.
+        store.noteOrigin(m.worktree, m.id, memberBackend)
+      }
+    }
+    const backendConns = new Map<string, EventSubscription>() // `${name}:${worktree}` → subscription, for unmount
+
+    // Connect (once) and re-list (every call) one backend in one directory. Listing every time is
+    // what makes discovery keep up: a process-backed backend has no event for "a session you have
+    // never seen exists", so the periodic listing is the only way one started outside fleetview —
+    // or by a previous fleetview run — ever appears.
+    const streamBackend = async (name: string, worktree: string) => {
+      // opencode has its own path above: it lists over the client and streams through the shared mux.
+      const backend = backendRegistry[name]
+      if (!isProcessBackend(backend)) return
+      const key = `${name}:${worktree}`
+      if (!backendConns.has(key)) {
+        const conn = streamProcessBackend(store, name, backend, worktree)
+        if (cancelled) return conn.stop()
+        backendConns.set(key, conn)
+      }
+      try {
+        const list = backend.normaliseSessions(await backend.listSessions(worktree))
+        if (cancelled) return
+        applyProcessListing(store, name, worktree, list, seen)
+      } catch {
+        // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
+        // here", and neither is worth flagging the project offline for.
+      }
+    }
+    // Published for the dispatch path: `@claude fix the tests` has to start streaming claude before
+    // the row it just created can ever update.
+    // `directory` is a worktree the dispatch just made locally: in no project record yet, or ever.
+    activateBackendRef.current = async (name: string, directory?: string) => {
+      activeBackends.add(name)
+      const dirs = new Set(knownWorktrees.current)
+      if (directory) dirs.add(directory)
+      await Promise.all([...dirs].map((w) => streamBackend(name, w)))
+    }
+
+    const refreshPullRequests = async (fresh: Project[]) => {
+      // One call per repository, never per worktree: a worktree shares its repository's remote, so
+      // asking it the same question again would double the subprocesses for identical answers.
+      const parentsNow = sandboxParents(fresh)
+      const repoDirs = fresh.filter((p) => !parentsNow.has(p.worktree)).map((p) => p.worktree)
+      const results = await Promise.all(repoDirs.map((dir) => fetchPullRequestsImpl(dir)))
+      if (cancelled) return
+      // Keyed by repository dir + branch, not bare branch: branch names are not unique across
+      // repositories (every repo dependabot touches has a `dependabot/github_actions/...` branch),
+      // and a bare-branch key let a session wear another repository's pull request label.
+      const merged = new Map<string, PullRequest[]>()
+      repoDirs.forEach((dir, i) => {
+        for (const [branch, list] of byBranch(results[i].prs)) merged.set(`${dir} ${branch}`, list)
+      })
+      // Reasons are scoped per repository, not collapsed to one global string: `repoDirs` and
+      // `results` are index-aligned (one `gh` call per repo dir), so zip them into a map and keep
+      // only the repos that actually failed. This is what lets peek show a session its OWN repo's
+      // reason instead of a different repo's.
+      const reasons = new Map<string, string>()
+      repoDirs.forEach((dir, i) => {
+        const reason = results[i].reason
+        if (reason) reasons.set(dir, reason)
+      })
+      // Branches are read for every directory including worktrees, because a session's key is the
+      // branch of the directory it actually runs in, not of the repository that owns it.
+      const branches = new Map<string, string>()
+      for (const p of fresh) {
+        const branch = branchOfImpl(p.worktree)
+        if (branch) branches.set(p.worktree, branch)
+      }
+      setPullRequests({ byBranch: merged, branches, reasons })
+    }
+
+    // #44: a `fleetview bg` dispatch from another terminal appends to roster.json and the running
+    // TUI never noticed — it read the file once at mount and holds membership in React state, so
+    // the session streamed fine in browse while its member row stayed invisible until restart.
+    // Re-read on the tick that already polls projects and union in what state lacks.
+    //
+    // Additions only. Removals are deliberately NOT synced: two instances would fight over deletes,
+    // and one instance's ^x would silently eat a membership the other is still using.
+    //
+    // Nothing already in state is ever rewritten from disk — a pin, rank, prompt or collapse this
+    // instance just made stays exactly as it is, and groupBy/collapsed are never read at all. And
+    // nothing is persisted here: these members are on disk already. They are adopted instead (#177),
+    // once state holds them, so a later ^x of one is a removal here rather than a foreign member to keep.
+    const syncExternalMembers = () => {
+      const disk = persistRoster?.reload?.() // null when unchanged, unreadable, or not wired (tests)
+      if (!disk) return
+      const have = new Set(rosterRef.current.sessions.map((m) => `${m.worktree}:${m.id}`))
+      const added = disk.sessions.filter((m) => !have.has(`${m.worktree}:${m.id}`))
+      if (added.length === 0) return
+      const next = { ...rosterRef.current, sessions: [...rosterRef.current.sessions, ...added] }
+      // The ref leads, as it does everywhere else in this effect (F1): updateRoster writes through
+      // rosterRef.current, and a call site that fires before the state flush must see these members.
+      rosterRef.current = next
+      setRosterState(next)
+      persistRoster?.adopt?.(added)
+    }
+
+    const refreshProjects = async () => {
+      if (polling) return
+      // A fallback-port remount deferred by an attach (below) runs on the first poll after detach.
+      if (pendingReconnect && !attachedRef?.current) {
+        onAction({ type: 'reconnect' })
+        return exit()
+      }
+      polling = true
+      flushSavedReplies.current() // anything queued by a failed peek reply gets another go
+      // Before listProjects, not after: #43 ghosts a member whose worktree is in no project record,
+      // and the listing is only fair evidence if it ran AFTER the member became known. Reading the
+      // roster first makes that ordering unconditional.
+      syncExternalMembers()
+      try {
+        // A claude/copilot session in a worktree fleetview made itself (use-dispatch) lives in no
+        // project record, so the per-project loop below never reaches it: its membership, which
+        // carries `repo`, is what names the directory. Before listProjects, so the #43 ghost arm
+        // never judges one of these rows before its own listing has landed.
+        // Awaited only when there is one: a bare await would push listProjects past the mount tick.
+        const localWorktreeListings = rosterRef.current.sessions.flatMap((m) => {
+          const name = asString(m.backend)
+          return name && name !== DEFAULT_BACKEND && typeof m.repo === 'string' ? [streamBackend(name, m.worktree)] : []
+        })
+        if (localWorktreeListings.length) await Promise.all(localWorktreeListings)
+        // Sandboxes included: a worktree is not reliably published as a project row of its own, and
+        // a session fleetview never streams is a row that never updates.
+        const fresh = allProjectDirectories(await client.listProjects())
+        if (cancelled) return
+        setServerDown(false)
+        projectsListed.current = true // #43: a completed round is the ghost arm's only evidence
+        setProjects((prev) => mergeProjects(prev, fresh))
+        // Pull requests refresh on the tick that already re-lists projects: no second timer and no
+        // TTL bookkeeping. A poll is unavoidable rather than a shortcut — the label's colour encodes
+        // CI state, and checks go green while the session sits idle, so no session event could ever
+        // turn a row green.
+        // Never awaited, and throttled to prPollMs: the tick itself is a few local requests and
+        // runs every couple of seconds, but `gh pr list` is a GitHub API call per repository —
+        // seconds each, and billed against the user's GitHub rate limit, which their agents'
+        // own gh calls share. Awaiting it here once held every session's first seed behind it, so
+        // launch drew an empty roster until GitHub answered, for a label only peek shows.
+        // `prsInFlight` keeps one round of gh calls outstanding at a time.
+        if (!prsInFlight && Date.now() - prsAt >= prPollMs) {
+          prsInFlight = true
+          prsAt = Date.now()
+          void refreshPullRequests(fresh)
+            .catch(() => {})
+            .finally(() => {
+              prsInFlight = false
+            })
+        }
+        const newOnes = fresh.filter((p) => !knownWorktrees.current.has(p.worktree))
+        await Promise.all(newOnes.map((p) => seedAndStream(p.worktree)))
+        // Rows exist now; PR labels and the backend/status passes below only refine them.
+        setListed?.(true)
+        // Discovery for the process-backed backends rides the same tick: the directories fleetview
+        // already shows are exactly the ones worth asking claude/copilot about, so a session started
+        // outside fleetview in one of them joins the roster on the next poll. No-op when no backend
+        // beyond opencode is active, which is the default.
+        for (const name of activeBackends) {
+          if (name === DEFAULT_BACKEND) continue
+          await Promise.all(fresh.map((p) => streamBackend(name, p.worktree)))
+        }
+        // Re-reconcile the projects already streaming. Without this the only reconciliation paths
+        // were first sight and a stream that dropped and came back — so a single lost
+        // `session.status` frame on a healthy connection left a row animating "working" forever,
+        // with no way back short of restarting fleetview. The seed is chained and watermarked, so a
+        // periodic pass is safe; it just makes the state self-healing on the poll interval.
+        // One status answer for the whole tick where the server has one (2.x's active map is
+        // server-wide), rather than the same map fetched once per worktree (#186). Its watermark is
+        // taken here, before the map is fetched, and every worktree's seed on it uses that one.
+        //
+        // Only every resyncMs, not every tick: it is a listing plus three reads per worktree, and
+        // a listing makes the store notify and seen.json rewrite. The tick itself stays cheap.
+        if (Date.now() - resyncAt < resyncMs) return
+        resyncAt = Date.now()
+        const closeRuns = !tickFailedSinceResync
+        tickFailedSinceResync = false
+        const statusOf = await client.statusSnapshot?.().catch(() => null)
+        if (cancelled) return
+        const shared = statusOf ? { mark: store.seedMark(), statusOf } : undefined
+        for (const p of fresh) {
+          // Skipped while the previous periodic seed for this worktree is still running: it will
+          // land the same listing, and queueing behind it is what builds the backlog.
+          if (!newOnes.includes(p) && seededProjectKeys.current.has(p.worktree) && !periodicSeeds.has(p.worktree)) {
+            periodicSeeds.add(p.worktree)
+            // A healthy poll: a session that has gone absent finished within the last interval, so
+            // its run span can be closed (unless a tick failed since the last one: see closeRuns). The reconnect path deliberately does not pass this — the
+            // stream may have been down for an hour and the run may have ended at the start of it.
+            // `additive`, not the default replace: the pending lists are refreshed by adding what
+            // the server reports and the store lacks — a permission.asked/question.asked frame the
+            // stream dropped — and never by deleting. See seedLiveState for why the authoritative
+            // form must not run on a timer.
+            void chainSeed(p.worktree, { additive: true, closeRuns, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
+          }
+        }
+      } catch (e) {
+        tickFailedSinceResync = true
+        tickFailedAt = Date.now()
+        const failure = errorText(e)
+        // A failed round has looked too: the server-down banner, not a loading line, explains it.
+        if (!cancelled) setListed?.(true)
+        // Up while recovery is still running (it can walk ports for many seconds), but not at once:
+        // a tick can throw with the server healthy (an HTTP 500, a backend listing), and a recovery
+        // that finds it healthy within the second must not flash "unreachable" every tick.
+        const early = setTimeout(() => {
+          if (!cancelled) setServerDown(true, failure)
+        }, SLOW_RECOVERY_MS)
+        // transient listProjects failure — try to recover the server itself before the next poll tick
+        try {
+          // A caller that wired no recovery (a test harness) has nothing to try — the server stays
+          // flagged down, which is exactly where calling a missing impl already landed.
+          // No argument: `server` may be the opencode service's record, which is not fleetview's to
+          // respawn from or to save (see AppProps.ensureServerImpl).
+          let r: Awaited<ReturnType<NonNullable<typeof ensureServerImpl>>> | null
+          try {
+            r = ensureServerImpl ? await ensureServerImpl() : null
+          } finally {
+            clearTimeout(early)
+          }
+          if (cancelled) return
+          if (!r?.ok) {
+            setServerDown(true, r?.reason ?? failure)
+          } else if (r.server.port === server.port) {
+            setServerDown(false) // same port came back healthy — streams self-recover
+            // The server is fine, so the tick failed for some other reason. Kept, not lost every 2s.
+            logOnce(`poll failed with the server healthy: ${failure}`)
+          } else if (attachedRef?.current) {
+            // Remounting Ink now would fight the pty child that owns the terminal. server.json
+            // already names the new port; remount on the first poll after the user detaches.
+            pendingReconnect = true
+            setServerDown(true, failure)
+          } else {
+            // ensureServer fell back to a different port and already persisted it to server.json —
+            // remount on it rather than performing live client/stream surgery here.
+            onAction({ type: 'reconnect' })
+            exit()
+          }
+        } catch (e2) {
+          // Recovery itself threw (an unreadable server.json, say): not a server state, so logged too.
+          logOnce(`server recovery failed: ${errorText(e2)}`)
+          if (!cancelled) setServerDown(true, errorText(e2))
+        }
+      } finally {
+        polling = false
+      }
+    }
+
+    // M7: the no-opencode poll. The directories are the launch directory plus every directory the
+    // roster has a member in (and any a dispatch added); each is listed by every active backend on
+    // the same tick and interval the opencode path uses. No listProjects, no ensureServer, no
+    // server-down banner: there is no server to be down.
+    const refreshLocal = async () => {
+      if (polling) return
+      polling = true
+      syncExternalMembers()
+      try {
+        const dirs = [...new Set([...(cwd ? [cwd] : []), ...rosterRef.current.sessions.map((m) => m.worktree), ...knownWorktrees.current])]
+        for (const d of dirs) knownWorktrees.current.add(d)
+        setProjects((prev) => mergeProjects(prev, dirs.map((worktree) => ({ id: worktree, worktree }))))
+        for (const name of activeBackends) await Promise.all(dirs.map((d) => streamBackend(name, d)))
+      } finally {
+        if (!cancelled) setListed?.(true)
+        polling = false
+      }
+    }
+    if (!hasOpencode) {
+      // A dispatch that made a directory of its own (a worktree) hands it over here, as on opencode.
+      streamProjectRef.current = async (w) => {
+        knownWorktrees.current.add(w)
+        await Promise.all([...activeBackends].map((name) => streamBackend(name, w)))
+      }
+    }
+    const refresh = hasOpencode ? refreshProjects : refreshLocal
+
+    if (serverReady) {
+      ;(async () => {
+        await refresh()
+        if (cancelled) return
+        intervalId = setInterval(refresh, projectPollMs)
+      })()
+    }
+
+    return () => {
+      cancelled = true
+      resyncNowRef.current = null
+      if (intervalId) clearInterval(intervalId)
+      conns.current.forEach((c) => c.stop())
+      conns.current.clear()
+      backendConns.forEach((c) => c.stop())
+      backendConns.clear()
+    }
+  }, [])
+}

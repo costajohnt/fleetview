@@ -1,0 +1,683 @@
+#!/usr/bin/env node
+import React from 'react'
+import { render } from 'ink'
+// node-pty is a native module with prebuilds for macOS and Windows only, so on Linux it compiles
+// at install time and needs python3/make/g++. If it isn't usable, fleetview still works — attaching
+// falls back to handing the terminal over the old way, which costs the detach chord and
+// quick-switch but not the tool. A hard import would instead make fleetview fail to start at all on a
+// machine where everything else about it is fine.
+// Typed off node-pty's own shipped declarations rather than left loose: the module may be absent at
+// runtime (an unbuildable native addon), which is what the null and the catch are for — not a lack
+// of types.
+let pty: typeof import('node-pty') | null = null
+try {
+  pty = (await import('node-pty')).default
+} catch {
+  pty = null
+}
+import { spawnSync } from 'node:child_process'
+import { realpathSync, existsSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
+import { App } from './app.ts'
+import { launchDirectory } from './dispatch-target.ts'
+import { OpencodeClient } from './backends/opencode/client.ts'
+import { BACKEND_NAMES, DEFAULT_BACKEND, createBackends, createProcessBackends, defaultBackendName, fallbackBackend, isBackendName, resolveBackend } from './backends/index.ts'
+import { loadServer, saveServer, defaultServerFile, childEnv } from './registry.ts'
+import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, OPENCODE_MISSING, adoptServerCredential, makeEnsureServer, looksLikeOpencodeServer, readOpencodeService, startOpencodeService } from './backends/opencode/server-manager.ts'
+import type { EnsureServer, ProbeState } from './backends/opencode/server-manager.ts'
+import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
+import { fetchPullRequests } from './pull-requests.ts'
+import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cache.ts'
+import { noteExit } from './paths.ts'
+import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
+import { attachPty } from './pty-host.ts'
+import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
+import type { ParsedArgs } from './cli-args.ts'
+import type { AppAction, AttachOutcome, AttachSibling, Backend, ServerRef } from './types.ts'
+import type { SeenMap } from './seen-store.ts'
+import type { AttachEnd } from './pty-host.ts'
+
+// The three seams every command in this file is injected through, named once.
+//
+// `TerminalGate` is the render gate a child takes the terminal from: gated-stdout's Gate satisfies
+// it, and so does the three-method stub the attach tests hand over. `RenderHandle` is Ink's render
+// result, narrowed to the one method the reclaim path calls (and nullable, because the same tests
+// pass null). Both are structural on purpose — nothing here should require the real thing.
+export type TerminalGate = { open(prelude?: string): unknown; close(): unknown; write(text: string): unknown; dispose?: () => void }
+export type RenderHandle = { clear(): unknown } | null
+// The attach action as attachLoop takes it — AppAction's `enter` member without the tag, because the
+// tests drive the loop directly with just the identity.
+export type AttachRequest = { sessionId: string; worktree: string; backend?: string; siblings?: AttachSibling[] }
+
+// The dependency bags below are all written with method syntax rather than function-property syntax.
+// That makes TypeScript compare their parameters bivariantly, which is the whole point of an
+// injection seam: a test fake may legitimately declare narrower arguments (or return a partial
+// roster) than the real implementation it stands in for, without either side reaching for a cast.
+
+type RunServerDeps = {
+  serverFile: string
+  loadServerImpl?(file: string): ServerRef | null
+  isServerHealthyImpl?(server: ServerRef): Promise<boolean>
+  probeServerImpl?(server: ServerRef): Promise<ProbeState>
+  saveServerImpl?(file: string, server: ServerRef): unknown
+  identifyServer?(pid: number): { ok: boolean; reason?: string; command?: string }
+  processKill?(pid: number, signal?: string): unknown
+  pollMs?: number
+  log?(message: string): void
+  error?(message: string): void
+  env?: NodeJS.ProcessEnv
+  opencodeService?(): ServerRef | null
+  setExitCode?(code: number): void
+}
+
+// Read live from package.json (same as the header banner) rather than a hardcoded literal, so
+// `fleetview --version` can't drift from the published version the way a stale '0.0.0' did.
+const VERSION = createRequire(import.meta.url)('../package.json').version
+import { gatedStdout } from './gated-stdout.ts'
+import { MOUSE_OFF } from './ui/mouse.ts'
+import { DEFAULT_SERVER, runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, runAttach, runLogs, runStop, runRm } from './commands.ts'
+
+export function makePersistSeen({
+  seen,
+  saveSeen,
+  seenFile,
+}: {
+  seen: SeenMap
+  saveSeen(file: string, data: SeenMap): unknown
+  seenFile: string
+}) {
+  // merge onto the loop-iteration's read, never overwrite wholesale — a wholesale write
+  // would drop done-flags/watermarks for projects whose listSessions failed this run (offline).
+  // liveProjectKeys: projects that successfully listSessions'd this run — only their keys are
+  // eligible for pruning, so an offline project's watermarks survive untouched.
+  return (snap: SeenMap, liveProjectKeys: string[] = []) => {
+    const live = new Set(liveProjectKeys)
+    const base: SeenMap = {}
+    for (const [key, value] of Object.entries(seen)) {
+      if (!key.startsWith('/')) continue // v1 repoId key (e.g. 'sandbox-...') — v2 keys are always abs worktree paths, drop unconditionally
+      const projectKey = key.slice(0, key.lastIndexOf(':')) // session ids never contain ':'; worktrees may, so split on the last one
+      if (live.has(projectKey) && !(key in snap)) continue // project listed fresh; key vanished → session gone, prune it
+      base[key] = value
+    }
+    return saveSeen(seenFile, { ...base, ...snap })
+  }
+}
+
+// `fleetview server status` / `server stop`. Takes no ensureServer at all, and that is the point:
+// `status` answers about the world as it is, and `stop` on a server that isn't running has nothing
+// to do — both the opposite of ensureServer's job, so the dependency it would spawn through simply
+// isn't in scope here.
+export async function runServer(
+  args: ParsedArgs,
+  {
+    serverFile,
+    loadServerImpl = loadServer,
+    isServerHealthyImpl = isServerHealthy,
+    // Tri-state form of the same probe, defaulted off isServerHealthyImpl the way makeEnsureServer
+    // defaults its own — existing callers and tests that inject only the boolean keep working, and
+    // main() passes the real probeServer so the 401-vs-dead difference is visible in production.
+    probeServerImpl = async (s: ServerRef) => ((await isServerHealthyImpl(s)) ? 'healthy' : 'unreachable'),
+    saveServerImpl = saveServer,
+    identifyServer = looksLikeOpencodeServer,
+    processKill = process.kill,
+    pollMs = 250,
+    log = console.log,
+    error = console.error,
+    env = process.env,
+    opencodeService = () => null,
+    setExitCode = (code: number) => {
+      process.exitCode = code
+    },
+  }: RunServerDeps,
+) {
+  // H1: the same adoption makeEnsureServer does, for the same reason — the probe authenticates
+  // through authHeader(), which reads the env var and nothing else, and a password fleetview
+  // generated lives only in server.json. Without it `server status` reports fleetview's own server
+  // dead and `server stop` no-ops before reaching the kill. No isAuthEnforced here: nothing below
+  // sends a credential except probes, which present one only to a listener that answered 401.
+  const loaded = loadServerImpl(serverFile) ?? DEFAULT_SERVER
+  const { state, server, credential } = await adoptServerCredential(loaded, {
+    probe: probeServerImpl,
+    isOwnServer: (s) => Boolean(s.pid) && identifyServer(s.pid!).ok,
+    serverFile,
+    saveServerImpl,
+    env,
+  })
+  // A status check that rewrites server.json says so: the burn is also the only sign of a squatter.
+  if (credential === 'rejected' && loaded.password) error(`the listener on :${server.port} rejected the saved password; removed it from ${serverFile}`)
+  if (credential === 'stranger' && loaded.password) error(`the listener on :${server.port} is not verifiably fleetview's server (it was not shown the saved password); removed it from ${serverFile}`)
+  const healthy = state === 'healthy'
+  if (args.serverAction === 'status') {
+    log(`host     ${server.host}`)
+    log(`port     ${server.port}`)
+    log(`pid      ${server.pid ?? 'unknown'}`)
+    log(`healthy  ${healthy ? 'yes' : 'no'}`)
+    // On opencode 2.x the roster uses opencode's background service while it runs, not this server.
+    const service = opencodeService()
+    if (service) log(`service  http://${service.host}:${service.port} (opencode's background service, pid ${service.pid}; in use while it runs, \`opencode service stop\` stops it)`)
+    setExitCode(healthy ? 0 : 1)
+    return
+  }
+  // stop: sessions live server-side in opencode — stopping the server stops every stream until
+  // something starts one again (fleetview will, on next launch). Refuse only when there is
+  // nothing to act on.
+  // #165: not answering is not the same as not running. A server fleetview spawned but can't speak
+  // to (an opencode whose API it doesn't understand, a wedged boot) is still a live `opencode serve`
+  // at the recorded pid, and this command is the only fleetview way to get rid of it. The identity
+  // check below is what keeps a recycled pid safe, so it gates this path too.
+  if (!healthy && (!server.pid || !identifyServer(server.pid).ok)) return log('server is not running — nothing to stop')
+  if (!server.pid) {
+    error('server is healthy but its pid is unknown (not spawned by fleetview) — stop it where it was started')
+    setExitCode(1)
+    return
+  }
+  const identity = identifyServer(server.pid)
+  if (!identity.ok) {
+    error(
+      `pid ${server.pid} is not an opencode server (${identity.reason}) — refusing to signal it. Something is answering on :${server.port}; stop it where it was started.`,
+    )
+    setExitCode(1)
+    return
+  }
+  try {
+    processKill(server.pid, 'SIGTERM')
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException
+    error(`couldn't signal pid ${server.pid}: ${err.code ?? err.message}`)
+    setExitCode(1)
+    return
+  }
+  // Verify it actually died rather than reporting the signal as the deed. A server that never
+  // answered can't be watched going quiet, so that one is watched by its pid instead.
+  const pid = server.pid
+  const alive = healthy ? () => isServerHealthyImpl(server) : async () => identifyServer(pid).ok
+  for (let i = 0; i < 20 && (await alive()); i++) await new Promise((r) => setTimeout(r, pollMs))
+  const still = await alive()
+  log(still ? 'signalled, but the server is still answering — check it manually' : `stopped opencode server on :${server.port}`)
+  setExitCode(still ? 1 : 0)
+}
+
+export async function main() {
+  const parsed = parseArgs(process.argv.slice(2))
+  if ('error' in parsed) {
+    console.error(`${parsed.error}\n\n${USAGE}`)
+    process.exitCode = 1
+    return
+  }
+  // Said once, at roster startup (the only path that attaches through node-pty), because a broken
+  // native build is an install problem and the raw ESM import stack it used to surface as named
+  // nothing the user could act on. Not for --version/--json/status: their output stays clean.
+  if (!pty && parsed.command === 'ui') console.error('node-pty failed to load, so attach falls back to a plain terminal handover. macOS uses prebuilt binaries: reinstall fleetview. Linux builds it at install: reinstall with python3, make and a C++ compiler (g++) present.')
+  // #107: relative `--cwd` becomes absolute here, between parsing and doing, so every consumer
+  // below (listSessions, rosterLoop, runBg) compares the same absolute path.
+  const args = resolveCwd(parsed)
+  // opencode 2.x reads OPENCODE_PASSWORD before OPENCODE_SERVER_PASSWORD; 1.x and fleetview's own
+  // requests read only the latter. Aliasing it here keeps server, client and attach on one password
+  // instead of fleetview minting a second one the 2.x child would ignore (a 401 on every request).
+  // ponytail: both set to different values is left alone; a 2.x server then 401s fleetview.
+  if (process.env.OPENCODE_PASSWORD && !process.env.OPENCODE_SERVER_PASSWORD) process.env.OPENCODE_SERVER_PASSWORD = process.env.OPENCODE_PASSWORD
+  const serverFile = defaultServerFile()
+  const ensureServerForCommands = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService })
+
+  if (args.command === 'help') return console.log(USAGE)
+  if (args.command === 'version') return console.log(VERSION)
+
+  if (args.command === 'bg') return runBg(args, { ensureServer: ensureServerForCommands, serverFile })
+  if (args.command === 'add') return runAdd(args, { ensureServer: ensureServerForCommands, serverFile })
+  if (args.command === 'answer') return runAnswer(args, { ensureServer: ensureServerForCommands, serverFile })
+  if (args.command === 'watch') return runWatch(args, { ensureServer: ensureServerForCommands, serverFile })
+  // No ensureServer passed on purpose — `server` is the one command that must never spawn one.
+  if (args.command === 'server') return runServer(args, { serverFile, probeServerImpl: probeServer, opencodeService: readOpencodeService })
+  // These act on every backend: opencode through the server, claude and copilot through their
+  // adapters, so they still work for those two when opencode is missing or down.
+  const all = { ensureServer: ensureServerForCommands, serverFile, backends: createProcessBackends() }
+  if (args.command === 'status') return runStatus(args, all)
+  if (args.command === 'ls') return listSessions(args, ensureServerForCommands, serverFile, { backends: all.backends })
+  if (args.command === 'attach') return runAttach(args, all)
+  if (args.command === 'logs') return runLogs(args, all)
+  if (args.command === 'stop') return runStop(args, all)
+  if (args.command === 'rm') return runRm(args, all)
+
+  // --model / --agent given to the bare command set the defaults every dispatch from this run
+  // inherits (agent view seeds them the same way when the view opens). Validate --model here, before
+  // taking over the screen, so a typo is a plain stderr line rather than a silent wrong model.
+  let launchModel = null
+  if (args.model) {
+    launchModel = parseModel(args.model)
+    if (!launchModel) {
+      console.error('fleetview: --model wants <provider>/<model>')
+      process.exitCode = 1
+      return
+    }
+  }
+  // A `--backend` the user typed this run is rejected loudly, the way `--model` is: they are looking
+  // at the terminal, and a silent fallback to opencode would dispatch onto the wrong CLI. The
+  // environment default is the opposite case and falls back quietly — see defaultBackendName.
+  if (args.backend !== undefined && !isBackendName(args.backend)) {
+    console.error(`fleetview: --backend wants one of ${BACKEND_NAMES.join(', ')}`)
+    process.exitCode = 1
+    return
+  }
+  return runRoster(args, serverFile, {
+    launchModel,
+    launchAgent: args.agent ?? null,
+    launchBackend: args.backend ?? defaultBackendName(),
+  })
+}
+
+type Launch = { launchModel?: { providerID: string; id: string } | null; launchAgent?: string | null; launchBackend?: string }
+
+// A child killed with child.kill() never gets to put back the input modes it turned on, and every
+// one of them keeps sending fleetview bytes it never asked for: focus reporting answers a window
+// focus change with ESC[I / ESC[O, bracketed paste wraps pastes in ESC[200~ … ESC[201~, application
+// cursor keys re-spell the arrows, and modifyOtherKeys / kitty keyboard re-spell everything else.
+// Those sequences arrive fragmented often enough that their printable tails land in the dispatch
+// input as phantom characters (#20). Reclaiming the terminal means reclaiming its modes, so reset
+// the ones an attached TUI plausibly set — a terminal ignores a reset for a mode it never had on.
+// Declared above runRoster because RESTORE_SCREEN needs it too (#57).
+export const RESET_INPUT_MODES = '\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[>4;0m\x1b[<u'
+
+// What the exit/signal path puts back. Mouse-off belongs here: a crash must never leave the user's
+// shell interpreting clicks. `?25h` too: the crash path must never leave the user's shell without a
+// cursor now that the gate hides it while fleetview owns the terminal. And RESET_INPUT_MODES (#57):
+// a signal or crash while attached is exactly the case that constant exists for, yet it used to be
+// written only on the clean resume path (reclaimTerminal) — leaving bracketed paste, focus
+// reporting, DECCKM and the kitty stack on in the shell fleetview hands back.
+export const RESTORE_SCREEN = `${MOUSE_OFF}${RESET_INPUT_MODES}\x1b[?25h\x1b[?1049l`
+
+// ensureServer's warn/notice lines for the roster. Until start(), the screen is the normal one and
+// they print. After it, a line on stderr lands under the alternate screen (or in an attached
+// session) and is lost, so each goes to the roster's notice line, held in `queued` until a roster is
+// mounted, and to exit.log, which keeps the whole text through a cut notice line or a crash.
+export function makeRosterNotices({ log = noteExit }: { log?: (line: string) => void } = {}) {
+  const notices: { show: ((message: string) => void) | null; queued: string[] } = { show: null, queued: [] }
+  let toRoster = false
+  const sink = (print: (...args: unknown[]) => void) => (...args: unknown[]) => {
+    if (!toRoster) return print(...args)
+    const message = args.join(' ')
+    log(message)
+    if (notices.show) notices.show(message)
+    else notices.queued.push(message)
+  }
+  return { notices, sink, start: () => { toRoster = true }, leftovers: () => notices.queued.splice(0) }
+}
+
+async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = {}) {
+  const rosterFile = defaultRosterFile()
+  const routed = makeRosterNotices()
+  const { notices, sink } = routed
+  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService, warn: sink(console.warn), notice: sink(console.error) })
+  // The first connect runs on the normal screen, before the alternate one goes up: a cold opencode
+  // boot or a fallback-port walk can take many seconds, which used to be a blank alternate screen,
+  // and any warning ensureServer prints stays readable instead of vanishing with that screen. The
+  // status line only appears when the connect is slow enough to notice.
+  const slow = process.stdout.isTTY ? setTimeout(() => process.stderr.write('fleetview: starting the opencode server…\n'), 300) : undefined
+  const first = await ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER).finally(() => clearTimeout(slow))
+
+  // The roster owns the whole screen (alternate buffer), like every full-screen TUI: no shell
+  // scrollback bleeding above the header, and quitting restores the terminal exactly as it was.
+  // Only interactive mode — `fleetview ls` and friends print to the normal buffer. The `exit` handler
+  // covers quit, crash, and process.exit alike; SIGTERM/SIGHUP/SIGINT get handlers that restore the
+  // screen before re-raising (Node kills the process without it otherwise). Skipped when stdout isn't a TTY so
+  // piping fleetview's output somewhere doesn't emit escape garbage.
+  const tty = process.stdout.isTTY
+  const restoreScreen = () => process.stdout.write(RESTORE_SCREEN)
+  if (tty) {
+    process.stdout.write('\x1b[?1049h')
+    process.on('exit', restoreScreen)
+    // SIGINT too: an external `kill -INT` (not the in-TUI ctrl+c, which Ink reads as a raw-mode
+    // keypress and never as a signal) otherwise takes the default disposition, skipping the `exit`
+    // handler and leaving the alt screen up with mouse reporting on and the cursor hidden.
+    for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) {
+      const handler = () => {
+        // The tty is often already gone here (a dropped SSH session HUPs its process group), so the
+        // log file is the only reader left — and it is what tells a user whose terminal vanished
+        // mid-session that fleetview was killed rather than that it crashed.
+        noteExit(`exited on ${sig}`)
+        // Re-raised rather than process.exit(1), as pty-host.ts does: the default disposition makes
+        // the exit status say "killed by <sig>" to a parent's wait(). That skips `exit` handlers, so
+        // the screen is restored here, once. Only this handler comes off — other subsystems' stay.
+        restoreScreen()
+        // Ink's own signal-exit handler still runs on the re-raise and unmounts with a final frame,
+        // which would land on the normal screen just restored, in the user's shell. Nothing written
+        // after the restore is wanted, so stdout goes quiet for the last moments of the process.
+        process.stdout.write = (() => true) as typeof process.stdout.write
+        process.removeListener('exit', restoreScreen)
+        process.removeListener(sig, handler)
+        process.kill(process.pid, sig)
+      }
+      process.on(sig, handler)
+    }
+    // A crash used to leave no trace at all: node writes the stack to stderr while the alternate
+    // screen is still up, then the `exit` handler above switches back to the normal buffer and the
+    // whole alt-screen page — stack included — goes with it. What the user sees is a shell prompt
+    // and no reason. Restore the screen FIRST, then print, and keep a copy on disk.
+    for (const event of ['uncaughtException', 'unhandledRejection'])
+      process.on(event, (thrown: unknown) => {
+        restoreScreen()
+        process.removeListener('exit', restoreScreen)
+        const detail = thrown instanceof Error ? (thrown.stack ?? thrown.message) : String(thrown)
+        noteExit(`${event}: ${detail.split('\n')[0]}`)
+        console.error(`fleetview crashed (${event}):\n${detail}`)
+        process.exit(1)
+      })
+  }
+
+  routed.start()
+  try {
+    await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first, notices })
+  } finally {
+    if (tty) {
+      restoreScreen()
+      process.removeListener('exit', restoreScreen)
+    }
+    // Lines no roster got to show (a quit straight after a remount) still reach the user.
+    for (const message of routed.leftovers()) console.error(message)
+  }
+}
+
+async function rosterLoop(
+  args: ParsedArgs,
+  {
+    rosterFile,
+    ensureServer,
+    serverFile,
+    launch = {},
+    first,
+    notices,
+  }: { rosterFile: string; ensureServer: EnsureServer; serverFile: string; launch?: Launch; first?: Awaited<ReturnType<EnsureServer>>; notices?: { show: ((message: string) => void) | null; queued: string[] } },
+) {
+  // `first` is runRoster's pre-alt-screen connect; every later iteration connects again here.
+  let pending = first
+  for (;;) {
+    // server.json is re-read each iteration — a reconnect action means it now points at a new port
+    const r = pending ?? (await ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER))
+    pending = undefined
+    // M7: no opencode on PATH is not the end of the roster when claude or copilot is installed. The
+    // registry is built without opencode (App reads that absence as "run without it"), and a launch
+    // backend of opencode falls back to the first installed CLI. null: none of the three is
+    // installed, and the roster keeps its missing screen.
+    const local = r.reason === OPENCODE_MISSING ? fallbackBackend(launch.launchBackend ?? DEFAULT_BACKEND) : null
+    const client = new OpencodeClient(`http://${r.server.host}:${r.server.port}`)
+    // Every adapter, not just the one being dispatched onto: the roster can hold rows from more than
+    // one backend at once, so attach and the key handlers have to be able to reach any of them.
+    const backends: Record<string, Backend> = local ? createBackends() : createBackends({ server: r.server, client })
+    const seen = loadSeen(defaultSeenFile()) // re-read each iteration so post-attach re-mounts see fresh state
+    const roster = loadRoster(rosterFile) // re-read each iteration so post-attach re-mounts see fresh membership
+    // Ink renders into a gate fleetview can close, so an attached session owns the terminal without
+    // fleetview having to unmount — which is what keeps every SSE stream alive while you're attached.
+    // Mouse mode breaks native terminal text selection (hold Shift to select), so FLEETVIEW_NO_MOUSE=1
+    // opts out entirely.
+    const out = gatedStdout(process.stdout, {
+      mouse: process.stdout.isTTY && process.env.FLEETVIEW_NO_MOUSE !== '1',
+      cursor: process.stdout.isTTY,
+      // Extended key reporting, so ⇧⏎ reaches the dispatch input as its own key (gated-stdout.ts).
+      keys: process.stdout.isTTY,
+    })
+    // `settle`, not `resolve`: node:path's `resolve` is in scope and the `--cwd` line below needs it.
+    // Naming the executor's callback `resolve` shadowed it, so `--cwd` silently handed App
+    // `undefined` and settled this promise with the path instead of the action.
+    const action = await new Promise<AppAction>((settle) => {
+      let attaching = false
+      let inFlight: Promise<AttachOutcome | undefined> | null = null
+      const instance = render(
+        React.createElement(App, {
+          server: r.server,
+          client,
+          ensureServerImpl: () => ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER, { mounted: true }),
+          serverReady: r.ok || local !== null,
+          serverFailReason: r.reason,
+          notices,
+          seen,
+          persistSeen: makePersistSeen({ seen, saveSeen, seenFile: defaultSeenFile() }),
+          // Shared across instances (pr-cache.ts): one gh call per repository per PR_POLL_MS, however
+          // many fleetviews are open.
+          fetchPullRequestsImpl: makeSharedPullRequests({ file: defaultPrCacheFile(), ttlMs: PR_POLL_MS, fetch: fetchPullRequests }),
+          roster,
+          // `--cwd` is what makes the dispatch target predictable: App's pickTarget prefers the
+          // launch directory, and without this it can only ever be wherever fleetview was started.
+          // Resolved, like `bg` does: `--cwd .` (documented as working) reached pickTarget as the
+          // literal ".", which matches no project directory, so the dispatch target fell back to
+          // whatever the roster happened to list first.
+          cwd: args.cwd ? resolve(args.cwd) : process.cwd(),
+          // The same directory as a target opencode need not know yet: its git repository, or the
+          // directory itself when --cwd named it. See launchDirectory in dispatch-target.ts.
+          launchDir: launchDirectory(args.cwd ? resolve(args.cwd) : process.cwd(), { explicit: Boolean(args.cwd) }),
+          // --model / --agent from the launch command: the dispatch model and default subagent every
+          // session started this run inherits, until /model or an @agent prefix overrides one.
+          initialModel: launch.launchModel ?? null,
+          initialAgent: launch.launchAgent ?? null,
+          // --backend / FLEETVIEW_BACKEND: which CLI an unprefixed dispatch runs on, and the one
+          // non-opencode backend (if any) the roster streams from the moment it opens.
+          backends,
+          initialBackend: local ?? launch.launchBackend ?? DEFAULT_BACKEND,
+          // Opt out of per-session worktree isolation (agent view's bgIsolation:"none"). Isolation
+          // is the safe default; this is for a single-session flow or a build that needs the checkout.
+          isolate: process.env.FLEETVIEW_NO_ISOLATE !== '1',
+          // Merge-on-write, not a wholesale rewrite: App's snapshot is this iteration's read, and
+          // a `fleetview bg` append from another terminal must survive the next pin/collapse/clean.
+          persistRoster: makePersistRoster({ roster, file: rosterFile }),
+          onAction: (a: AppAction) => {
+            // "Ctrl+G opens the dispatch prompt in $VISUAL or $EDITOR." Same terminal handover as
+            // attach — close the render gate, let the editor own the tty, reopen and repaint —
+            // because an editor drawing over a live Ink frame corrupts both.
+            if (a.type === 'edit') return editPrompt(a.text, out, instance)
+            if (a.type !== 'enter') {
+              settle(a)
+              instance.unmount()
+              return
+            }
+            // Attach in place. fleetview stays mounted the whole time: its streams keep running, and
+            // detaching drops straight back to a live roster instead of a fresh boot.
+            //
+            // The promise MUST be returned: it is how App knows an attach host exists, and it is
+            // what it awaits to suspend its input and rendering for the duration. Without it App
+            // falls back to unmounting, which is the behaviour this whole phase replaced.
+            // Return the in-flight attachment rather than an already-resolved promise: resolving
+            // immediately would make App clear `attached` and hand stdin back to Ink while the PTY
+            // child is still running, so both would read the same keystrokes.
+            if (attaching) return inFlight
+            attaching = true
+            inFlight = attachLoop(a, out, instance, backends).finally(() => { attaching = false })
+            return inFlight
+          },
+        }),
+        // Ctrl+C clears the dispatch input before it quits, so Ink must not intercept it.
+        // The one unavoidable cast in this file, and it is a boundary fact rather than a shortcut:
+        // Ink types `stdout` as `NodeJS.WritableStream`, while `out` is deliberately a structural
+        // stand-in for one (gated-stdout's Gate — write/columns/rows/isTTY/resize plus the
+        // open/close gate Ink knows nothing about). Widening the gate to a whole WritableStream
+        // would mean implementing end/writable/pipe-side methods nothing calls.
+        { exitOnCtrlC: false, stdout: out as any },
+      )
+    })
+    out.dispose?.() // drop this gate's stdout listener before the next iteration builds another
+    if (action.type === 'quit') break
+    if (action.type === 'reconnect') continue // server.json now points at the fallback port; next loop picks it up
+  }
+}
+
+// Taking the terminal back from a child that owned it — an attached session, or $EDITOR — is three
+// steps, and the order matters.
+//
+// 1. Reopen the gate. That also re-arms mouse reporting and re-hides the cursor the child showed.
+// 2. `instance.clear()`. Ink erases the frame it thinks it last wrote and forgets it, so the next
+//    render draws in full even when unchanged (ink 8: build/ink.js clear() zeroes
+//    lastOutputHeight, and onRender then drops lastOutputToRender). Both are pure bookkeeping
+//    here: nothing of Ink's survived the child.
+// 3. Wipe the screen. This is the part that was missing, and without it the roster comes back
+//    wrong even though Ink does repaint. Ink's repaint is written RELATIVE to wherever the cursor
+//    happens to be: eraseLines(n) for the n lines it believes it last wrote, then the frame. The
+//    child painted the whole screen and left the cursor somewhere arbitrary, so the roster lands
+//    in the middle of the session's leftovers and erases only its own height. The fragments sit
+//    there until some later frame's erase happens to cover them — which is the reported "press any
+//    key and it fixes itself" (#5). Clearing also parks the cursor at home, so Ink's next frame
+//    lands at the top of a blank screen, the same place Ink puts one when it clears the terminal
+//    itself. It goes through the gate rather than round it, so a clear can never reach a terminal
+//    some other child already owns.
+//
+// The repaint does not need forcing on top of this: Ink 8 redraws the first frame after clear()
+// unconditionally (above), and App renders null for the whole attachment (`if (attached) return
+// null`) and the roster the instant it ends, so that frame is the roster. Step 3 is still needed:
+// clear()'s erase is cursor-relative (build/log-update.js buildEraseFrame), and ink 8's
+// scrollback fix (#994) only changed Ink's own full-clear path, not this one. Ink has a public useApp().suspendTerminal() that does all of the above, but it is callable only
+// from inside the tree and it also takes over the stdin handoff that pty-host owns — not a trade
+// worth making for a screen clear.
+const CLEAR_SCREEN = '\x1b[2J\x1b[3J\x1b[H'
+
+// The reset rides in on open() rather than being written after it: it pops the kitty keyboard
+// stack, and open() is what pushes fleetview's own flag back. Written after, it would pop that fresh
+// push rather than whatever a killed child left, and ⇧⏎ would stop arriving as its own key after
+// the first attach or editor handover.
+function reclaimTerminal(out: TerminalGate, instance: RenderHandle) {
+  out.open(RESET_INPUT_MODES)
+  instance?.clear()
+  out.write(CLEAR_SCREEN)
+}
+
+// Hands the prompt to $VISUAL/$EDITOR through a temp file and returns whatever comes back. Resolves
+// to undefined when there is no editor configured or it failed, which App reads as "leave the
+// prompt alone" — losing a half-written prompt to a missing $EDITOR would be a poor trade.
+export async function editPrompt(text: string, out: TerminalGate, instance: RenderHandle) {
+  const editor = process.env.VISUAL || process.env.EDITOR
+  if (!editor) return undefined
+  // A private 0o700 dir, not a predictable /tmp/fleetview-prompt-<pid>.txt. writeFileSync's mode only
+  // applies on creation and follows symlinks, so a guessable path in a world-writable /tmp let an
+  // attacker pre-create a symlink and turn this into a write-through / read-back of an arbitrary file.
+  // mkdtempSync makes a fresh unguessable dir owned by this user; the file inside can't be pre-staged.
+  const dir = mkdtempSync(join(tmpdir(), 'fleetview-'))
+  const file = join(dir, 'prompt.txt')
+  try {
+    writeFileSync(file, text ?? '', { mode: 0o600 })
+    out.close()
+    // `sh -c` so EDITOR can carry flags, which is normal ("code -w", "emacsclient -nw").
+    const result = spawnSync('sh', ['-c', `${editor} "$1"`, 'sh', file], { stdio: 'inherit' })
+    reclaimTerminal(out, instance)
+    if (result.error || result.status !== 0) return undefined
+    // Editors add a trailing newline; a prompt should not end in one.
+    return readFileSync(file, 'utf8').replace(/\n+$/, '')
+  } catch {
+    reclaimTerminal(out, instance)
+    return undefined
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // never written, or already gone
+    }
+  }
+}
+
+// An attach that dies instantly without drawing anything leaves the user staring at the roster
+// wondering whether the keypress registered. The usual cause is a session whose directory is gone —
+// a removed git worktree — which makes `opencode attach --dir` exit 1 silently.
+function describeExit(reason: AttachEnd, target: { worktree: string; backend?: string }) {
+  // Only the exit member carries a message — it is set by attachLoop's own catch for a child that
+  // never started — so the `type` test is what the untyped read was already relying on.
+  if (reason.type === 'exit' && reason.message) return { message: reason.message }
+  // `ms` matters: a session attached for ten minutes that then exits non-zero is opencode's
+  // business, not a failure to attach. Only an instant, silent death is worth reporting.
+  if (reason.type === 'exit' && reason.drewNothing && reason.exitCode !== 0 && reason.ms < 2000) {
+    return existsSync(target.worktree)
+      ? { message: `couldn't attach (${target.backend ?? DEFAULT_BACKEND} exited ${reason.exitCode})` }
+      : { message: `couldn't attach: ${target.worktree} no longer exists` }
+  }
+  return undefined
+}
+
+// Attaches, and keeps attaching while the user quick-switches with Alt+1..9. `switch` carries the
+// index of the session to move to, resolved against whatever fleetview last published.
+// The argv comes from the backend rather than being spelled out here: it is the one piece of the
+// attach path that is specific to what's on the other end (`opencode attach` vs `<tool> --resume`).
+export async function attachLoop(action: AttachRequest, out: TerminalGate, instance: RenderHandle, backends: Record<string, Backend>) {
+  // Which adapter spells the argv. The row says which backend it belongs to; an older action (or an
+  // opencode row, which carries nothing) falls back to opencode, so this can only ever add cases.
+  // The cwd the pty host uses is the session's directory either way, which is what `claude --resume`
+  // needs to find the session at all — copilot names it a second time with its own `-C`.
+  const backendFor = (target: AttachRequest): Backend => resolveBackend(backends, target.backend)
+  // A process-backed child gets the scoped env the dispatch path already uses: it must not inherit
+  // the opencode server password (an attached `claude --resume` runs the same attacker-influenced
+  // history with the same tool access as a dispatch) nor this process's Claude Code session
+  // markers, which silently turn transcript saving off in the child. opencode's attach is excluded:
+  // it authenticates with that password. Both the pty and the no-pty paths spawn through this.
+  const envFor = (target: AttachRequest) => ((target.backend ?? DEFAULT_BACKEND) === DEFAULT_BACKEND ? process.env : childEnv())
+  // Without a working PTY there is no way to sit between the terminal and opencode, so fleetview hands
+  // the terminal over wholesale and waits. Streams stop for the duration, exactly as they did
+  // before the resident host existed; detaching means exiting opencode.
+  // A refusal from the backend (STILL_WORKING while its headless run is alive, a malformed id) is
+  // reported on the roster rather than spawned.
+  const argvFor = (target: AttachRequest): string[] | { message: string } => {
+    try {
+      return backendFor(target).attach({ id: target.sessionId, directory: target.worktree })
+    } catch (error) {
+      return { message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  if (!pty) {
+    const spelled = argvFor(action)
+    if (!Array.isArray(spelled)) return spelled
+    out.close()
+    const [command, ...argv] = spelled
+    // cwd matches the pty path below: a process-backed resume is cwd-scoped, so without it
+    // `claude --resume` fails "No conversation found" from fleetview's directory.
+    const result = spawnSync(command, argv, { stdio: 'inherit', cwd: action.worktree, env: envFor(action) })
+    reclaimTerminal(out, instance)
+    return result.error ? { message: `couldn't launch ${action.backend ?? DEFAULT_BACKEND}: ${result.error.message}` } : undefined
+  }
+  let target = action
+  for (;;) {
+    const spelled = argvFor(target)
+    if (!Array.isArray(spelled)) return spelled
+    const [command, ...argv] = spelled
+    const reason: AttachEnd = await attachPty({
+      command,
+      args: argv,
+      cwd: target.worktree,
+      spawn: pty.spawn,
+      env: envFor(target),
+      // Detaching mid-turn kills a process-backed child's in-flight work, so claude/copilot get the
+      // double-press guard. opencode sessions live on the server — detach loses nothing there.
+      busyDetachGuard: (target.backend ?? DEFAULT_BACKEND) !== DEFAULT_BACKEND,
+      onSuspend: () => out.close(),
+      // Every end of an attachment lands here, including an Alt+1..9 switch on its way to the next
+      // child: reclaiming and re-clearing between two children costs one wipe the next child paints
+      // straight over.
+      onResume: () => reclaimTerminal(out, instance),
+    }).catch((error) => {
+      reclaimTerminal(out, instance)
+      return { type: 'exit', exitCode: 1, drewNothing: true, ms: 0, message: `couldn't launch ${target.backend ?? DEFAULT_BACKEND}: ${error.message}` }
+    })
+    // A detach is reported back to App with which session was left behind: the roster shows the
+    // "moved to the background" notice on that row, and Esc can re-open it later. A CLEAN exit of
+    // an opencode attach counts too: the recommended `app_exit: left` keybind ends the attach
+    // client (fleetview sees 'exit', not a chord), yet the session keeps running on the server —
+    // exactly "moved to the background". A dirty or instant exit stays an exit, so real attach
+    // failures still surface through describeExit.
+    const backgroundedCleanly =
+      reason.type === 'detach' ||
+      (reason.type === 'exit' && (target.backend ?? DEFAULT_BACKEND) === DEFAULT_BACKEND && reason.exitCode === 0 && !reason.drewNothing)
+    if (backgroundedCleanly)
+      return { detached: true, sessionId: target.sessionId, worktree: target.worktree, ...(target.backend ? { backend: target.backend } : {}) }
+    if (reason.type !== 'switch') return describeExit(reason, target)
+    // Alt+N for a row that isn't there must not end the attachment: the chord already killed the
+    // viewer, so returning here would dump the user back to the roster with no explanation.
+    // Re-attach the same session instead.
+    const next = action.siblings?.[reason.index]
+    // The sibling's own backend, not the one currently attached: Alt+N can cross from an opencode row
+    // to a claude one, and re-using this loop's argv there would resume nothing.
+    if (next) target = { ...target, sessionId: next.id, worktree: next.projectKey, backend: next.backend ?? DEFAULT_BACKEND }
+  }
+}
+
+// only run main when executed as a binary, not when imported by tests.
+// realpath argv[1] before comparing: node resolves the ESM main module's
+// symlinks for import.meta.url, but argv[1] stays the symlink (e.g. npm link).
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  main().catch((e) => {
+    console.error(e.message)
+    process.exit(1)
+  })
+}

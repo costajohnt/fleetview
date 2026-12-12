@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # release.yml runs this whole workflow as a `needs:` gate, so a tag can't publish a commit that
+  # never passed it.
+  workflow_call:
+
+# Read-only token, and checkout drops it from .git/config: nothing here pushes or comments.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both platforms on both events. This used to be main-only for macOS, because macOS bills
+        # at 10x Linux and the repo was private. The repo is public now and Actions on public repos
+        # run free, so the reason is gone — and it had a real cost: a test that only flaked under
+        # macOS timing reached main, because the PR that introduced it was never run there. A
+        # required status check is only worth as much as the coverage behind it.
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      # Pinned to commit SHAs, not tags: `v4` is a moving pointer its owner can repoint, so a tag ref
+      # is a standing "run whatever this org publishes next" in a job that has our checkout. The
+      # trailing comment is the version the SHA was, kept for readability only.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      # The 0.2.0 breakage (ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING) only shows up when the
+      # package runs from under node_modules, so the artifact has to be packed, installed and run —
+      # building dist or running it in-tree would have stayed green through it.
+      # --version alone can't see a broken node-pty: the CLI only warns and still exits 0, and with
+      # node-pty optional a failed native build no longer fails the install either. So the smoke also
+      # loads node-pty from the installed tree and runs a child under a real pty.
+      - name: Pack-and-install smoke
+        run: |
+          npm pack
+          npm i ./fleetview-*.tgz --prefix "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/node_modules/.bin/fleetview" --version
+          cd "$RUNNER_TEMP/smoke"
+          node -e "import('node-pty').then((p) => new Promise((ok, fail) => p.spawn('/bin/sh', ['-c', 'exit 0'], {}).onExit(({ exitCode }) => (exitCode === 0 ? ok() : fail(new Error('pty child exited ' + exitCode)))))).then(() => console.log('node-pty ok'), (e) => { console.error(e); process.exit(1) })"
+      # The roster itself, from the installed artifact: the smoke in test/roster-smoke.test.ts runs
+      # bare `fleetview` under a pty, quits it and SIGTERMs it, here against the tarball's bin.
+      - name: Installed roster smoke
+        run: FLEETVIEW_SMOKE_BIN="$RUNNER_TEMP/smoke/node_modules/.bin/fleetview" npx vitest run test/roster-smoke.test.ts
+      # npm 11 only warns about unreviewed install scripts today and says a future release will block
+      # them, which would cost Linux its node-pty build and fleetview its spawn-helper chmod. This is
+      # that future: strict mode with exactly the allow list the README tells users to pass. Global
+      # (-g) because --allow-scripts is an error on a project-scoped install. Users name the package
+      # (`fleetview`); a local tarball only matches by its file: spec.
+      - name: Strict allow-scripts install smoke
+        run: |
+          mkdir -p "$RUNNER_TEMP/strict/lib"
+          npm i -g ./fleetview-*.tgz --prefix "$RUNNER_TEMP/strict" --strict-allow-scripts \
+            --allow-scripts="node-pty,file:$(ls "$PWD"/fleetview-*.tgz)"
+          "$RUNNER_TEMP/strict/bin/fleetview" --version
+          cd "$RUNNER_TEMP/strict/lib/node_modules/fleetview"
+          node -e "import('node-pty').then((p) => new Promise((ok, fail) => p.spawn('/bin/sh', ['-c', 'exit 0'], {}).onExit(({ exitCode }) => (exitCode === 0 ? ok() : fail(new Error('pty child exited ' + exitCode)))))).then(() => console.log('node-pty ok'), (e) => { console.error(e); process.exit(1) })"
+      # Visual regression: previews are committed; a UI change must update them in the same PR,
+      # which makes the change reviewable as a before/after diff.
+      - run: npm run preview && git diff --exit-code docs/previews
+      # Same contract for the README/site screenshots. `npm run shots` (no --shoot) rewrites only
+      # the HTML from the same components, so this catches a UI change that never made it into the
+      # committed images — the case that shipped a help.html a release behind its own key list.
+      # The PNGs are not checked: they need a Chrome binary and are not byte-reproducible across
+      # renderers, so the HTML is the reviewable artifact and the images are regenerated with it.
+      - run: npm run shots && git diff --exit-code docs/images/*.html
