@@ -85,7 +85,7 @@ export function useDiscovery({
   seen?: SeenMap
   server: ServerRef
   connectEventsImpl: typeof connectEvents
-  ensureServerImpl?: (server: ServerRef) => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
+  ensureServerImpl?: () => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
   onAction: (action: AppAction) => unknown
   exit: () => void
   projectPollMs: number
@@ -506,7 +506,9 @@ export function useDiscovery({
         try {
           // A caller that wired no recovery (a test harness) has nothing to try — the server stays
           // flagged down, which is exactly where calling a missing impl already landed.
-          const r = ensureServerImpl ? await ensureServerImpl(server) : null
+          // No argument: `server` may be the opencode service's record, which is not fleetview's to
+          // respawn from or to save (see AppProps.ensureServerImpl).
+          const r = ensureServerImpl ? await ensureServerImpl() : null
           if (cancelled) return
           if (!r?.ok) {
             setServerDown(true)
