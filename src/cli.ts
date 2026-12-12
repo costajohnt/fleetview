@@ -335,6 +335,10 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
         // the exit status say "killed by <sig>" to a parent's wait(). That skips `exit` handlers, so
         // the screen is restored here, once. Only this handler comes off — other subsystems' stay.
         restoreScreen()
+        // Ink's own signal-exit handler still runs on the re-raise and unmounts with a final frame,
+        // which would land on the normal screen just restored, in the user's shell. Nothing written
+        // after the restore is wanted, so stdout goes quiet for the last moments of the process.
+        process.stdout.write = (() => true) as typeof process.stdout.write
         process.removeListener('exit', restoreScreen)
         process.removeListener(sig, handler)
         process.kill(process.pid, sig)
@@ -417,7 +421,7 @@ async function rosterLoop(
         React.createElement(App, {
           server: r.server,
           client,
-          ensureServerImpl: () => ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER),
+          ensureServerImpl: () => ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER, { mounted: true }),
           serverReady: r.ok || local !== null,
           serverFailReason: r.reason,
           notices,

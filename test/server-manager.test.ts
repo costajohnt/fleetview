@@ -510,6 +510,15 @@ test('ensureServer keeps its own server when the user set a password', async () 
   expect(env.OPENCODE_SERVER_PASSWORD).toBe('user-pw')
 })
 
+test('a mounted roster\'s recovery never asks opencode to start its service (#259)', async () => {
+  const startService = vi.fn()
+  const ensure = makeEnsureServer(ensureDeps({ env: {}, opencodeService: () => null, startService }) as any)
+  expect((await ensure(own, { mounted: true })).server.port).toBe(4900)
+  expect(startService).not.toHaveBeenCalled()
+  await ensure(own) // the launch path still asks
+  expect(startService).toHaveBeenCalledOnce()
+})
+
 test('ensureServer asks opencode to start its service once, then falls back to its own server', async () => {
   const startService = vi.fn()
   const ensure = makeEnsureServer(ensureDeps({ env: {}, opencodeService: () => null, startService }) as any)

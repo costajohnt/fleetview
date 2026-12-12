@@ -198,3 +198,17 @@ test('the sweep reads the pid from disk, not a cached one another instance repla
   )
   expect(results).toHaveLength(0)
 })
+
+// #259 item 6: another fleetview resumed this session, so meta.json names a new, live pid. This
+// instance cached the first run's pid at dispatch; attach and prompt must see the live one.
+test('claude attach and prompt read the pid another instance wrote, not the cached one', async () => {
+  const runDir = join(tmp(), 'runs')
+  let sessionId = ''
+  const psImpl = (pid: number) => (pid === 9999 ? { startedAt: Date.now(), command: `claude --resume ${sessionId}` } : null)
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn(() => child(4242)) as any, psImpl })
+  const { id } = await b.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  sessionId = id
+  writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: 0 }), { mode: 0o600 })
+  expect(() => b.attach({ id, directory: '/repo/alpha' })).toThrow(STILL_WORKING)
+  await expect(b.prompt(id, 'more', '/repo/alpha')).rejects.toThrow(STILL_WORKING)
+})

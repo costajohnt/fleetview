@@ -82,7 +82,7 @@ export function useStopDelete({
   // and uncommitted changes (commit first)" only spares unpushed commits. opencode's DELETE enforces
   // none of this — it will remove a worktree holding uncommitted changes, and its branch, without
   // complaint — so the check has to happen here.
-  const removeWorktreeFor = async (projectKey: string, deletedId: string) => {
+  const removeWorktreeFor = async (projectKey: string, deletedId: string, deletedInGroup?: Set<string>) => {
     if (!isSandbox(parents, projectKey)) return
     const repo = parents.get(projectKey)
     // Only when it was the last session in that worktree. Adopting a second session into one is
@@ -92,7 +92,9 @@ export function useStopDelete({
     // down. `byProjectSessions` belongs to the render this keypress came from, so whether it has
     // already dropped the deleted row depends on whether React re-rendered during the await — and
     // a guard whose correctness turns on that is a guard waiting to break.
-    const remaining = (byProjectSessions.get(projectKey) ?? []).filter((s) => s.id !== deletedId).length
+    // Also exclude any sessions already deleted earlier in the same deleteGroup loop, since they
+    // are still present in the render snapshot but have already been removed.
+    const remaining = (byProjectSessions.get(projectKey) ?? []).filter((s) => s.id !== deletedId && !deletedInGroup?.has(s.id)).length
     if (remaining > 0) return
     // #112.4: this safety read is the last synchronous thing before the removal — callers await the
     // session delete first, and nothing async runs between here and removeWorktree — so a commit an
@@ -130,6 +132,9 @@ export function useStopDelete({
     }
     stopArm.current = null
     setNotice(null)
+    // Track which sessions have been deleted within this call so removeWorktreeFor can exclude
+    // them from the remaining count — they are still in the render snapshot but already gone.
+    const deletedInGroup = new Set<string>()
     // Sequential rather than parallel: each one may take its worktree with it, and the safety
     // check reads git state that the previous removal just changed.
     for (const row of rows) {
@@ -154,7 +159,8 @@ export function useStopDelete({
       try {
         await deleteRow(row)
         store.apply(row.projectKey, { type: 'session.deleted', properties: { info: { id: row.id } } })
-        await removeWorktreeFor(row.projectKey, row.id)
+        deletedInGroup.add(row.id)
+        await removeWorktreeFor(row.projectKey, row.id, deletedInGroup)
       } catch {
         updateRoster((prev) => withMember(prev, row.projectKey, row.id, member))
         setOfflineProjects((s) => new Set(s).add(row.projectKey))
