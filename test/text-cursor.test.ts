@@ -114,7 +114,7 @@ describe('move', () => {
     // line above the second one is that empty first line.
     expect(move({ text: '\nfoo', cursor: 0 }, 'up').cursor).toBe(0)
     expect(move({ text: '\nfoo', cursor: 3 }, 'up').cursor).toBe(0)
-    expect(move({ text: '\n\nfoo', cursor: 4 }, 'up').cursor).toBe(1)
+    expect(move({ text: '\n\nfoo', cursor: 1 }, 'up').cursor).toBe(0) // from the empty second line to the empty first
     expect(move({ text: 'ab\ncd', cursor: 4 }, 'down').cursor).toBe(5)
     expect(move({ text: 'single', cursor: 3 }, 'down').cursor).toBe(6)
   })
