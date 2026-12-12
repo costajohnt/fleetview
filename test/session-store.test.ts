@@ -170,6 +170,33 @@ test('setSessions with no seen entry stays idle', () => {
   expect(store.get('repoA', 's1').status).toBe('idle')
 })
 
+// #259 item 4: `seen` is the launch-time read. A bump after this mount already listed the session
+// (a ^r rename, say) is not a run that happened while fleetview was closed.
+test('a timestamp bump after the first listing of this mount does not infer a run', () => {
+  const store: any = createStore()
+  const seen = { 'repoA:s1': { updated: 5, hasRun: false } }
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], seen)
+  expect(store.get('repoA', 's1').status).toBe('idle')
+  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 10 } }], seen)
+  expect(store.get('repoA', 's1').status).toBe('idle')
+})
+
+// And the inference still works where it belongs: a record created before the first listing (a
+// roster restore or a process backend's first-sight frame) keeps both the flag and the bump.
+test('the first listing still infers a run from seen, even when the record already exists', () => {
+  const store: any = createStore()
+  store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+  store.apply('repoA', { type: 'session.status', properties: { sessionID: 's2', status: { type: 'idle' } } })
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }, { id: 's2', title: 'b', time: { updated: 10 } }], {
+    'repoA:s1': { updated: 5, hasRun: true },
+    'repoA:s2': { updated: 5, hasRun: false },
+  })
+  expect(store.get('repoA', 's1').hasRun).toBe(true)
+  expect(store.get('repoA', 's2').hasRun).toBe(true)
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], { 'repoA:s1': { updated: 5, hasRun: true } })
+  expect(store.get('repoA', 's1').hasRun).toBe(true)
+})
+
 test('snapshot returns updated+hasRun+stopped per key for round-tripping to seen-store', () => {
   const store: any = createStore()
   seed(store)
