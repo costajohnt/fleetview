@@ -2,6 +2,7 @@ import { test, expect, afterEach } from 'vitest'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { waitFor } from './helpers.ts'
 
 // #251: every other test mounts App or calls a CLI verb directly, so nothing ran the roster the way
@@ -41,31 +42,41 @@ function start() {
     PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
     TERM: 'xterm-256color',
   }
-  const child = pty.spawn(process.execPath, [CLI, '--cwd', work], { name: 'xterm-256color', cols: 100, rows: 30, cwd: work, env })
+  // Under a shell that outlives fleetview: node-pty can drop a child's last bytes when the child's
+  // exit closes the pty, and those bytes are exactly the restore sequence. The shell reports the
+  // exit status (128 + signal for a signal) and holds the pty open while they drain.
+  const script = `"$0" "$1" --cwd "$2"; echo "EXIT=$?"; sleep 0.3`
+  const child = pty.spawn('/bin/sh', ['-c', script, process.execPath, CLI, work], { name: 'xterm-256color', cols: 100, rows: 30, cwd: work, env })
   let out = ''
   child.onData((d: string) => {
     out += d
   })
-  const exited = new Promise<{ exitCode: number; signal?: number }>((r) => child.onExit(r))
-  return { child, output: () => out, exited }
+  const exited = new Promise<void>((r) => child.onExit(() => r()))
+  // fleetview itself: the shell's only child.
+  const fleetviewPid = () => Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim().split('\n')[0])
+  return { child, output: () => out, exited, fleetviewPid }
 }
 
 test.skipIf(!pty)('bare fleetview opens the roster on a real terminal and ^c ^c quits it cleanly', async () => {
   const { child, output, exited } = start()
   await waitFor(() => output().includes(DRAWN))
+  await new Promise((r) => setTimeout(r, 500)) // first frame is up before input handling is
   child.write('\x03')
   await new Promise((r) => setTimeout(r, 100))
   child.write('\x03')
-  const exit = await exited
-  expect(exit.exitCode).toBe(0)
+  await exited
+  expect(output()).toContain('EXIT=0')
   expect(output().slice(output().lastIndexOf(DRAWN))).toContain(LEAVE_ALT_SCREEN)
 }, 30000)
 
 test.skipIf(!pty)('a SIGTERM mid-roster restores the terminal and exits by the signal', async () => {
-  const { child, output, exited } = start()
+  const { output, exited, fleetviewPid } = start()
   await waitFor(() => output().includes(DRAWN))
-  child.kill('SIGTERM')
-  const exit = await exited
-  expect(exit.signal).toBe(15)
+  process.kill(fleetviewPid(), 'SIGTERM')
+  await exited
+  expect(output()).toContain('EXIT=143') // 128 + SIGTERM: re-raised, not a plain exit
+  // Nothing is drawn after the restore: a frame there lands in the user's shell.
+  const after = output().slice(output().lastIndexOf(LEAVE_ALT_SCREEN))
+  expect(after).not.toContain('fleetview')
   expect(output().slice(output().lastIndexOf(DRAWN))).toContain(LEAVE_ALT_SCREEN)
 }, 30000)
