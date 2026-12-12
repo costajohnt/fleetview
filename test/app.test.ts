@@ -1557,7 +1557,7 @@ test('peek: pending permission banner renders (id fallback); y answers the oldes
   stdin.write(' ') // open peek on s1
   await waitFor(() => lastFrame().includes('⚠ permission'))
   expect(lastFrame()).toContain('⚠ permission: bash') // real schema: labeled by `permission`, not id
-  expect(lastFrame()).toContain('y allow · a always · d deny')
+  expect(lastFrame()).toContain('y allow · d deny') // no scope reported, so no `a` (#253)
   stdin.write('y')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'once', '/x/alpha')
@@ -1569,10 +1569,10 @@ test('peek: a answers "always"', async () => {
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
-  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', always: ['bash*'] } })
   await tick()
   stdin.write(' ')
-  await waitFor(() => lastFrame().includes('⚠ permission'))
+  await waitFor(() => lastFrame().includes('a always (bash*)'))
   stdin.write('a')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'always', '/x/alpha')
@@ -1590,6 +1590,70 @@ test('peek: d answers "reject"', async () => {
   stdin.write('d')
   await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'reject', '/x/alpha')
+})
+
+// #253: a request peek cannot show in full is never approved from peek; deny still works.
+test('peek: y and a do nothing when the permission label does not fit; d still denies', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  const patterns = [Array.from({ length: 200 }, (_, i) => `echo ${i}`).join('\n')]
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', patterns } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  expect(lastFrame()).toContain('→ attach to review · d deny')
+  stdin.write('y')
+  stdin.write('a')
+  await waitFor(() => lastFrame().includes('request not fully shown: → to attach, d to deny')) // says why
+  expect(deps.client.respondPermission).not.toHaveBeenCalled()
+  expect(lastFrame()).toContain('⚠ permission') // still pending, and the keys typed nothing
+  expect(lastFrame()).not.toContain('> y')
+  stdin.write('d')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
+  expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'reject', '/x/alpha')
+})
+
+// #253: the fit Peek recorded belongs to one request; a newer one that does not fit is not approved.
+test('peek: after a short p1 is answered, a long p2 does not take y', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', patterns: ['ls'] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('y allow'))
+  stdin.write('y')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length === 1)
+  const patterns = [Array.from({ length: 200 }, (_, i) => `echo ${i}`).join('\n')]
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p2', permission: 'bash', patterns } })
+  stdin.write('y')
+  await waitFor(() => lastFrame().includes('→ attach to review'))
+  stdin.write('y')
+  await tick()
+  expect(deps.client.respondPermission).toHaveBeenCalledTimes(1)
+  expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'once', '/x/alpha')
+})
+
+// #253: a scope that does not fit its row withdraws `a` only.
+test('peek: a does nothing when the scope it saves does not fit; y still allows once', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', patterns: ['ls'], always: ['x'.repeat(300)] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  expect(lastFrame()).toContain('y allow · → attach to review what a saves · d deny')
+  stdin.write('a')
+  await tick()
+  expect(deps.client.respondPermission).not.toHaveBeenCalled()
+  stdin.write('y')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
+  expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'once', '/x/alpha')
 })
 
 test('peek: multiple pending permissions show "(+N more)" and answer oldest first', async () => {
