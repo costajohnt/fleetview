@@ -626,7 +626,7 @@ test('a seen.json save that fails shows a notice and leaves the roster up', asyn
   })
   const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  await waitFor(() => lastFrame().includes("couldn't save seen state"))
+  await waitFor(() => lastFrame().includes("couldn't save seen state (ENOSPC)")) // says why
   expect(persistSeen).toHaveBeenCalled()
   expect(lastFrame()).toContain('fix tests')
 })

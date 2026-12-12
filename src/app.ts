@@ -329,12 +329,19 @@ export function App({
     // throw there exits the TUI over a full or read-only disk. Same rule as the roster save in
     // updateRoster. The watermarks stay in memory and the next change tries again; on the way out
     // there is no screen left to say so on.
+    // Said once per run of failures, not once per flush: a disk that stays full would otherwise
+    // put this line up every second while a session streams, over whatever notice or confirm
+    // prompt was showing.
+    let failing = false
     const flush = (leaving = false) => {
       timer = null
       try {
         persistSeen(store.snapshot(), [...seededProjectKeys.current])
-      } catch {
-        if (!leaving) flash("couldn't save seen state — will retry on next change")
+        failing = false
+      } catch (err) {
+        const why = (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.message : String(err))
+        if (!leaving && !failing) flash(`couldn't save seen state (${why}) — will retry on next change`)
+        failing = true
       }
     }
     const unsubscribe = store.subscribe(() => {
