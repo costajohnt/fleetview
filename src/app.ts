@@ -55,7 +55,11 @@ type AppProps = {
   server: ServerRef
   client: RosterClient
   connectEventsImpl?: typeof connectEvents
-  ensureServerImpl?: (server: ServerRef) => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
+  // Recovery after a failed poll. Takes no server: the one App holds can be opencode's own service
+  // record, and handing that back made ensureServer spawn a private server on the service's port
+  // with the service's password and write both to server.json. The caller reads fleetview's own
+  // record instead, as every other caller does.
+  ensureServerImpl?: () => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
   serverReady?: boolean
   serverFailReason?: string
   onAction: (action: AppAction) => unknown
