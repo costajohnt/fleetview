@@ -275,7 +275,7 @@ export class OpencodeV2Client {
       // An unreadable map (an empty 2xx body, an array, a changed shape) is no information, not
       // "nobody is running": `{}` here made the next seed mark every session idle and close its
       // run. null is what every caller already reads as "skip this one".
-      if (!isRecord(map)) return null
+      if (!isRecord(map) || Array.isArray(map)) return null // isRecord is true for an array
       const mine = directory ? new Set((listed ?? (await this.listSessions(directory))).map((s) => s.id)) : null
       const out: Record<string, OpencodeSessionStatus> = {}
       for (const id of Object.keys(map)) if (!mine || mine.has(id)) out[id] = { type: 'busy' }
