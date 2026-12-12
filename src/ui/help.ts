@@ -23,13 +23,14 @@ const SHORTCUTS = [
   ['⌥1..9', 'while attached, jump to that row (best-effort; see FLEETVIEW_NO_ALT_SWITCH)'],
   ['←', 'while attached, back on empty prompt (opencode app_exit keybind, see docs/guide.md)'],
   ['^s', 'switch grouping between state and project'],
+  ['^t', 'pin or unpin the selected session — pinned sit in their own group on top, bold'],
+  ['⇧↑ ⇧↓', "move the selected row within its group; the group's order sticks from then on"],
   ['^r', 'rename the selected session (^u clears the name, ^w drops a word)'],
   ['^x', 'stop the session; press again within 2s to delete it'],
   // #188: ↑ from the first row lands on a group header, and ^x^x there takes the whole group.
   ['^x^x', 'on a group header: delete every session in that group'],
   ['esc', 'close peek, clear the input, or quit when there is nothing to clear'],
   ['tab', 'apply the highlighted @ or / suggestion'],
-  ['^j', 'insert a newline in the prompt instead of dispatching'],
   ['^g', 'edit the prompt in $VISUAL or $EDITOR'],
   ['^c', 'clear the input; press twice to exit'],
   ['?', 'show this list'],
@@ -48,8 +49,6 @@ const GRAMMAR = [
   ['#1234', 'filter to the session working on that pull request (a PR URL works too)'],
   ['/model p/m', 'set the model for sessions dispatched from here (/model default clears it)'],
   ['/fork [p]', "copy the selected session's conversation to a new one; a prompt goes to the fork"],
-  ['^t', 'pin or unpin the selected session — pinned sit in their own group on top, bold'],
-  ['⇧↑ ⇧↓', "move the selected row within its group; the group's order sticks from then on"],
   ['/exit', 'close fleetview (bare exit or quit works too)'],
 ]
 

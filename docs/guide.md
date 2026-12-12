@@ -149,8 +149,7 @@ again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j n
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
 
-`?` is the live list — it pages with `↓` and is generated from the same table the keys are bound
-from, so it can't drift from this one.
+`?` is the in-app list, and it pages with `↓`.
 
 ![The shortcut list opened with ?, showing the key bindings and input grammar](images/help.png)
 

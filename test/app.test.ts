@@ -632,6 +632,20 @@ test('browse caps to 10 most-recent sessions per project and shows hidden count'
   expect(frame).toContain('… 2 more')
 })
 
+// #252: an idle roster's listings notify on every tick; each save is an fsync and a rename, so a
+// payload identical to the last one written is not written again.
+test('an idle roster writes seen.json once, not on every tick', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 1_000 } }]))
+  const persistSeen = vi.fn()
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => persistSeen.mock.calls.length > 0)
+  await new Promise((r) => setTimeout(r, 2_500)) // two more flush windows of relisting
+  expect(deps.client.listSessions.mock.calls.length).toBeGreaterThan(5)
+  expect(persistSeen).toHaveBeenCalledTimes(1)
+})
+
 // The save runs on a timer, where a throw is an uncaught exception and cli.ts exits on those.
 test('a seen.json save that fails shows a notice and leaves the roster up', async () => {
   const deps = makeDeps()
