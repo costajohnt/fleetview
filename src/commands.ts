@@ -146,7 +146,7 @@ export async function runBg(
     createClient = newClient,
     realpath = realpathSync,
     // Evaluated only when omitted, which keeps the config-dir read as lazy as it was inline — tests
-    // (and anything with ROOST_CONFIG_DIR set after import) must not be bound to a path resolved at
+    // (and anything with FLEETVIEW_CONFIG_DIR set after import) must not be bound to a path resolved at
     // module load.
     rosterFile = defaultRosterFile(),
     loadRosterImpl = loadRoster,

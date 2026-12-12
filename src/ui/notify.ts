@@ -80,7 +80,7 @@ export function runNotifyHook(
   { event, session }: { event: string; session?: { id?: string; title?: string; projectKey?: string } | null },
   {
     spawnImpl,
-    command = process.env.FLEETVIEW_NOTIFY_CMD ?? process.env.ROOST_NOTIFY_CMD,
+    command = process.env.FLEETVIEW_NOTIFY_CMD,
   }: { spawnImpl?: SpawnLike; command?: string } = {},
 ) {
   if (!command) return

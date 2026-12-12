@@ -15,7 +15,7 @@ import { opencodeRequest } from './request.ts'
 import { stateDir } from '../../paths.ts'
 import { GIT_SAFE_ARGS } from '../../git-safe.ts'
 import { deleteMergedBranch } from '../../worktree.ts'
-import type { AgentInfo, CommandInfo, ModelSelection, ProvidersResponse } from './client.ts'
+import type { AgentInfo, CommandInfo, ModelSelection, ProvidersResponse, RosterClient } from './client.ts'
 
 type Auth = () => string | undefined
 
@@ -187,7 +187,7 @@ function worktreeBranch(repo: string, dir: string) {
   }
 }
 
-export class OpencodeV2Client {
+export class OpencodeV2Client implements RosterClient {
   baseUrl: string
   fetch: typeof fetch
   auth: Auth
@@ -253,7 +253,7 @@ export class OpencodeV2Client {
       cursor = next
     }
     // Pages left unread: older sessions are missing, not gone, so the listing must not be taken as
-    // authoritative about what no longer exists (#186; session-store's retire sweep reads this).
+    // authoritative about what no longer exists (#186; session-store's reconcileListing reads this).
     return Object.assign(out, { truncated: true as const })
   }
 

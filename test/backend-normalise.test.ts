@@ -41,7 +41,6 @@ test('the backend registry names opencode as the default and validates the rest'
 test('FLEETVIEW_BACKEND sets the default and an unknown value falls back quietly', () => {
   expect(defaultBackendName({} as any)).toBe('opencode')
   expect(defaultBackendName({ FLEETVIEW_BACKEND: 'copilot' } as any)).toBe('copilot')
-  expect(defaultBackendName({ ROOST_BACKEND: 'claude' } as any)).toBe('claude') // pre-rename spelling still read
   // A typo in a shell profile must not make the roster unopenable — `--backend` is the loud form.
   expect(defaultBackendName({ FLEETVIEW_BACKEND: 'nonsense' } as any)).toBe('opencode')
 })

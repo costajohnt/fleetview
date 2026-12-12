@@ -79,8 +79,6 @@ const VERSION = createRequire(import.meta.url)('../package.json').version
 import { gatedStdout } from './gated-stdout.ts'
 import { MOUSE_OFF } from './ui/mouse.ts'
 import { DEFAULT_SERVER, runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, runAttach, runLogs, runStop, runRm } from './commands.ts'
-// Re-exported so existing importers (tests, scripts) keep resolving the shell commands from here.
-export { runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, matchSessions, runRm } from './commands.ts'
 
 export function makePersistSeen({
   seen,
@@ -391,7 +389,7 @@ async function rosterLoop(
     // Mouse mode breaks native terminal text selection (hold Shift to select), so FLEETVIEW_NO_MOUSE=1
     // opts out entirely.
     const out = gatedStdout(process.stdout, {
-      mouse: process.stdout.isTTY && (process.env.FLEETVIEW_NO_MOUSE ?? process.env.ROOST_NO_MOUSE) !== '1',
+      mouse: process.stdout.isTTY && process.env.FLEETVIEW_NO_MOUSE !== '1',
       cursor: process.stdout.isTTY,
       // Extended key reporting, so ⇧⏎ reaches the dispatch input as its own key (gated-stdout.ts).
       keys: process.stdout.isTTY,
@@ -434,7 +432,7 @@ async function rosterLoop(
           initialBackend: local ?? launch.launchBackend ?? DEFAULT_BACKEND,
           // Opt out of per-session worktree isolation (agent view's bgIsolation:"none"). Isolation
           // is the safe default; this is for a single-session flow or a build that needs the checkout.
-          isolate: (process.env.FLEETVIEW_NO_ISOLATE ?? process.env.ROOST_NO_ISOLATE) !== '1',
+          isolate: process.env.FLEETVIEW_NO_ISOLATE !== '1',
           // Merge-on-write, not a wholesale rewrite: App's snapshot is this iteration's read, and
           // a `fleetview bg` append from another terminal must survive the next pin/collapse/clean.
           persistRoster: makePersistRoster({ roster, file: rosterFile }),
