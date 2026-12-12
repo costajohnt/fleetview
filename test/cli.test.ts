@@ -1162,6 +1162,14 @@ test('bg creates a session in the resolved cwd, prompts it, joins the roster and
   expect(h.codes).toEqual([])
 })
 
+test('bg refuses a malformed id from createSession before prompting, saving or printing it (#274)', async () => {
+  const h = bgHarness({ createSession: () => Promise.resolve({ id: '--evil\x1b]8;;' }) })
+  await expect(runBg({ command: 'bg', prompt: 'ship it' }, h.deps)).rejects.toThrow('malformed session id')
+  expect(h.calls.map((c: any) => c[0])).toEqual(['createSession'])
+  expect(h.saved).toEqual([])
+  expect(h.out).toEqual([])
+})
+
 // The provider/model split is the only thing that can be checked here, and it has to be checked
 // before createSession — a half-dispatched session left server-side is worse than a usage error.
 test('--model with no provider/model split is refused before anything is created', async () => {

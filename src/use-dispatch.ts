@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
 import { shouldIsolate, worktreeName, logNameCollision, logDispatchDebug, createLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { stripControl, truncateGraphemes } from './text-utils.ts'
+import { assertSessionId } from './backends/session-id.ts'
 import type { AttachTarget, Backend, ListedSession, ModelPair, ProcessBackend, Project, StreamProject, Worktree } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
@@ -175,6 +176,9 @@ export function useDispatch({
       await streamProjectRef.current?.(directory)?.catch(() => {})
       const session = await client.createSession({ agent, model: dispatchModel }, directory)
       created()
+      // The server picks this id; it goes into roster.json and onto the row. Checked after created():
+      // a refused id is still a session on the server.
+      assertSessionId(session.id)
       // opencode names the session itself once the first turn lands; until then the row would read
       // "New session - <timestamp>", so show what was asked for.
       store.setProvisionalTitle(directory, session.id, shell ? `! ${text}` : text)

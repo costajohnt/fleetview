@@ -22,7 +22,7 @@ import { stripControl } from './text-utils.ts'
 import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import { isListedSession, isRecord } from './types.ts'
-import { SESSION_ID_RE } from './backends/session-id.ts'
+import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
 import type { Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { RosterSession as RosterMember } from './roster-store.ts'
@@ -191,6 +191,9 @@ export async function runBg(
     }
   }
   const session = await client.createSession({ agent: args.agent, model }, dir)
+  // The server picks this id, and it is printed raw and stored in roster.json: same shape as every
+  // id that comes back from a listing.
+  assertSessionId(session.id)
   if (args.name) await client.renameSession(session.id, args.name, dir)
   if (args.exec) await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
   else await client.promptAsync(session.id, args.prompt ?? '', dir)
