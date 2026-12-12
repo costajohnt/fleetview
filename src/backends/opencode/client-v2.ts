@@ -272,9 +272,9 @@ export class OpencodeV2Client {
     return async (directory?: string, listed?: ListedSession[]): Promise<Record<string, OpencodeSessionStatus> | null> => {
       active ??= this.req('GET', '/api/session/active').then(unwrap)
       const map = await active
-      // An unreadable map (an empty 2xx body, an array, a changed shape) is no information, not
-      // "nobody is running": `{}` here made the next seed mark every session idle and close its
-      // run. null is what every caller already reads as "skip this one".
+      // A body that is not a map (an empty 2xx answer, an array) is no information, not "nobody is
+      // running": `{}` here made the next seed mark every session idle and close its run. null is
+      // what every caller already reads as "skip this one".
       if (!isRecord(map) || Array.isArray(map)) return null // isRecord is true for an array
       const mine = directory ? new Set((listed ?? (await this.listSessions(directory))).map((s) => s.id)) : null
       const out: Record<string, OpencodeSessionStatus> = {}
