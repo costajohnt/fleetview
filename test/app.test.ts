@@ -214,6 +214,20 @@ test('typing a prompt and pressing Enter dispatches createSession + promptAsync 
   expect(deps.client.promptAsync).toHaveBeenCalledWith('s9', 'do a thing', '/x/alpha')
 })
 
+test('a malformed id from createSession is refused: no prompt, no roster membership (#274)', async () => {
+  const deps = makeDeps()
+  deps.client.createSession = vi.fn(() => Promise.resolve({ id: '-x\x1b[2J' }))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('do a thing')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatch refused: the server returned a malformed session id'))
+  expect(lastFrame()).not.toContain('offline')
+  expect(deps.client.promptAsync).not.toHaveBeenCalled()
+  expect(JSON.stringify(deps.persistRoster?.mock?.calls ?? [])).not.toContain('-x')
+})
+
 test('launch --model / --agent seed the dispatch model and default agent (#87)', async () => {
   const deps = makeDeps()
   const model = { providerID: 'anthropic', id: 'claude-opus-5' }
