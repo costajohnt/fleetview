@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { SESSION_ID_RE } from '../session-id.ts'
 
 // One directory per session: workspace.yaml (metadata), events.jsonl (transcript), and an
 // inuse.<pid>.lock that exists only while a copilot process holds the session.
@@ -39,6 +40,8 @@ export function parseWorkspace(text: string): CopilotWorkspace | null {
   // crafted `id: ../../foo` in a planted workspace.yaml would read outside stateDir. Copilot's own
   // ids are opaque tokens with no separators, so reject anything with a slash or `..`.
   if (fields.id.includes('/') || fields.id.includes('\\') || fields.id.includes('..')) return null
+  // And the shape every backend's ids share (session-id.ts): no control bytes, no leading dash.
+  if (!SESSION_ID_RE.test(fields.id)) return null
   return { id: fields.id, cwd: fields.cwd, name: fields.name, created_at: fields.created_at, updated_at: fields.updated_at }
 }
 
