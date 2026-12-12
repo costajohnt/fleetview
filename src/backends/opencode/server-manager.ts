@@ -14,7 +14,7 @@ import { ownershipVerified } from './request.ts'
 // case (install something, then run again) from a server that merely failed to come up.
 export const OPENCODE_MISSING = 'fleetview needs the opencode CLI. Install it from https://opencode.ai and run fleetview again.'
 
-const logDir = () => (process.env.FLEETVIEW_LOG_DIR ?? process.env.ROOST_LOG_DIR) ?? join(homedir(), '.local', 'state', 'fleetview', 'logs')
+const logDir = () => process.env.FLEETVIEW_LOG_DIR ?? join(homedir(), '.local', 'state', 'fleetview', 'logs')
 
 export function spawnServer(
   server: ServerRef,

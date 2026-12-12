@@ -131,7 +131,7 @@ export type RosterClient = {
 
 // opencode 1.x's server API, which is also the vocabulary the rest of fleetview reads, so it is
 // passed through as it comes. OpencodeV2Client (client-v2.ts) speaks 2.x into the same shapes.
-export class OpencodeV1Client {
+class OpencodeV1Client implements RosterClient {
   baseUrl: string
   fetch: typeof fetch
 
@@ -231,7 +231,7 @@ export class OpencodeV1Client {
 
 // The client fleetview holds per server: asks once which API the server speaks (opencodeApi), then
 // hands every call to that version's client. The choice lives here and nowhere else.
-export class OpencodeClient {
+export class OpencodeClient implements RosterClient {
   baseUrl: string
   fetch: typeof fetch
 

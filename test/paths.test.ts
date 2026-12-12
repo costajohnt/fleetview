@@ -2,7 +2,7 @@ import { test, expect } from 'vitest'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, chmodSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, fleetviewDir, noteExit } from '../src/paths.ts'
+import { atomicWrite, noteExit } from '../src/paths.ts'
 
 test('atomicWrite creates the dir 0700, the file 0600, and leaves no tmp behind', () => {
   const dir = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state')
@@ -26,18 +26,6 @@ test('atomicWrite re-tightens a pre-existing world-readable file and dir', () =>
   expect(readFileSync(file, 'utf8')).toBe('new')
   expect(statSync(dir).mode & 0o777).toBe(0o700)
   expect(statSync(file).mode & 0o777).toBe(0o600)
-})
-
-test('fleetviewDir prefers the fresh dir, falls back to an existing legacy one', () => {
-  const parent = mkdtempSync(join(tmpdir(), 'fleetview-paths-'))
-  // Neither exists: fresh wins (a new install must not mint a roost dir).
-  expect(fleetviewDir(parent)).toBe(join(parent, 'fleetview'))
-  // Only legacy exists: keep reading it — a rename must not orphan anyone's state.
-  mkdirSync(join(parent, 'roost'))
-  expect(fleetviewDir(parent)).toBe(join(parent, 'roost'))
-  // Both exist: fresh wins.
-  mkdirSync(join(parent, 'fleetview'))
-  expect(fleetviewDir(parent)).toBe(join(parent, 'fleetview'))
 })
 
 // A crash or a signal is exactly when nobody is reading stderr — the tty may already be gone. The

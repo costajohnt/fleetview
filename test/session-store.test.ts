@@ -1346,11 +1346,11 @@ test('a pruned child stays pruned when the same seed and events mention it again
 // another project reads the same. Without this the row survived until the process restarted.
 test('a session absent from a fresh listing is retired', () => {
   const store: any = createStore()
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 's1', title: 'still here' },
     { id: 's2', title: 'deleted elsewhere' },
-  ], undefined, { retire: true })
-  store.setSessions('r', [{ id: 's1', title: 'still here' }], undefined, { retire: true })
+  ], undefined)
+  store.reconcileListing('r', [{ id: 's1', title: 'still here' }], undefined)
   expect(store.get('r', 's2')).toBe(undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s1'])
   expect(Object.keys(store.snapshot())).toEqual(['r:s1']) // and it stops being persisted
@@ -1359,8 +1359,8 @@ test('a session absent from a fresh listing is retired', () => {
 // #186: 2.x stops paging at a cap, so a capped listing lacks older sessions that still exist.
 test('a truncated listing upserts but retires nothing', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'old but live' }, { id: 's2', title: 'new' }], undefined, { retire: true })
-  store.setSessions('r', Object.assign([{ id: 's2', title: 'renamed' }], { truncated: true }), undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old but live' }, { id: 's2', title: 'new' }], undefined)
+  store.reconcileListing('r', Object.assign([{ id: 's2', title: 'renamed' }], { truncated: true }), undefined)
   expect(store.get('r', 's1')).toBeDefined()
   expect(store.get('r', 's2').title).toBe('renamed')
 })
@@ -1370,16 +1370,16 @@ test('a truncated listing upserts but retires nothing', () => {
 // slightly behind. Deleting it there would delete the session they are watching.
 test('a just-dispatched session never in a listing survives a listing without it', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   store.setProvisionalTitle('r', 's_new', 'fix the flaky test')
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true }) // server hasn't caught up yet
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined) // server hasn't caught up yet
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s_new', 's1'])
   // and the row it survived as is still the dispatch's: the provisional title shows through
   // opencode's own placeholder name when the session finally appears in a listing
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 's1', title: 'old' },
     { id: 's_new', title: 'New session - 2026-07-22T19:51:37.625Z' },
-  ], undefined, { retire: true })
+  ], undefined)
   expect(store.get('r', 's_new').title).toBe('fix the flaky test')
 })
 
@@ -1387,9 +1387,9 @@ test('a just-dispatched session never in a listing survives a listing without it
 // created since the last GET /session.
 test('a record minted by a live event and never listed survives a listing without it', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   store.apply('r', { type: 'session.status', properties: { sessionID: 's_live', status: { type: 'busy' } } })
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   expect(store.get('r', 's_live').status).toBe('running')
 })
 
@@ -1398,8 +1398,8 @@ test('a record minted by a live event and never listed survives a listing withou
 test('a record first minted by an event is retired once it has been listed and then vanishes', () => {
   const store: any = createStore()
   store.apply('r', { type: 'session.status', properties: { sessionID: 's_live', status: { type: 'busy' } } })
-  store.setSessions('r', [{ id: 's_live', title: 'now listed' }], undefined, { retire: true })
-  store.setSessions('r', [], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's_live', title: 'now listed' }], undefined)
+  store.reconcileListing('r', [], undefined)
   expect(store.get('r', 's_live')).toBe(undefined)
 })
 
@@ -1407,9 +1407,9 @@ test('a record first minted by an event is retired once it has been listed and t
 // other project's rows — including projects whose own listing is failing right now — are untouched.
 test('retiring is scoped to the listed project', () => {
   const store: any = createStore()
-  store.setSessions('repoA', [{ id: 'a1', title: 'in A' }], undefined, { retire: true })
-  store.setSessions('repoB', [{ id: 'b1', title: 'in B' }], undefined, { retire: true })
-  store.setSessions('repoB', [], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 'a1', title: 'in A' }], undefined)
+  store.reconcileListing('repoB', [{ id: 'b1', title: 'in B' }], undefined)
+  store.reconcileListing('repoB', [], undefined)
   expect(store.get('repoB', 'b1')).toBe(undefined)
   expect(store.get('repoA', 'a1').title).toBe('in A')
 })
@@ -1418,20 +1418,20 @@ test('retiring is scoped to the listed project', () => {
 // being a child, and stays deleted by way of childIds, whether or not it is in the fresh list.
 test('subagent pruning is unchanged by the retire sweep', () => {
   const store: any = createStore()
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 'ses_parent', title: 'real work' },
     { id: 'ses_child', title: 'sub', parentID: 'ses_parent' },
-  ], undefined, { retire: true })
+  ], undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   // the child drops out of the listing entirely — still not a row, and the parent is untouched
-  store.setSessions('r', [{ id: 'ses_parent', title: 'real work' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 'ses_parent', title: 'real work' }], undefined)
   expect(store.get('r', 'ses_child')).toBe(undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   // and a child that reappears in a later listing is still refused a row
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 'ses_parent', title: 'real work' },
     { id: 'ses_child', title: 'sub', parentID: 'ses_parent' },
-  ], undefined, { retire: true })
+  ], undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
 })
 
@@ -1443,14 +1443,14 @@ test('subagent pruning is unchanged by the retire sweep', () => {
 test('a stale retiring listing cannot delete a session a later refresh listing introduced', () => {
   const store: any = createStore()
   const pollListing = [{ id: 's1', title: 'already there' }] // captured at T0, before the dispatch
-  store.setSessions('r', pollListing, undefined, { retire: true })
+  store.reconcileListing('r', pollListing, undefined)
 
   // the dispatch path: a provisional row, then its own (non-retiring) listing that does contain it
   store.setProvisionalTitle('r', 's_new', 'make it faster')
   store.setSessions('r', [{ id: 's1', title: 'already there' }, { id: 's_new', title: 'New session - 2026-07-25T00:00:00.000Z' }], undefined)
 
   // now the T0 response finally lands. It pre-dates s_new and must not take it with it.
-  store.setSessions('r', pollListing, undefined, { retire: true })
+  store.reconcileListing('r', pollListing, undefined)
   expect(store.get('r', 's_new')).toBeDefined()
   // and its provisional title survived, so the row does not fall back to opencode's placeholder
   expect(store.get('r', 's_new').title).toBe('make it faster')
@@ -1459,11 +1459,11 @@ test('a stale retiring listing cannot delete a session a later refresh listing i
 // The other half of the same rule: a refresh listing is not evidence of anything's absence.
 test('a non-retiring listing never retires, however complete it looks', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'one' }, { id: 's2', title: 'two' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'one' }, { id: 's2', title: 'two' }], undefined)
   store.setSessions('r', [{ id: 's1', title: 'one' }], undefined) // a dispatch/fork refresh
   expect(store.get('r', 's2')).toBeDefined()
   // ...and the retiring caller still does its job
-  store.setSessions('r', [{ id: 's1', title: 'one' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'one' }], undefined)
   expect(store.get('r', 's2')).toBe(undefined)
 })
 
@@ -1498,12 +1498,12 @@ test('a backend re-listing does not erase the origin tag the sweep reads', () =>
 // row unarmed. The sweep's own `!r.origin` guard (#187) is pinned by the next test.
 test("opencode's retiring listing leaves claude and copilot rows in the same directory alone", () => {
   const store: any = createStore()
-  store.setSessions('repoA', [{ id: 's1', title: 'opencode' }, { id: 's2', title: 'gone' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }, { id: 's2', title: 'gone' }], undefined)
   for (const [id, origin] of [['c1', 'claude'], ['k1', 'copilot']]) {
     store.noteOrigin('repoA', id, origin)
     store.setSessions('repoA', [{ id, title: `a ${origin} run` }], undefined) // the backend's own listing
   }
-  store.setSessions('repoA', [{ id: 's1', title: 'opencode' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
   expect(store.get('repoA', 's2')).toBe(undefined) // the sweep still runs for opencode's own rows
   expect(store.get('repoA', 'c1').origin).toBe('claude')
   expect(store.get('repoA', 'k1').origin).toBe('copilot')
@@ -1513,9 +1513,9 @@ test("opencode's retiring listing leaves claude and copilot rows in the same dir
 // is not opencode's to retire once its origin is known.
 test("opencode's retiring listing never retires a row with another backend's origin, even an armed one", () => {
   const store: any = createStore()
-  store.setSessions('repoA', [{ id: 'c1', title: 'a claude run' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 'c1', title: 'a claude run' }], undefined)
   store.noteOrigin('repoA', 'c1', 'claude')
-  store.setSessions('repoA', [{ id: 's1', title: 'opencode' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
   expect(store.get('repoA', 'c1').origin).toBe('claude')
 })
 

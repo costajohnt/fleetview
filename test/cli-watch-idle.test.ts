@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { runWatch } from '../src/cli.ts'
+import { runWatch } from '../src/commands.ts'
 import { SERVER_FILE } from './helpers.ts'
 
 // M16: an already-idle session never sends an idle frame, so `watch` has to ask once connected.

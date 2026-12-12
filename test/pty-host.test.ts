@@ -44,7 +44,7 @@ test('chordFor recognises the detach chord and Alt+1..9, and passes everything e
   expect(chordFor(Buffer.from('\x1b[D'))).toBe(null) // ← belongs to opencode by default
 })
 
-// ROOST_BACK_ARROW=1 trades every left-arrow for a way back: fleetview cannot see opencode's cursor,
+// FLEETVIEW_BACK_ARROW=1 trades every left-arrow for a way back: fleetview cannot see opencode's cursor,
 // so the choice is the user's, not a heuristic's.
 test('with backArrow opted in, ← detaches; other arrows still reach opencode', () => {
   expect(chordFor(Buffer.from('\x1b[D'), { backArrow: true })).toEqual({ type: 'detach' })
@@ -350,7 +350,7 @@ test('flushing a held Escape after the child has gone does not throw', async () 
 // Alt+N cannot be distinguished from a coalesced Escape-then-digit at the byte level, and a laggy
 // link destroys the timing that would tell them apart. Anyone who would rather keep their Escape
 // key can turn the chord off; detach must keep working regardless.
-test('ROOST_NO_ALT_SWITCH passes Escape and digits through, but still detaches', () => {
+test('FLEETVIEW_NO_ALT_SWITCH passes Escape and digits through, but still detaches', () => {
   const chords: any[] = []
   const bytes: any[] = []
   const r = makeChordReader({ onChord: (c) => chords.push(c), onBytes: (b) => bytes.push(b), altSwitch: false })

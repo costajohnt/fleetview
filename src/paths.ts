@@ -1,22 +1,12 @@
 // The on-disk mechanics every state store shares (registry, roster-store, seen-store). Extracted
 // verbatim from the three copies each carried — a fix to how fleetview writes a file must land once.
-import { openSync, writeSync, fsyncSync, closeSync, mkdirSync, chmodSync, fchmodSync, renameSync, existsSync, constants } from 'node:fs'
+import { openSync, writeSync, fsyncSync, closeSync, mkdirSync, chmodSync, fchmodSync, renameSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-// Prefer the fleetview dir under `parent`, but keep reading an existing pre-rename roost one until
-// the user (or a future migration) moves it — a rename must not orphan anyone's roster or server.
-// `parent` is ~/.config for the config stores and ~/.local/state for the seen watermarks.
-export const fleetviewDir = (parent: string) => {
-  const fresh = join(parent, 'fleetview')
-  const legacy = join(parent, 'roost')
-  return existsSync(fresh) || !existsSync(legacy) ? fresh : legacy
-}
-
 // Where the watermarks and the exit log live. One definition, because the override env vars are
 // part of the contract and a second spelling of them drifts.
-export const stateDir = () =>
-  (process.env.FLEETVIEW_STATE_DIR ?? process.env.ROOST_STATE_DIR) ?? fleetviewDir(join(homedir(), '.local', 'state'))
+export const stateDir = () => process.env.FLEETVIEW_STATE_DIR ?? join(homedir(), '.local', 'state', 'fleetview')
 
 const defaultExitLogFile = () => join(stateDir(), 'exit.log')
 

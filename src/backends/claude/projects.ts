@@ -297,7 +297,7 @@ export function listTranscripts(directory: string, { home = homedir(), idPrefix 
 
 // What opencode 2.x's listMessages asks its server for (client-v2.ts `?limit=200`), so the two
 // backends hand peek and logs the same depth of history.
-export const TRANSCRIPT_MESSAGES = 200
+const TRANSCRIPT_MESSAGES = 200
 // One tool line's cap: a summary, not the output. A full `cat` of a file is not a log line.
 const TOOL_SUMMARY_CAP = 200
 // Claude Code's own injections that arrive as user records with no flag on them: captured command

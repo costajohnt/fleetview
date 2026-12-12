@@ -123,7 +123,7 @@ function csiUChord(text: string): { chord: Chord; length: number } | null {
 // Reads a chord out of a chunk of stdin. Returns null when the bytes are just input for the child.
 export function chordFor(
   chunk: StdinChunk,
-  { backArrow = (process.env.FLEETVIEW_BACK_ARROW ?? process.env.ROOST_BACK_ARROW) === '1' } = {},
+  { backArrow = process.env.FLEETVIEW_BACK_ARROW === '1' } = {},
 ): Chord | null {
   const text = chunk.toString('utf8')
   if (text === DETACH) return { type: 'detach' }
@@ -160,8 +160,8 @@ export function makeChordReader({
   windowMs = ESC_WINDOW_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
-  altSwitch = (process.env.FLEETVIEW_NO_ALT_SWITCH ?? process.env.ROOST_NO_ALT_SWITCH) !== '1',
-  backArrow = (process.env.FLEETVIEW_BACK_ARROW ?? process.env.ROOST_BACK_ARROW) === '1',
+  altSwitch = process.env.FLEETVIEW_NO_ALT_SWITCH !== '1',
+  backArrow = process.env.FLEETVIEW_BACK_ARROW === '1',
 }: {
   onChord: (chord: Chord) => void
   onBytes: (text: string) => void

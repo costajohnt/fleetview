@@ -256,7 +256,7 @@ export class OpencodeV2Client {
       cursor = next
     }
     // Pages left unread: older sessions are missing, not gone, so the listing must not be taken as
-    // authoritative about what no longer exists (#186; session-store's retire sweep reads this).
+    // authoritative about what no longer exists (#186; session-store's reconcileListing reads this).
     return Object.assign(out, { truncated: true as const })
   }
 
