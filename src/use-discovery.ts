@@ -129,6 +129,12 @@ export function useDiscovery({
     let prsInFlight = false
     let prsAt = -Infinity // the first tick fetches; later ones wait out prPollMs
     let resyncAt = -Infinity // the first tick resyncs; later ones wait out resyncMs
+    // A tick threw (server down) since the last resync. Then the gap since that resync is the
+    // outage, not one interval, and a run that went absent in it has no duration worth reporting.
+    let tickFailedSinceResync = false
+    // When a tick last threw. A seed queued on a healthy resync can land its status answer after an
+    // outage that began while it was out; it only closes runs if no tick failed since it started.
+    let tickFailedAt = -Infinity
     // Worktrees whose periodic seed has not settled. chainSeed is not awaited by the tick, so
     // without this a listing slower than the poll queues another one every tick and the chain only
     // grows. Only the periodic pass checks it: mount, reconnect and peek still chain, because each
@@ -173,6 +179,7 @@ export function useDiscovery({
     // deletes, so the timer can run it without the omission risk, and the authoritative replace
     // stays exactly where it was: mount, reconnect, and the peek reconcile paths.
     const seedLiveState = async (worktree: string, { pending = true, additive = false, closeRuns = false, relist = false, shared }: SeedOptions = {}): Promise<SeedOutcome> => {
+      const startedAt = Date.now()
       // Before anything else, because `setSessions` is the only thing that learns which sessions are
       // subagents, and every seed below can otherwise mint a row for one. A subagent spawned since
       // the last listing is unknown, so its first `session.status` creates a record; this is what
@@ -200,7 +207,7 @@ export function useDiscovery({
       // A shared status answer was fetched after its own watermark, which is the one that holds it.
       const mark = shared?.mark ?? store.seedMark()
       await (shared ? shared.statusOf(worktree, listed) : client.sessionStatus(worktree))
-        .then((s) => store.seedStatuses(worktree, s, mark, { closeRuns }))
+        .then((s) => store.seedStatuses(worktree, s, mark, { closeRuns: closeRuns && tickFailedAt < startedAt }))
         .catch(() => {})
       if (!pending) return { permissions: true, questions: true }
       // M4: a half that fails here silently no-ops, so a session whose status just seeded idle can
@@ -481,6 +488,8 @@ export function useDiscovery({
         // a listing makes the store notify and seen.json rewrite. The tick itself stays cheap.
         if (Date.now() - resyncAt < resyncMs) return
         resyncAt = Date.now()
+        const closeRuns = !tickFailedSinceResync
+        tickFailedSinceResync = false
         const statusOf = await client.statusSnapshot?.().catch(() => null)
         if (cancelled) return
         const shared = statusOf ? { mark: store.seedMark(), statusOf } : undefined
@@ -490,16 +499,18 @@ export function useDiscovery({
           if (!newOnes.includes(p) && seededProjectKeys.current.has(p.worktree) && !periodicSeeds.has(p.worktree)) {
             periodicSeeds.add(p.worktree)
             // A healthy poll: a session that has gone absent finished within the last interval, so
-            // its run span can be closed. The reconnect path deliberately does not pass this — the
+            // its run span can be closed (unless a tick failed since the last one: see closeRuns). The reconnect path deliberately does not pass this — the
             // stream may have been down for an hour and the run may have ended at the start of it.
             // `additive`, not the default replace: the pending lists are refreshed by adding what
             // the server reports and the store lacks — a permission.asked/question.asked frame the
             // stream dropped — and never by deleting. See seedLiveState for why the authoritative
             // form must not run on a timer.
-            void chainSeed(p.worktree, { additive: true, closeRuns: true, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
+            void chainSeed(p.worktree, { additive: true, closeRuns, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
           }
         }
       } catch {
+        tickFailedSinceResync = true
+        tickFailedAt = Date.now()
         // A failed round has looked too: the server-down banner, not a loading line, explains it.
         if (!cancelled) setListed?.(true)
         // transient listProjects failure — try to recover the server itself before the next poll tick

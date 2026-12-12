@@ -5,6 +5,7 @@ import { serverHome } from '../src/backends/opencode/client-v2.ts'
 import { homedir, tmpdir } from 'node:os'
 import { mkdtempSync, existsSync, closeSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SERVER_FILE } from './helpers.ts'
 
 // What a real `opencode serve` answers GET /project with — verified against opencode 1.18.5, which
 // reports its global project even with a completely fresh config dir. `[]` is deliberately NOT this:
@@ -456,6 +457,7 @@ test('readOpencodeService refuses a record whose pid is not a live opencode serv
 test('readOpencodeService never points the password off loopback or off http', () => {
   expect(readOpencodeService(serviceFile({ ...record, url: 'http://example.com:49374' }), live)).toBeNull()
   expect(readOpencodeService(serviceFile({ ...record, url: 'https://127.0.0.1:49374' }), live)).toBeNull()
+  expect(readOpencodeService(serviceFile({ ...record, url: 'http://localhost:49374' }), live)).toBeNull() // #273: one family only
   expect(readOpencodeService(serviceFile({ ...record, password: undefined }), live)).toBeNull()
 })
 
@@ -487,7 +489,7 @@ const ensureDeps = (over: Record<string, unknown> = {}) => ({
   spawnServer: () => { throw new Error('should not spawn') },
   saveServer: () => { throw new Error('should not save') },
   identifyServer: () => ({ ok: true }),
-  serverFile: '/tmp/s.json',
+  serverFile: SERVER_FILE,
   ...over,
 })
 
@@ -524,6 +526,29 @@ test('ensureServer falls back from a service that rejects its password, without 
   expect((await ensure(own)).server.port).toBe(4900)
   expect(saved).toEqual([])
   expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw') // the fallback adopted fleetview's own, not the service's
+})
+
+// #273: opencode's service password can't be rotated, so a listener that has seen it and failed
+// the check does not get it again; a restarted service (new password) is tried again.
+test('a service password a listener rejected is not offered again in this process', async () => {
+  const env: NodeJS.ProcessEnv = {}
+  let current = svc
+  const shown: string[] = []
+  const probeServer = async (s: { port: number }) => {
+    if (s.port !== svc.port) return 'healthy'
+    shown.push(env.OPENCODE_SERVER_PASSWORD ?? '')
+    return 'unauthorized'
+  }
+  const warn = vi.fn()
+  const ensure = makeEnsureServer(ensureDeps({ env, warn, probeServer, saveServer: () => {}, opencodeService: () => current }) as any)
+  await ensure(own)
+  await ensure(own)
+  expect(shown).toEqual(['svc-pw'])
+  expect(warn).toHaveBeenCalledOnce()
+  expect(warn.mock.calls[0][0]).toContain('opencode service restart')
+  current = { ...svc, password: 'restarted-pw' }
+  await ensure(own)
+  expect(shown).toEqual(['svc-pw', 'restarted-pw'])
 })
 
 test('ensureServer stops presenting a service password once the service is gone', async () => {

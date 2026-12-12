@@ -2151,3 +2151,17 @@ test('a session deleted and listed again this mount still infers a run from seen
   store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 10 } }], seen)
   expect(store.get('repoA', 's1').status).toBe('done')
 })
+
+// #280: an explicit idle in a seed whose timing means nothing (closeRuns false: a reconnect, or the
+// first poll after an outage) does not know when the run ended, so it forgets the start.
+test('an explicit idle closes the span only when the seed says its timing means something', () => {
+  for (const closeRuns of [true, false]) {
+    const store: any = createStore()
+    store.setSessions('p', [{ id: 's1', title: 'a', time: { updated: 1 } }], {})
+    store.apply('p', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    store.seedStatuses('p', { s1: { type: 'idle' } }, Infinity, { closeRuns })
+    const r = store.get('p', 's1')
+    if (closeRuns) expect(typeof r.ranForMs).toBe('number')
+    else expect(r.ranForMs ?? null).toBe(null)
+  }
+})

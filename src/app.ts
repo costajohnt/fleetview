@@ -333,10 +333,18 @@ export function App({
     // put this line up every second while a session streams, over whatever notice or confirm
     // prompt was showing.
     let failing = false
+    // What the last successful save wrote. A listing notifies on every tick even when nothing moved
+    // (#252), and each save is an fsync and a rename: an identical payload is skipped.
+    let written = ''
     const flush = (leaving = false) => {
       timer = null
       try {
-        persistSeen(store.snapshot(), [...seededProjectKeys.current])
+        const snapshot = store.snapshot()
+        const keys = [...seededProjectKeys.current]
+        const payload = JSON.stringify([snapshot, keys])
+        if (payload === written) return
+        persistSeen(snapshot, keys)
+        written = payload
         failing = false
       } catch (err) {
         const why = (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.message : String(err))

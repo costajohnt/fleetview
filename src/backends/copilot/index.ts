@@ -323,8 +323,10 @@ export function createCopilotBackend({
         try {
           killImpl(-own.pid, 'SIGTERM')
           return { aborted: true }
-        } catch {
-          return { aborted: false }
+        } catch (e) {
+          // EPERM or anything else is a real failure; the callers report it as one.
+          if ((e as NodeJS.ErrnoException)?.code === 'ESRCH') return { aborted: false }
+          throw e
         }
       }
       // Started by another fleetview run, or by the user directly. The lock names the native process
