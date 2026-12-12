@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createLocalWorktree, gitKindOf, localWorktreeRoot } from '../src/worktree.ts'
 import { App } from '../src/app.ts'
+import { errorText } from '../src/use-discovery.ts'
 import { launchDirectory } from '../src/dispatch-target.ts'
 import { makePersistRoster } from '../src/roster-store.ts'
 import { createOpencodeBackend } from '../src/backends/opencode/index.ts'
@@ -904,14 +905,34 @@ test('a recovery that throws shows its message and writes it to the exit log', a
   }
 })
 
-test('a tick that throws while the server is healthy writes the error to the exit log', async () => {
+test('a tick that throws while the server is healthy is logged once, though its numbers vary', async () => {
   const deps = makeDeps()
-  deps.client.listProjects = vi.fn(() => Promise.reject(new TypeError('cannot read tick 279')))
+  let n = 0
+  deps.client.listProjects = vi.fn(() => Promise.reject(new Error(`GET /project → 500: tick 279x ${n++}`)))
   deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: true, server }))
   const { unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
   const file = join(process.env.FLEETVIEW_STATE_DIR!, 'exit.log')
+  const lines = () => (existsSync(file) ? readFileSync(file, 'utf8').match(/poll failed with the server healthy: GET \/project → 500: tick 279x/g) ?? [] : [])
   try {
-    await waitFor(() => existsSync(file) && readFileSync(file, 'utf8').includes('poll failed with the server healthy: cannot read tick 279'))
+    await waitFor(() => n > 5 && lines().length > 0)
+    expect(lines()).toHaveLength(1)
+  } finally {
+    unmount()
+  }
+})
+
+// A server that answers with an error is not unreachable: recovery finds it healthy at once, and
+// the banner must not flash up every tick in between.
+test('a persistent HTTP error with a healthy recovery never shows the unreachable banner', async () => {
+  const deps = makeDeps()
+  let n = 0
+  deps.client.listProjects = vi.fn(() => (n++, Promise.reject(Object.assign(new Error('GET /project → 500: boom'), { status: 500 }))))
+  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: true, server }))
+  const { frames, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
+  try {
+    await waitFor(() => n > 20)
+    await new Promise((r) => setTimeout(r, 1500)) // past the slow-recovery delay
+    expect(frames.some((f: string) => f.includes('unreachable'))).toBe(false)
   } finally {
     unmount()
   }
@@ -925,12 +946,40 @@ test('server-manager lines reach the notice line, including ones queued before m
     await waitFor(() => lastFrame().includes('moved to its own server 279'))
     expect(lastFrame()).not.toContain('fleetview: moved')
     expect(notices.queued).toEqual([])
-    notices.show!('fleetview: a later warning 279')
-    await waitFor(() => lastFrame().includes('a later warning 279'))
+    // Two in one pass are shown together: the second must not replace the first.
+    notices.show!('fleetview: first warning 279. With a long tail nobody can read on one row.')
+    notices.show!('fleetview: second warning 279')
+    await waitFor(() => lastFrame().includes('second warning 279'))
+    expect(lastFrame()).toContain('first warning 279. (more in exit.log); second warning 279')
+    expect(lastFrame()).not.toContain('long tail')
   } finally {
     unmount()
   }
   expect(notices.show).toBeNull() // an unmounted roster queues again
+})
+
+test('a server-manager line that arrives while attached is shown on detach', async () => {
+  const deps = makeDeps()
+  const notices = { show: null as ((m: string) => void) | null, queued: [] as string[] }
+  let detach: any
+  const onAction = vi.fn((a: any) => (a.type === 'enter' ? new Promise((r) => { detach = r }) : undefined))
+  const { lastFrame, stdin, unmount } = render(React.createElement(App, { ...deps, notices, onAction }))
+  try {
+    await waitFor(() => lastFrame().includes('fix tests'))
+    stdin.write('\r')
+    await waitFor(() => lastFrame() === '' && detach)
+    notices.show!('fleetview: said while attached 279')
+    await new Promise((r) => setTimeout(r, 50))
+    detach({ detached: true, sessionId: 's1', worktree: '/x/alpha' })
+    await waitFor(() => lastFrame().includes('said while attached 279'))
+  } finally {
+    unmount()
+  }
+})
+
+test('errorText names the cause undici hides behind "fetch failed"', () => {
+  expect(errorText(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))).toBe('fetch failed (ECONNREFUSED)')
+  expect(errorText(new Error('plain'))).toBe('plain')
 })
 
 test('dispatch targets the selected row\'s project, so a repoll reorder cannot redirect it (F1)', async () => {

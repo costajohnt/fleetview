@@ -45,6 +45,13 @@ type RosterState = RosterType
 
 const VISIBLE_PER_PROJECT = 10
 
+// A server-manager line for the one-row notice: its first sentence, without the CLI's prefix.
+export const firstSentence = (message: string) => {
+  const text = message.replace(/^fleetview: /, '')
+  const cut = /^(.+?[.;])\s/.exec(text)
+  return cut ? `${cut[1]} (more in exit.log)` : text
+}
+
 // opencode's own machinery, not things a user dispatches: `title` names sessions, `summary` and
 // `compaction` handle context. Offering them as @targets would just be noise.
 const INTERNAL_AGENTS = new Set(['compaction', 'summary', 'title'])
@@ -645,18 +652,29 @@ export function App({
     }, ms)
   }, [])
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
-  // While attached a flash would expire unseen, so those wait for the detach like returnNotices do.
+  // Lines that land in one pass are buffered and shown together, or the second flash would replace
+  // the first. Each is cut to its first sentence: the notice line is one row, and the host keeps the
+  // whole text in exit.log. While attached a flash would expire unseen, so those wait for the detach
+  // like returnNotices do.
   useEffect(() => {
     if (!notices) return
-    const say = (messages: string[]) => {
-      const line = messages.map((m) => m.replace(/^fleetview: /, '')).join('; ')
+    const pending: string[] = []
+    let timer: ReturnType<typeof setImmediate> | null = null
+    const flush = () => {
+      timer = null
+      const line = pending.splice(0).map(firstSentence).join('; ')
       if (attachedRef.current) returnNotices.current.push(line)
       else flash(line, 6000)
     }
-    const show = (message: string) => say([message])
+    const show = (message: string) => {
+      pending.push(message)
+      timer ??= setImmediate(flush)
+    }
     notices.show = show
-    if (notices.queued.length) say(notices.queued.splice(0))
+    notices.queued.splice(0).forEach(show)
     return () => {
+      if (timer) clearImmediate(timer)
+      notices.queued.push(...pending) // unshown: the next roster or the exit path gets them
       if (notices.show === show) notices.show = null
     }
   }, [])

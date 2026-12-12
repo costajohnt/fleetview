@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
-import { makePersistSeen, editPrompt, listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runServer, runRm, main, RESTORE_SCREEN, RESET_INPUT_MODES } from '../src/cli.ts'
+import { makePersistSeen, editPrompt, listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runServer, runRm, main, RESTORE_SCREEN, RESET_INPUT_MODES, makeRosterNotices } from '../src/cli.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
@@ -2620,4 +2620,27 @@ test('status says why rather than printing counts when the server is unreachable
   expect(h.errs).toEqual([OPENCODE_MISSING])
   expect(h.codes).toEqual([1])
   expect(h.out).toEqual([])
+})
+
+// #279: ensureServer's lines print until the roster takes the screen, then go to its notice line
+// (queued until one is mounted) and to exit.log; what no roster showed is printed at the end.
+test('the roster notice sink prints before start, then logs and routes to the roster', () => {
+  const log = vi.fn()
+  const print = vi.fn()
+  const routed = makeRosterNotices({ log })
+  const warn = routed.sink(print)
+  warn('fleetview:', 'before the roster')
+  expect(print).toHaveBeenCalledWith('fleetview:', 'before the roster')
+  expect(log).not.toHaveBeenCalled()
+  routed.start()
+  warn('fleetview: queued')
+  expect(routed.notices.queued).toEqual(['fleetview: queued'])
+  const show = vi.fn()
+  routed.notices.show = show
+  warn('fleetview: shown')
+  expect(show).toHaveBeenCalledWith('fleetview: shown')
+  expect(log.mock.calls.map((c) => c[0])).toEqual(['fleetview: queued', 'fleetview: shown'])
+  expect(print).toHaveBeenCalledOnce()
+  expect(routed.leftovers()).toEqual(['fleetview: queued'])
+  expect(routed.leftovers()).toEqual([])
 })

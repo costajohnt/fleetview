@@ -290,19 +290,27 @@ export const RESET_INPUT_MODES = '\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[>4;0m\x1b[<
 // reporting, DECCKM and the kitty stack on in the shell fleetview hands back.
 export const RESTORE_SCREEN = `${MOUSE_OFF}${RESET_INPUT_MODES}\x1b[?25h\x1b[?1049l`
 
-async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = {}) {
-  const rosterFile = defaultRosterFile()
-  // Until the roster loop starts, the screen is the normal one and stderr is readable. After that,
-  // a line on stderr lands under the alternate screen (or in an attached session) and is lost, so it
-  // goes to the roster's notice line, held until a roster is mounted to show it.
+// ensureServer's warn/notice lines for the roster. Until start(), the screen is the normal one and
+// they print. After it, a line on stderr lands under the alternate screen (or in an attached
+// session) and is lost, so each goes to the roster's notice line, held in `queued` until a roster is
+// mounted, and to exit.log, which keeps the whole text through a cut notice line or a crash.
+export function makeRosterNotices({ log = noteExit }: { log?: (line: string) => void } = {}) {
   const notices: { show: ((message: string) => void) | null; queued: string[] } = { show: null, queued: [] }
   let toRoster = false
   const sink = (print: (...args: unknown[]) => void) => (...args: unknown[]) => {
     if (!toRoster) return print(...args)
     const message = args.join(' ')
+    log(message)
     if (notices.show) notices.show(message)
     else notices.queued.push(message)
   }
+  return { notices, sink, start: () => { toRoster = true }, leftovers: () => notices.queued.splice(0) }
+}
+
+async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = {}) {
+  const rosterFile = defaultRosterFile()
+  const routed = makeRosterNotices()
+  const { notices, sink } = routed
   const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService, warn: sink(console.warn), notice: sink(console.error) })
   // The first connect runs on the normal screen, before the alternate one goes up: a cold opencode
   // boot or a fallback-port walk can take many seconds, which used to be a blank alternate screen,
@@ -360,7 +368,7 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
       })
   }
 
-  toRoster = true
+  routed.start()
   try {
     await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first, notices })
   } finally {
@@ -369,7 +377,7 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
       process.removeListener('exit', restoreScreen)
     }
     // Lines no roster got to show (a quit straight after a remount) still reach the user.
-    for (const message of notices.queued) console.error(message)
+    for (const message of routed.leftovers()) console.error(message)
   }
 }
 
