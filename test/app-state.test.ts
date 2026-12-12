@@ -83,6 +83,19 @@ test('^x on a run the backend could not abort says so and does not mark it stopp
   expect(lastFrame()).not.toContain('stopped "fix tests"')
 })
 
+// The same answer on a row that is running is not "nothing running": the backend could not identify
+// the run's process, and the run may well still be going.
+test('^x on a running row the backend could not abort says it could not stop it', async () => {
+  const deps = makeDeps()
+  deps.client.sessionStatus = vi.fn(() => Promise.resolve({ s1: { type: 'busy' } }))
+  const opencode = { ...createOpencodeBackend({ server, client: deps.client }), abort: vi.fn(async () => ({ aborted: false })) }
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, backends: { opencode }, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests') && lastFrame().includes('1 working'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes(`couldn't stop "fix tests"`))
+  expect(lastFrame()).not.toContain('nothing running to stop')
+})
+
 // A server that answers the rename with an HTTP refusal is online; only unreachability is "offline".
 test('a refused rename flashes and does not flag the project offline', async () => {
   const deps = makeDeps()
