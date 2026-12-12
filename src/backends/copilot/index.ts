@@ -309,10 +309,13 @@ export function createCopilotBackend({
       started.delete(id)
       // The pid is kept for as long as this process lives, and ^x on a row that finished hours ago
       // is how it gets removed — by then the pid may belong to something else, and the group signal
-      // would kill that. So the same identity check the lock path makes: only a pid whose argv
-      // still names this session is signalled. One that does not falls through to the lock, which
-      // names the native process if the run is in fact still going.
-      if (own !== undefined && sameRun(psImpl(own.pid), id)) {
+      // would kill that. So a live process at that pid must still name this session in its argv,
+      // the check the lock path makes; one that does not falls through to the lock.
+      // A pid with no process is still signalled: a process group id is not handed out again while
+      // the group has members, so the signal reaches what is left of this run (the native binary
+      // outliving its wrapper) or nothing at all.
+      const info = own === undefined ? undefined : psImpl(own.pid)
+      if (own !== undefined && (info === null || sameRun(info as PidInfo, id))) {
         // Negative pid = the whole group, which is what reaches both the node wrapper and the native
         // binary it execs. ESRCH here means the run exited between the identity check and the signal
         // — a no-op, not a failure, and throwing would be the one abort in three backends that can.

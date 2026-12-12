@@ -185,12 +185,21 @@ test('abort does not signal a pid it started once that now belongs to another pr
   expect(killImpl).not.toHaveBeenCalled()
 })
 
-// The wrapper fleetview spawned can be gone while the native process it started still holds the
-// session: the recorded pid no longer answers for the run, but the lock does.
+// The wrapper fleetview spawned can be gone while the native binary it started runs on in the same
+// group. No process holds the pid, so nothing else can be hit, and the group signal still stops it.
+test('abort still signals the group when the pid it started has no process left', async () => {
+  const { backend, killImpl } = harness({ pid: 777, psImpl: () => null })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: true })
+  expect(killImpl).toHaveBeenCalledWith(-777, 'SIGTERM')
+})
+
+// A pid that now belongs to something else is refused, but the lock still names the process that
+// holds the session, and that one is stopped.
 test('abort falls back to the lock when the pid it started no longer names the run', async () => {
   const { backend, killImpl, stateDir } = harness({
     pid: 777,
-    psImpl: (pid: number) => (pid === 555 ? { startedAt: Date.now(), command: 'copilot --resume=session-1' } : null),
+    psImpl: (pid: number) => ({ startedAt: Date.now(), command: pid === 555 ? 'copilot --resume=session-1' : 'vim notes.txt' }),
   })
   await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
   writeSession(stateDir, 'session-1', '/repo/alpha', { pid: 555 })

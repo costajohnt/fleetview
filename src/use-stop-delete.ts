@@ -222,7 +222,10 @@ export function useStopDelete({
       // M14: a process backend answers {aborted:false} when there was nothing of this run left to
       // signal (no pid, a recycled one, already exited). Marking that "stopped" would label a row
       // whose run may still be going — or that finished on its own — with a stop that never happened.
-      if (isRecord(result) && result.aborted === false) return report('nothing running to stop')
+      // A row that was running a moment ago is not "nothing running": the backend could not tell
+      // which process is this run (or it ended this instant), and saying so keeps the user from
+      // reading a run that is still going as already finished.
+      if (isRecord(result) && result.aborted === false) return report(wasRunning ? `couldn't stop "${row.title}"` : 'nothing running to stop')
       // M4: a session whose "waiting" came only from the ?-heuristic (idle underneath, no real
       // pending permission/question) won't get a session.status SSE event from this abort —
       // nothing else would ever clear the heuristic, so the row would stay stuck showing waiting.
