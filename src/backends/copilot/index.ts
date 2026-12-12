@@ -306,7 +306,6 @@ export function createCopilotBackend({
 
     async abort(id) {
       const own = started.get(id)
-      started.delete(id)
       // The pid is kept for as long as this process lives, and ^x on a row that finished hours ago
       // is how it gets removed — by then the pid may belong to something else, and the group signal
       // would kill that. So a live process at that pid must still name this session in its argv,
@@ -322,13 +321,17 @@ export function createCopilotBackend({
         // — a no-op, not a failure, and throwing would be the one abort in three backends that can.
         try {
           killImpl(-own.pid, 'SIGTERM')
+          started.delete(id)
           return { aborted: true }
         } catch (e) {
-          // EPERM or anything else is a real failure; the callers report it as one.
-          if ((e as NodeJS.ErrnoException)?.code === 'ESRCH') return { aborted: false }
-          throw e
+          // EPERM or anything else is a real failure; the callers report it as one, and the pid is
+          // kept so a retry still reaches this run rather than falling through to the lock.
+          if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
+          started.delete(id)
+          return { aborted: false }
         }
       }
+      started.delete(id) // a pid that no longer looks like this run is forgotten
       // Started by another fleetview run, or by the user directly. The lock names the native process
       // holding the session, and it is not a group leader — so it is signalled directly, which was
       // verified to end the run and remove the lock. A lock left behind by a crash names a pid that
@@ -342,7 +345,9 @@ export function createCopilotBackend({
       try {
         killImpl(lock.pid, 'SIGTERM')
         return { aborted: true }
-      } catch {
+      } catch (e) {
+        // Same rule as the group signal above: only ESRCH means there was nothing left to stop.
+        if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
         return { aborted: false }
       }
     },
