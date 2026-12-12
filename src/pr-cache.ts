@@ -40,7 +40,6 @@ function asPr(p: Record<string, unknown>): PullRequest {
     state: str(p.state),
     isDraft: p.isDraft === true ? true : undefined,
     headRefName: str(p.headRefName),
-    isCrossRepository: p.isCrossRepository === true ? true : undefined,
     statusCheckRollup: Array.isArray(p.statusCheckRollup) ? p.statusCheckRollup.filter(isRecord).map((c) => ({ conclusion: str(c.conclusion), status: str(c.status), state: str(c.state) })) : undefined,
     reviewDecision: str(p.reviewDecision),
   }

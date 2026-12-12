@@ -4,6 +4,7 @@ import {
   prColor,
   byBranch,
   fetchPullRequests,
+  originOwner,
   branchOf,
   prLabel,
   mostUrgentPr,
@@ -91,10 +92,22 @@ test('green needs passing checks and nothing blocking in review', () => {
   expect(prStatus(pr())).toBe('passing')
 })
 
-test('byBranch leaves out a fork\'s pull request, whose head branch name is the fork\'s (#275)', () => {
-  const ours = { number: 1, headRefName: 'main', isCrossRepository: false }
-  const fork = { number: 2, headRefName: 'main', isCrossRepository: true }
-  expect(byBranch([ours, fork]).get('main')).toEqual([ours])
+test('a cross-repository PR is kept only when its head is origin\'s owner (#275)', async () => {
+  const gh = async () => ({ stdout: JSON.stringify([
+    { number: 1, headRefName: 'main' },
+    { number: 2, headRefName: 'main', isCrossRepository: true, headRepositoryOwner: { login: 'stranger' } },
+    { number: 3, headRefName: 'feat', isCrossRepository: true, headRepositoryOwner: { login: 'Me' } },
+  ]) })
+  const numbers = async (owner: string | null) => (await fetchPullRequests('/r', gh as any, {}, () => owner)).prs.map((p: any) => p.number)
+  expect(await numbers('me')).toEqual([1, 3]) // a fork clone: the user's own cross-repo PR stays
+  expect(await numbers(null)).toEqual([1, 2, 3]) // origin unreadable: nothing dropped
+})
+
+test('originOwner reads the owner from https, ssh and scp remotes', () => {
+  for (const url of ['https://github.com/me/repo.git', 'ssh://git@github.com/me/repo', 'git@github.com:me/repo.git']) {
+    expect(originOwner('/r', (() => `${url}\n`) as any)).toBe('me')
+  }
+  expect(originOwner('/r', (() => { throw new Error('no origin') }) as any)).toBe(null)
 })
 
 test('byBranch groups several pull requests onto one branch', () => {
