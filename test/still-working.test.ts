@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
@@ -86,4 +86,27 @@ test('copilot refuses to attach while its own run or another lock holder is aliv
   mkdirSync(join(stateDir, 'other-1'), { recursive: true })
   writeFileSync(join(stateDir, 'other-1', 'inuse.777.lock'), '777')
   expect(() => b.attach({ id: 'other-1', directory: '/repo/alpha' })).toThrow(STILL_WORKING)
+})
+
+// #259 item 6: readMeta must not serve a stale cache entry when another instance rewrites the meta
+// file. After dispatch (which caches pid 4242), overwriting the meta with a new pid (9999) and
+// bumping the mtime should cause the next readMeta call to re-read and see the live pid.
+test('claude readMeta invalidates its cache when the meta file mtime changes', async () => {
+  const spawnImpl = vi.fn(() => child(4242)) as any
+  const runDir = join(tmp(), 'runs')
+  // pid 4242 is dead; pid 9999 is alive — simulates another instance resuming with a new child.
+  // sessionId is set after dispatch() so the psImpl closure has the real UUID for sameRun's check.
+  let sessionId = ''
+  const psImpl = (pid: number) => pid === 9999 ? { startedAt: Date.now(), command: `claude --session-id ${sessionId}` } : null
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl, psImpl })
+  const { id } = await b.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  sessionId = id
+  // Overwrite meta with a new pid, then advance mtime so the cache key mismatches
+  const metaFile = join(runDir, `${id}.json`)
+  writeFileSync(metaFile, JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: 0 }), { mode: 0o600 })
+  const future = new Date(Date.now() + 2000)
+  utimesSync(metaFile, future, future)
+  // With a stale cache readMeta would return pid 4242 (dead) and attach would succeed.
+  // With mtime-keyed invalidation it re-reads and sees pid 9999 (alive) → throws.
+  expect(() => b.attach({ id, directory: '/repo/alpha' })).toThrow(STILL_WORKING)
 })

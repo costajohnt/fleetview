@@ -466,7 +466,24 @@ test('readOpencodeService is null with no record', () => {
 test('startOpencodeService starts the service on 2.x only', () => {
   for (const [version, starts] of [['opencode v2.4.3', true], ['1.18.5', false], ['', false]] as const) {
     const calls: string[][] = []
-    startOpencodeService(((cmd: string, args: string[]) => (calls.push(args), { stdout: version })) as any)
+    // Mock spawnImpl: returns a child-like object whose event callbacks fire synchronously so the
+    // test stays synchronous. The --version child fires data + close(0); the service-start child
+    // only needs unref().
+    const mockSpawn = ((cmd: string, args: string[]) => {
+      calls.push(args)
+      return {
+        stdout: {
+          on: (event: string, cb: (d: Buffer) => void) => {
+            if (event === 'data') cb(Buffer.from(version))
+          },
+        },
+        on: (event: string, cb: (code: number | null) => void) => {
+          if (event === 'close') cb(0)
+        },
+        unref: () => {},
+      }
+    }) as any
+    startOpencodeService(mockSpawn)
     expect(calls.some((a) => a[0] === 'service' && a[1] === 'start')).toBe(starts)
   }
 })

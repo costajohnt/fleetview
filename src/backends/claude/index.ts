@@ -62,14 +62,16 @@ export function createClaudeBackend({
   // itself, so a successful read is cached — without it every poll re-reads and re-parses every run
   // fleetview has ever dispatched, forever, and the run dir only grows. A failed read isn't cached:
   // the meta of a run being dispatched right now appears a moment later.
-  const metaCache = new Map<string, RunMeta>()
+  const metaCache = new Map<string, { data: RunMeta; mtime: number }>()
   const readMeta = (id: string): RunMeta | null => {
-    const cached = metaCache.get(id)
-    if (cached) return cached
+    const file = metaPath(id)
     try {
-      const parsed = JSON.parse(readFileSync(metaPath(id), 'utf8'))
+      const mtime = statSync(file).mtimeMs
+      const cached = metaCache.get(id)
+      if (cached && cached.mtime === mtime) return cached.data
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
       if (typeof parsed?.id !== 'string' || typeof parsed?.directory !== 'string') return null
-      metaCache.set(id, parsed)
+      metaCache.set(id, { data: parsed, mtime })
       return parsed
     } catch {
       return null // absent (a discovered session fleetview never dispatched) or torn; both mean "no pid"
@@ -142,7 +144,7 @@ export function createClaudeBackend({
     // A resume rewrites the meta with the new child's pid, so the cache entry from the first run
     // must go with it — abort() reading the old pid would signal a dead group and leave the live
     // resume running.
-    metaCache.set(id, meta)
+    metaCache.set(id, { data: meta, mtime: statSync(metaPath(id)).mtimeMs })
     return meta
   }
 

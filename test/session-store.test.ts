@@ -170,6 +170,21 @@ test('setSessions with no seen entry stays idle', () => {
   expect(store.get('repoA', 's1').status).toBe('idle')
 })
 
+// #259 item 4: persisted inference must not fire when prev already exists (session already known to
+// this instance). A server-side timestamp bump on a never-run session should not flip it to done.
+test('setSessions does not infer hasRun from persisted data when session is already known', () => {
+  const store: any = createStore()
+  // First setSessions: session appears with updated=5, no persisted entry — lands idle
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], {})
+  expect(store.get('repoA', 's1').status).toBe('idle')
+  // Second setSessions: timestamp bumps to 10; persisted claims updated=5 (would infer hasRun=true
+  // if prev-guard is absent). Because prev already exists, inference must be skipped — still idle.
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 10 } }], {
+    'repoA:s1': { updated: 5, hasRun: false },
+  })
+  expect(store.get('repoA', 's1').status).toBe('idle')
+})
+
 test('snapshot returns updated+hasRun+stopped per key for round-tripping to seen-store', () => {
   const store: any = createStore()
   seed(store)

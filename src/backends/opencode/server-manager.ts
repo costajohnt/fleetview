@@ -75,10 +75,19 @@ export function readOpencodeService(env: NodeJS.ProcessEnv = process.env, identi
 
 // `opencode service start` returns once the service answers, and is a no-op when it already runs.
 // 1.x has no service (and would read `service` as a project directory), so it is asked for only on 2.x.
-export function startOpencodeService(spawnSyncImpl: typeof spawnSync = spawnSync) {
-  const version = spawnSyncImpl('opencode', ['--version'], { encoding: 'utf8', timeout: 5000 })
-  if (!(Number(/(\d+)\./.exec(String(version.stdout ?? ''))?.[1]) >= 2)) return
-  spawnSyncImpl('opencode', ['service', 'start'], { cwd: serverHome(), stdio: 'ignore', timeout: 30_000 })
+// Both steps run asynchronously to avoid blocking the Node event loop (and therefore the Ink TUI)
+// when called from within a running fleetview session.
+export function startOpencodeService(spawnImpl: typeof spawn = spawn) {
+  const versionChild = spawnImpl('opencode', ['--version'], { stdio: ['ignore', 'pipe', 'ignore'] })
+  let versionOut = ''
+  versionChild.stdout?.on('data', (d: Buffer) => { versionOut += String(d) })
+  versionChild.on('close', (code: number | null) => {
+    if (code !== 0) return
+    if (!(Number(/(\d+)\./.exec(versionOut)?.[1]) >= 2)) return
+    const child = spawnImpl('opencode', ['service', 'start'], { cwd: serverHome(), stdio: 'ignore' })
+    child.unref()
+  })
+  versionChild.unref()
 }
 
 // The health check is a request like any other, so it needs the same credential. Without it,

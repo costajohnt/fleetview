@@ -502,7 +502,7 @@ export function createStore() {
         // is closed will show it as completed. Treating a bump as "no run" instead would lose the
         // far more common genuine case, so the inference stays — it is stated here rather than
         // being a surprise.
-        const hasRun = prev?.hasRun || Boolean(persisted && (persisted.hasRun || updatedAt > persisted.updated))
+        const hasRun = prev?.hasRun || (!prev && Boolean(persisted && (persisted.hasRun || updatedAt > persisted.updated)))
         // An error is the last word only until the session does something else. Activity recorded
         // after the error — a turn run from opencode's own TUI, or one fleetview missed while its
         // stream was down — retires it, instead of showing red forever for a session that
