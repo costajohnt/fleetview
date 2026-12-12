@@ -206,6 +206,12 @@ test('a permission reply is routed through its session with `decision`', async (
   expect(calls.at(-1)!.body).toEqual({ decision: 'once' })
 })
 
+// #253: `save` is what an `always` reply persists; it rides along as 1.x's `always`.
+test('a 2.x permission keeps its save globs as `always`', async () => {
+  const { c } = client({ 'GET /api/permission/request': { data: [{ id: 'per_1', sessionID: 'ses_1', action: 'bash', resources: ['git status'], save: ['git status*'] }] } })
+  expect(await c.listPermissions('/repo')).toEqual([expect.objectContaining({ patterns: ['git status'], always: ['git status*'] })])
+})
+
 const form = {
   id: 'frm_1',
   sessionID: 'ses_1',

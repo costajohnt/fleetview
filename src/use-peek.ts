@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useInput } from 'ink'
 import { EMPTY, atEnd, backspaceAt, deleteForwardAt, insertAt, motionOf, move, type TextCursor } from './text-cursor.ts'
 import { parseMouseEvents } from './ui/mouse.ts'
-import { questionOptions, suggestedReply } from './ui/peek.ts'
+import { questionOptions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
 import { OPENCODE_CAPABILITIES } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { STILL_WORKING } from './backends/ps.ts'
@@ -38,6 +38,8 @@ export function usePeek({
   // falls back to opencode's flags for a row whose backend cannot be resolved.
   backendFor,
   capabilitiesOf = () => OPENCODE_CAPABILITIES,
+  // #253: written by Peek on each render. Until it names this request as fully shown, y/a refuse.
+  permissionFit = { current: { fits: false, always: false } },
 }: {
   client: RosterClient
   store: SessionStore
@@ -53,6 +55,7 @@ export function usePeek({
   attached: boolean
   backendFor: (row: RosterSession) => Backend
   capabilitiesOf?: (row: RosterSession) => BackendCapabilities
+  permissionFit?: { current: PermissionFit }
 }) {
   // "Undeliverable replies are saved and sent when the session's process starts again." Keyed by
   // `${projectKey}:${id}` so a saved reply follows its session and nothing else. Replies prefixed
@@ -312,6 +315,11 @@ export function usePeek({
         if (!capabilitiesOf(peekTarget).questions) {
           return setPeekError({ id: peekTarget.id, message: 'this backend has no way to take an answer — → to attach' })
         }
+        // #253: peek could not show the whole request (or, for `a`, what it saves), so it only takes
+        // a deny; approving means attaching and reading it there. The hint says so, and a refused key
+        // says why in the error line rather than doing nothing.
+        const problem = input === 'd' ? null : approvalProblem(permissionFit.current, payload, input === 'a' ? 'a' : 'y')
+        if (problem) return setPeekError({ id: peekTarget.id, message: problem })
         const reply = input === 'y' ? 'once' : input === 'a' ? 'always' : 'reject'
         setPeekError(null)
         // optimistic: apply the reply locally exactly as the real SSE permission.replied would,

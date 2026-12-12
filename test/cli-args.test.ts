@@ -76,6 +76,10 @@ test('answer takes an id and a reply, joined like a prompt', () => {
   expect(parseArgs(['answer', 'ses_1', 'use', 'the', 'other', 'branch'])).toMatchObject({ reply: 'use the other branch' })
   expect(parseArgs(['answer'])).toEqual({ error: 'answer needs a session id' })
   expect(parseArgs(['answer', 'ses_1'])).toEqual({ error: 'answer needs a reply: y, a, d, an option number, or text' })
+  // #253: --request names the permission the reply is for; no other command takes it.
+  expect(parseArgs(['answer', 'ses_1', 'y', '--request', 'per_1'])).toMatchObject({ id: 'ses_1', reply: 'y', request: 'per_1' })
+  expect(parseArgs(['answer', 'ses_1', 'y', '--request'])).toEqual({ error: '--request needs a value' })
+  expect(parseArgs(['attach', 'ses_1', '--request', 'per_1'])).toEqual({ error: '--request is not valid for attach' })
 })
 
 test('watch takes one session id and status takes none', () => {
@@ -103,6 +107,15 @@ test('help, version, and anything unrecognised', () => {
 
 // fleetview's state names are internal; the shell should see agent view's words, so a script written
 // against one works against the other.
+// #253: the oldest pending permission rides along, so `answer --request` has an id to name.
+test('sessionJson names the oldest pending permission by id and label', () => {
+  const row = { id: 's1', status: 'waiting', permission: { id: 'per_1', permission: 'bash', patterns: ['git push'] } }
+  expect(sessionJson(row)).toMatchObject({ permissionId: 'per_1', permissionLabel: 'bash git push' })
+  const none = sessionJson({ id: 's1', status: 'running' })
+  expect(none).not.toHaveProperty('permissionId')
+  expect(none).not.toHaveProperty('permissionLabel')
+})
+
 test('sessionJson translates state to agent view vocabulary', () => {
   const base = { id: 's1', title: 'fix tests', projectKey: '/x/alpha', createdAt: 5, updatedAt: 9 }
   expect(sessionJson({ ...base, status: 'running' }).state).toBe('working')

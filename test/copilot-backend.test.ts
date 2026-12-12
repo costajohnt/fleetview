@@ -585,6 +585,18 @@ test('a group signal refused with EPERM rejects instead of reading as nothing to
   const { backend } = harness({ killImpl, psImpl: () => 'unavailable' })
   const ref = await backend.dispatch({ prompt: 'x', directory: '/repo/alpha' })
   await expect(backend.abort(ref.id, '/repo/alpha')).rejects.toThrow('EPERM')
+  // The pid is kept: a retry signals the same group again instead of falling through to the lock.
+  await expect(backend.abort(ref.id, '/repo/alpha')).rejects.toThrow('EPERM')
+  expect(killImpl.mock.calls.filter((c: any) => c[0] === -4242)).toHaveLength(2)
+})
+
+test('the lock path also rejects on EPERM rather than reading as nothing to stop (#281)', async () => {
+  const killImpl = vi.fn(() => {
+    throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  })
+  const { backend, stateDir } = harness({ killImpl, psImpl: () => 'unavailable' })
+  writeSession(stateDir, 'foreign-live', '/repo/alpha', { pid: 555 })
+  await expect(backend.abort('foreign-live', '/repo/alpha')).rejects.toThrow('EPERM')
 })
 
 // A positional read ends wherever the file did — routinely mid-character once a session prints an

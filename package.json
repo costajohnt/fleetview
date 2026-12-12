@@ -1,7 +1,7 @@
 {
   "name": "fleetview",
   "version": "0.14.0",
-  "description": "Claude Code's agent view for opencode: a roster TUI for backgrounded sessions — dispatch, watch, answer, attach",
+  "description": "Claude Code's agent view for opencode, Claude Code and GitHub Copilot CLI: a roster TUI for backgrounded sessions — dispatch, watch, answer, attach",
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
@@ -42,7 +42,8 @@
   },
   "dependencies": {
     "ink": "^8.0.0",
-    "react": "^19.3.1"
+    "react": "^19.3.1",
+    "string-width": "^8.3.0"
   },
   "optionalDependencies": {
     "node-pty": "^1.1.0"

@@ -457,6 +457,7 @@ test('readOpencodeService refuses a record whose pid is not a live opencode serv
 test('readOpencodeService never points the password off loopback or off http', () => {
   expect(readOpencodeService(serviceFile({ ...record, url: 'http://example.com:49374' }), live)).toBeNull()
   expect(readOpencodeService(serviceFile({ ...record, url: 'https://127.0.0.1:49374' }), live)).toBeNull()
+  expect(readOpencodeService(serviceFile({ ...record, url: 'http://localhost:49374' }), live)).toBeNull() // #273: one family only
   expect(readOpencodeService(serviceFile({ ...record, password: undefined }), live)).toBeNull()
 })
 
@@ -509,6 +510,15 @@ test('ensureServer keeps its own server when the user set a password', async () 
   expect(env.OPENCODE_SERVER_PASSWORD).toBe('user-pw')
 })
 
+test('a mounted roster\'s recovery never asks opencode to start its service (#259)', async () => {
+  const startService = vi.fn()
+  const ensure = makeEnsureServer(ensureDeps({ env: {}, opencodeService: () => null, startService }) as any)
+  expect((await ensure(own, { mounted: true })).server.port).toBe(4900)
+  expect(startService).not.toHaveBeenCalled()
+  await ensure(own) // the launch path still asks
+  expect(startService).toHaveBeenCalledOnce()
+})
+
 test('ensureServer asks opencode to start its service once, then falls back to its own server', async () => {
   const startService = vi.fn()
   const ensure = makeEnsureServer(ensureDeps({ env: {}, opencodeService: () => null, startService }) as any)
@@ -525,6 +535,29 @@ test('ensureServer falls back from a service that rejects its password, without 
   expect((await ensure(own)).server.port).toBe(4900)
   expect(saved).toEqual([])
   expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw') // the fallback adopted fleetview's own, not the service's
+})
+
+// #273: opencode's service password can't be rotated, so a listener that has seen it and failed
+// the check does not get it again; a restarted service (new password) is tried again.
+test('a service password a listener rejected is not offered again in this process', async () => {
+  const env: NodeJS.ProcessEnv = {}
+  let current = svc
+  const shown: string[] = []
+  const probeServer = async (s: { port: number }) => {
+    if (s.port !== svc.port) return 'healthy'
+    shown.push(env.OPENCODE_SERVER_PASSWORD ?? '')
+    return 'unauthorized'
+  }
+  const warn = vi.fn()
+  const ensure = makeEnsureServer(ensureDeps({ env, warn, probeServer, saveServer: () => {}, opencodeService: () => current }) as any)
+  await ensure(own)
+  await ensure(own)
+  expect(shown).toEqual(['svc-pw'])
+  expect(warn).toHaveBeenCalledOnce()
+  expect(warn.mock.calls[0][0]).toContain('opencode service restart')
+  current = { ...svc, password: 'restarted-pw' }
+  await ensure(own)
+  expect(shown).toEqual(['svc-pw', 'restarted-pw'])
 })
 
 test('ensureServer stops presenting a service password once the service is gone', async () => {

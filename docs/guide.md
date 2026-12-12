@@ -149,8 +149,7 @@ again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j n
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
 
-`?` is the live list — it pages with `↓` and is generated from the same table the keys are bound
-from, so it can't drift from this one.
+`?` is the in-app list, and it pages with `↓`.
 
 ![The shortcut list opened with ?, showing the key bindings and input grammar](images/help.png)
 
@@ -177,8 +176,13 @@ than moving, so a follow-up written for one session can never be sent to another
 A pending permission is answerable with `y` allow once · `a` always · `d` deny; a pending
 question shows its choices as a numbered list, answerable by pressing that number. Both only
 work while the reply input is empty, the same rule as ⏎ and space in the main view, and the
-oldest request is answered first. `tab` fills the reply with the choice the session offered so
-you can edit it before sending. A blocked session also shows how long it has been waiting
+oldest request is answered first. The permission banner shows the whole request, taking rows
+from the output below it. `a` is offered only when the session reports what it would save
+(opencode 2.x `save`, 1.x `always`); that scope is shown next to it, and if it is not reported or
+is too long for its row, `a` alone is withdrawn. If the request is too long for the terminal, peek
+offers only `d` and `→` to attach and read it there. A withdrawn key does not answer; it says why
+in the panel instead. `tab` fills the reply with
+the choice the session offered so you can edit it before sending. A blocked session also shows how long it has been waiting
 (`waiting 3m`), which is a different number from the row's age.
 
 ![Peek on a blocked session: a permission banner with y/a/d, a question rendered as a numbered list, and the reply input](images/peek-answer.png)
