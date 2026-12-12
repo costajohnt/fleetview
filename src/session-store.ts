@@ -929,7 +929,12 @@ export function createStore() {
         // `!r.origin`: same rule the sweep and the seeds follow — a claude/copilot row's synthetic
         // "needs input" permission is not opencode's to clear.
         if (r.lastStatus === 'idle' && !r.origin) {
-          if (isRunOpen(r)) r.runEndedAt = now // closes the span ranForMs reports
+          // Closes the span ranForMs reports, when this seed's timing means anything (closeRuns);
+          // otherwise the run ended at some unknown point before now, so its start is forgotten.
+          if (isRunOpen(r)) {
+            if (closeRuns) r.runEndedAt = now
+            else r.runStartedAt = 0
+          }
           r.pendingPermissions.clear()
           r.pendingQuestions.clear()
           // Must be >= mark, or the SAME seedLiveState call's seedPermissions/seedQuestions
