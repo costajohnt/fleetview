@@ -15,7 +15,7 @@ import { opencodeRequest } from './request.ts'
 import { stateDir } from '../../paths.ts'
 import { GIT_SAFE_ARGS } from '../../git-safe.ts'
 import { deleteMergedBranch } from '../../worktree.ts'
-import type { AgentInfo, CommandInfo, ModelSelection, ProvidersResponse, RosterClient } from './client.ts'
+import type { AgentInfo, CommandInfo, ModelSelection, ProvidersResponse } from './client.ts'
 
 type Auth = () => string | undefined
 
@@ -187,7 +187,7 @@ function worktreeBranch(repo: string, dir: string) {
   }
 }
 
-export class OpencodeV2Client implements RosterClient {
+export class OpencodeV2Client {
   baseUrl: string
   fetch: typeof fetch
   auth: Auth
