@@ -23,7 +23,9 @@ export function psInfo(pid: number): PidInfo {
     // follows and may contain spaces. LC_ALL=C pins the month name to what Date.parse reads.
     // stderr is dropped: ps complains there about pids it rejects, and that would leak into
     // fleetview's alt-screen.
-    out = execFileSync('ps', ['-p', String(pid), '-o', 'lstart=,command='], {
+    // -ww: BSD ps cuts the command to $COLUMNS otherwise, and sameRun needs the session id, which
+    // sits at the end of a long argv. procps and macOS both accept it.
+    out = execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'lstart=,command='], {
       encoding: 'utf8',
       env: { ...process.env, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'ignore'],
