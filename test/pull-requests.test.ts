@@ -91,6 +91,12 @@ test('green needs passing checks and nothing blocking in review', () => {
   expect(prStatus(pr())).toBe('passing')
 })
 
+test('byBranch leaves out a fork\'s pull request, whose head branch name is the fork\'s (#275)', () => {
+  const ours = { number: 1, headRefName: 'main', isCrossRepository: false }
+  const fork = { number: 2, headRefName: 'main', isCrossRepository: true }
+  expect(byBranch([ours, fork]).get('main')).toEqual([ours])
+})
+
 test('byBranch groups several pull requests onto one branch', () => {
   const a = pr({ number: 1, headRefName: 'opencode/one' })
   const b = pr({ number: 2, headRefName: 'opencode/one' })

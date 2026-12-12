@@ -21,7 +21,7 @@ const execFileAsync = promisify(execFile)
 
 // Exactly the fields the four consumers need. Asking for more would slow every poll for data
 // nothing renders.
-const FIELDS = 'number,url,state,isDraft,headRefName,statusCheckRollup,reviewDecision'
+const FIELDS = 'number,url,state,isDraft,headRefName,isCrossRepository,statusCheckRollup,reviewDecision'
 
 // `--state all` because merged and closed pull requests have colours of their own — asking only for
 // open ones would make a purple or grey label impossible. The limit is a guard against a repository
@@ -105,6 +105,9 @@ export function byBranch(prs: PullRequest[] = []) {
   const map = new Map<string, PullRequest[]>()
   for (const pr of prs) {
     if (!pr?.headRefName) continue
+    // A fork's PR is listed under the fork's branch name, so `main` or an `opencode/<slug>` from a
+    // fork would label this repository's session. Sessions here push to this repository.
+    if (pr.isCrossRepository === true) continue
     map.set(pr.headRefName, [...(map.get(pr.headRefName) ?? []), pr])
   }
   return map
