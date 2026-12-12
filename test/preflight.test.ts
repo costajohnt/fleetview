@@ -1,4 +1,5 @@
 import { test, expect, vi, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { nodeVersionError, MIN_NODE_MAJOR, run } from '../src/preflight.ts'
 
 afterEach(() => {
@@ -56,4 +57,32 @@ test('run reports a failing cli import and exits 1', async () => {
   await run({ node: `${MIN_NODE_MAJOR}.0.0` }, vi.fn(() => Promise.reject(new Error('Cannot find module ./cli.js'))), exitImpl)
   expect(error).toHaveBeenCalledWith('Cannot find module ./cli.js')
   expect(exitImpl).toHaveBeenCalledWith(1)
+})
+
+// The refusal only reaches an old Node if preflight parses and links there, and the build does not
+// down-level it (tsconfig target esnext only erases types). A static import is hoisted and linked
+// before the version check runs, so importing a fleetview module would crash with that module's
+// syntax error first; so would syntax in this file that an old Node can't parse. Nothing runs the
+// built bin on an old Node, so pin the source instead.
+const preflightSource = readFileSync(new URL('../src/preflight.ts', import.meta.url), 'utf8')
+
+test('preflight statically imports only node: builtins', () => {
+  const statics = [...preflightSource.matchAll(/^\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm)].map((m) => m[1] ?? m[2])
+  expect(statics.length).toBeGreaterThan(0) // the pattern still finds the imports it is meant to check
+  expect(statics.filter((s) => !s.startsWith('node:'))).toEqual([])
+})
+
+test('preflight uses no syntax newer than the oldest Node that runs ESM', () => {
+  const code = preflightSource.replace(/\/\/.*$/gm, '') // comments may say anything
+  const newer: [string, RegExp][] = [
+    ['optional chaining', /\?\./],
+    ['nullish coalescing', /\?\?/],
+    ['logical assignment', /(\|\||&&)=/],
+    ['top-level or any await', /\bawait\b/],
+    ['private class members', /#[A-Za-z_]/],
+    ['class static blocks', /\bstatic\s*\{/],
+    ['using declarations', /\busing\s+[A-Za-z_$]/],
+    ['import attributes', /\bwith\s*\{/],
+  ]
+  expect(newer.filter(([, re]) => re.test(code)).map(([name]) => name)).toEqual([])
 })
