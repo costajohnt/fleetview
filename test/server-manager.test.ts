@@ -5,6 +5,7 @@ import { serverHome } from '../src/backends/opencode/client-v2.ts'
 import { homedir, tmpdir } from 'node:os'
 import { mkdtempSync, existsSync, closeSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SERVER_FILE } from './helpers.ts'
 
 // What a real `opencode serve` answers GET /project with — verified against opencode 1.18.5, which
 // reports its global project even with a completely fresh config dir. `[]` is deliberately NOT this:
@@ -479,7 +480,7 @@ const ensureDeps = (over: Record<string, unknown> = {}) => ({
   spawnServer: () => { throw new Error('should not spawn') },
   saveServer: () => { throw new Error('should not save') },
   identifyServer: () => ({ ok: true }),
-  serverFile: '/tmp/s.json',
+  serverFile: SERVER_FILE,
   ...over,
 })
 
