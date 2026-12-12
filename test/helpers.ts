@@ -27,6 +27,15 @@ export const waitFor = async (fn: () => unknown, timeoutMs = WAIT_MS, stepMs = 1
 // reports the failed expectation. Same 15s ceiling: vi.waitFor's own default is 1s.
 export const waitForExpect = <T>(fn: () => T) => vi.waitFor(fn, { timeout: WAIT_MS, interval: 10 })
 
+// Types into the focused input and waits until the text sits right before the end-of-input caret
+// (text-cursor.ts CARET), so an Enter written next sees it instead of an empty input. A tick here
+// was a positive precondition on a fixed sleep. `shown` is what the input renders when that differs
+// from the bytes written (a paste whose control bytes the input strips).
+export const typeText = async (stdin: { write: (s: string) => void }, lastFrame: () => string, text: string, shown = text) => {
+  stdin.write(text)
+  await waitFor(() => lastFrame().includes(`${shown}█`))
+}
+
 // A block caret (ui/caret.ts) is the character under it in inverse video, which a plain-text match
 // can't see. This spells it as `[x]` so a test can assert where the caret is, then strips the rest
 // of the SGR codes so the match stays contiguous. Takes the RAW frame — once stripped, the caret

@@ -65,7 +65,9 @@ type SessionRecord = {
   serverUpdatedAt: number
   listed: boolean
   stopped: boolean
-  statusSeq?: number
+  // The `seq` of the last live session.status applied to this record, -1 until one is. The
+  // status seed skips a record whose stamp is >= its mark (that status is newer than its snapshot).
+  statusSeq: number
   // The `seq` at which something last REMOVED pending entries from this record — a
   // permission.replied, a question.replied/rejected, or the idle transition that clears both maps.
   // The seeds read it, and it is the answer to the resurrection race: a seed (additive or
@@ -112,11 +114,6 @@ const isQuestion = (text: string) => {
   return !rawLastLine.trim().startsWith('```')
 }
 
-// opencode's placeholder name for a session it hasn't titled yet, e.g.
-// "New session - 2026-07-22T19:51:37.625Z". Its real name arrives ~20s later via session.updated,
-// written by its own small model. Until then fleetview shows the dispatch prompt, so a fresh row says
-// something useful instead of a timestamp — the same trade agent view makes by naming from the
-// prompt immediately and letting a better name replace it.
 // Sentinel for "an error was recorded but its server timestamp isn't known yet". The first
 // refresh after the error adopts whatever the server reports; only a later bump retires it.
 const ERROR_ANCHOR_UNKNOWN = -1
@@ -137,6 +134,11 @@ export const isAbortError = (error: unknown): boolean => {
 // A process backend's {aborted:false} means nothing was signalled at all (M14).
 export const abortStopped = (wasRunning: boolean, result: unknown): boolean => wasRunning && !(isRecord(result) && result.aborted === false)
 
+// opencode's placeholder name for a session it hasn't titled yet, e.g.
+// "New session - 2026-07-22T19:51:37.625Z". Its real name arrives ~20s later via session.updated,
+// written by its own small model. Until then fleetview shows the dispatch prompt, so a fresh row says
+// something useful instead of a timestamp — the same trade agent view makes by naming from the
+// prompt immediately and letting a better name replace it.
 const isPlaceholderTitle = (title: string) => !title || /^New session - \d{4}-/.test(title)
 
 // #52: the one definition of "the server says this session is working". `retry` is a full opencode
@@ -365,15 +367,16 @@ export function createStore() {
         // local Date.now() against a server timestamp would retire errors early or never.
         errorAtServerUpdated: 0,
         serverUpdatedAt: 0, // last `time.updated` the server actually gave us
-        // Whether this record has ever come out of a GET /session listing. Only those are eligible
-        // for setSessions' retire sweep — see there for why a never-listed record must survive.
+        // Whether this record has ever come out of a reconcileListing. Only those are eligible for
+        // its sweep — see there for why a never-listed record must survive.
         listed: false,
         // Agent view's sixth state: "The session was stopped with Ctrl+X or claude stop". The
         // server reports a stopped session as plain idle, so this is fleetview-side memory of the
         // abort — cleared the moment the session runs again.
         stopped: false,
-        // Nothing has been answered on a record that has just been created. -1, not 0: seedMark()
-        // is 0 until the first live event, and `0 >= 0` would make the additive seed skip it.
+        // No live status yet, and nothing answered yet. -1, not 0: seedMark() is 0 until the first
+        // live event, and `0 >= 0` would make the seeds skip the record.
+        statusSeq: -1,
         pendingClearedSeq: -1,
       })
     }
@@ -477,144 +480,132 @@ export function createStore() {
     }
   }
 
-  return {
-    // `retire` opts a listing into being authoritative about what no longer exists: only then is a
-    // record marked `listed`, and only then are vanished records swept. It is off by default because
-    // `setSessions` has five callers and only one of them is serialized. See the sweep below.
-    // `seen` is the persisted seen.json watermark map (seen-store owns that shape); `list` is a
-    // backend's session listing, already through its normaliser — opencode's rows arrive as they came
-    // off GET /session, a process backend's as whatever backend-normalise made of them.
-    setSessions(projectKey: string, list: ListedSession[] & { truncated?: boolean }, seen: SeenMap | undefined, { retire = false }: { retire?: boolean } = {}) {
-      for (const s of list) {
-        // "Subagents and teammates a session spawns aren't listed as separate rows." opencode
-        // models those as child sessions with a parentID, and GET /session returns them alongside
-        // the real ones, so they have to be dropped here or one dispatch can litter the roster
-        // with a row per subagent.
-        if (s.parentID) {
-          childIds.add(s.id)
-          sessions.delete(key(projectKey, s.id)) // prune one an event path already created
-          continue
-        }
-        const k = key(projectKey, s.id)
-        const prev = sessions.get(k)
-        const time = timeOf(s)
-        const updatedAt = time.updated ?? prev?.updatedAt ?? 0
-        const persisted = seen?.[k]
-        // Ran-while-away inference: persisted activity (flag or newer timestamp) means done, even
-        // if this store instance has never seen the session before (post-restart). Known limit: any
-        // server-side touch counts, so renaming a never-run session from opencode's TUI while fleetview
-        // is closed will show it as completed. Treating a bump as "no run" instead would lose the
-        // far more common genuine case, so the inference stays — it is stated here rather than
-        // being a surprise.
-        // Only the first listing of a key compares against `seen` (listedKeys above). Known cost: an
-        // opencode run that starts and ends inside a stream outage, on a session already listed this
-        // mount, stays idle.
-        const firstListing = !listedKeys.has(k)
-        listedKeys.add(k)
-        const hasRun = prev?.hasRun || Boolean(persisted && (persisted.hasRun || (firstListing && updatedAt > persisted.updated)))
-        // An error is the last word only until the session does something else. Activity recorded
-        // after the error — a turn run from opencode's own TUI, or one fleetview missed while its
-        // stream was down — retires it, instead of showing red forever for a session that
-        // succeeded. Without this nothing but an observed `busy` ever cleared it.
-        const incoming = time.updated
-        const anchorUnknown = prev?.errorAtServerUpdated === ERROR_ANCHOR_UNKNOWN
-        // One step of patience: the first refresh after an error establishes the baseline (which
-        // includes the error's own bump, however it was ordered), and only a bump beyond that
-        // baseline counts as the session having done something since.
-        const staleError =
-          !anchorUnknown &&
-          (prev?.errorAtServerUpdated as number) > 0 &&
-          incoming !== undefined &&
-          incoming > prev!.errorAtServerUpdated
-        // #45: and the same retirement is what makes restoring a persisted error safe. `lastError`
-        // was written only by the live `session.error` frame, so every seeded path — a restart, and
-        // `ls`, which builds a fresh store per invocation — rendered a failed session as plain
-        // `done`. The persisted label is adopted only for a record this store has never seen
-        // (`prev` is the authority once it exists, exactly as `stopped` below), and only while the
-        // server's clock agrees nothing has happened since: `updatedAt > persisted.updated` is the
-        // one signal `hasRun` and #53's `stopped` already retire on, and a session that ran again
-        // and succeeded trips it, so the restored error can never outlive the failure it describes.
-        const restoredError = prev || !persisted?.error || updatedAt > persisted.updated ? undefined : persisted.error
-        sessions.set(k, {
-          projectKey,
-          id: s.id,
-          title: asString(s.title) ?? s.id,
-          agent: asString(s.agent) ?? prev?.agent,
-          provisionalTitle: prev?.provisionalTitle ?? '',
-          lastStatus: prev?.lastStatus ?? 'idle',
-          hasRun,
-          pendingPermissions: prev?.pendingPermissions ?? new Map(),
-          pendingQuestions: prev?.pendingQuestions ?? new Map(),
-          lastAssistantText: prev?.lastAssistantText ?? '',
-          snippetCache: prev?.snippetCache ?? '',
-          lastQuestionText: prev?.lastQuestionText ?? '',
-          lastRole: prev?.lastRole,
-          currentAssistantMessageID: prev?.currentAssistantMessageID,
-          lastError: staleError ? null : prev ? prev.lastError : restoredError ?? null,
-          updatedAt,
-          // Carried, not dropped: seedStatuses' two guards compare `statusSeq >= mark`, and an
-          // undefined stamp fails both open. Losing it here let a stale seed mark a genuinely
-          // running session idle, which renders as `completed` — the exact outcome the __seq
-          // protocol exists to prevent, with no indication anything was stale.
-          statusSeq: prev?.statusSeq,
-          // Carried for the same reason as statusSeq: this path rebuilds the record wholesale, and
-          // resetting it to 0 would fail the additive seed's guard open — re-arming exactly the
-          // resurrection that guard exists to prevent, on any tick where a relist and a reply race.
-          pendingClearedSeq: prev?.pendingClearedSeq ?? -1, // -1: see upsert
-          runStartedAt: prev?.runStartedAt ?? 0,
-          runEndedAt: prev?.runEndedAt ?? 0,
-          // A restored error is anchored at the listing that restored it, so the live retirement
-          // above arms immediately: the next listing carrying a newer `time.updated` clears it
-          // without waiting for a fresh error frame to set the anchor.
-          errorAtServerUpdated:
-            anchorUnknown && incoming !== undefined ? incoming : prev?.errorAtServerUpdated ?? (restoredError ? updatedAt : 0),
-          serverUpdatedAt: time.updated ?? prev?.serverUpdatedAt ?? 0,
-          createdAt: time.created ?? prev?.createdAt ?? 0,
-          // Only a retiring listing confers this. A refresh listing (dispatch, /fork) must not, or it
-          // would arm the very record the sweep below must not touch — see there.
-          listed: retire || (prev?.listed ?? false),
-          // #53: a persisted stop is retired by the same server-clock signal `hasRun` above rests
-          // on. Without it, one and the same listing inferred `hasRun` from `updatedAt >
-          // persisted.updated` AND restored `stopped` — and `derive` ranks stopped above done, so a
-          // session stopped with ^x and later run to completion outside fleetview rendered
-          // `stopped` forever and re-persisted itself as stopped on every save. `lastError` has had
-          // this retirement all along (see staleError); `stopped` had none.
-          stopped: prev?.stopped ?? Boolean(persisted?.stopped && !(updatedAt > persisted.updated)),
-          // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
-          // (streamBackend re-lists every poll) would otherwise erase the tag the seeds check.
-          origin: prev?.origin,
-        })
+  // Upserts one backend listing into the store; shared by setSessions and reconcileListing, which
+  // differ only in whether the listing is authoritative (`retire`: it marks records `listed`).
+  // `seen` is the persisted seen.json watermark map (seen-store owns that shape); `list` is a
+  // backend's session listing, already through its normaliser — opencode's rows arrive as they came
+  // off GET /session, a process backend's as whatever backend-normalise made of them.
+  const upsertListing = (projectKey: string, list: ListedSession[], seen: SeenMap | undefined, retire: boolean) => {
+    for (const s of list) {
+      // "Subagents and teammates a session spawns aren't listed as separate rows." opencode
+      // models those as child sessions with a parentID, and GET /session returns them alongside
+      // the real ones, so they have to be dropped here or one dispatch can litter the roster
+      // with a row per subagent.
+      if (s.parentID) {
+        childIds.add(s.id)
+        sessions.delete(key(projectKey, s.id)) // prune one an event path already created
+        continue
       }
-      // Retire records for sessions that have vanished from the listing. `session.deleted` is the
-      // normal way a row goes away, but it is an event: miss it — a stream outage, exactly the
-      // window this relist exists to cover — or delete the session from opencode's own TUI, and
-      // the row is a ghost that survives until the process restarts.
-      //
-      // Only records that have themselves come out of a *retiring* listing are eligible. A blanket
-      // "delete everything absent from the fresh list" deletes the row the user just created:
-      // `dispatch` calls setProvisionalTitle and then relists, and a server listing a beat behind
-      // omits the session that was created milliseconds ago. Same for any record minted by a live
-      // event (session.status, permission.asked) since the last listing.
-      //
-      // The `listed` flag alone is not enough, and getting that wrong cost a session row. Five
-      // callers reach setSessions and only one — seedLiveState's relist — is serialized (chainSeed
-      // serializes it against itself, per worktree). So: a poll issues GET /session at T0; the user
-      // dispatches at T0+ε and that path runs its own listing, which DOES contain the new session;
-      // the stale T0 response then lands, lacks the session, and if its own listing had armed
-      // `listed` the sweep would delete a session that is live and running. Restricting both the
-      // arming and the sweep to the one serialized caller closes it: a refresh listing can neither
-      // arm a record nor retire one, and two retiring listings for a project cannot overlap.
-      //
-      // Residual gap, stated rather than hidden: a session created and deleted entirely between two
-      // retiring listings, known to fleetview only from its events, is never retired — the price of
-      // never deleting a row that is genuinely live.
-      //
-      // After the upsert loop, so a payload that isn't a list throws above having deleted nothing.
-      // An empty array is a real answer ("this project has no sessions"); `null` is not one.
-      // A truncated listing (2.x stops paging at a cap) lacks older sessions that still exist, so it
-      // upserts but retires nothing. `!r.origin`: retiring listings are opencode's alone, so a
-      // claude/copilot row in the same directory is never theirs to sweep, armed or not (#187).
-      if (retire && !list.truncated) {
+      const k = key(projectKey, s.id)
+      const prev = sessions.get(k)
+      const time = timeOf(s)
+      const updatedAt = time.updated ?? prev?.updatedAt ?? 0
+      const persisted = seen?.[k]
+      // Ran-while-away inference: persisted activity (flag or newer timestamp) means done, even
+      // if this store instance has never seen the session before (post-restart). Known limit: any
+      // server-side touch counts, so renaming a never-run session from opencode's TUI while fleetview
+      // is closed will show it as completed. Treating a bump as "no run" instead would lose the
+      // far more common genuine case, so the inference stays — it is stated here rather than
+      // being a surprise.
+      // Only the first listing of a key compares against `seen` (listedKeys above). Known cost: an
+      // opencode run that starts and ends inside a stream outage, on a session already listed this
+      // mount, stays idle.
+      const firstListing = !listedKeys.has(k)
+      listedKeys.add(k)
+      const hasRun = prev?.hasRun || Boolean(persisted && (persisted.hasRun || (firstListing && updatedAt > persisted.updated)))
+      // An error is the last word only until the session does something else. Activity recorded
+      // after the error — a turn run from opencode's own TUI, or one fleetview missed while its
+      // stream was down — retires it, instead of showing red forever for a session that
+      // succeeded. Without this nothing but an observed `busy` ever cleared it.
+      const incoming = time.updated
+      const anchorUnknown = prev?.errorAtServerUpdated === ERROR_ANCHOR_UNKNOWN
+      // One step of patience: the first refresh after an error establishes the baseline (which
+      // includes the error's own bump, however it was ordered), and only a bump beyond that
+      // baseline counts as the session having done something since.
+      const staleError =
+        !anchorUnknown &&
+        (prev?.errorAtServerUpdated as number) > 0 &&
+        incoming !== undefined &&
+        incoming > prev!.errorAtServerUpdated
+      // #45: and the same retirement is what makes restoring a persisted error safe. `lastError`
+      // was written only by the live `session.error` frame, so every seeded path — a restart, and
+      // `ls`, which builds a fresh store per invocation — rendered a failed session as plain
+      // `done`. The persisted label is adopted only for a record this store has never seen
+      // (`prev` is the authority once it exists, exactly as `stopped` below), and only while the
+      // server's clock agrees nothing has happened since: `updatedAt > persisted.updated` is the
+      // one signal `hasRun` and #53's `stopped` already retire on, and a session that ran again
+      // and succeeded trips it, so the restored error can never outlive the failure it describes.
+      const restoredError = prev || !persisted?.error || updatedAt > persisted.updated ? undefined : persisted.error
+      sessions.set(k, {
+        projectKey,
+        id: s.id,
+        title: asString(s.title) ?? s.id,
+        agent: asString(s.agent) ?? prev?.agent,
+        provisionalTitle: prev?.provisionalTitle ?? '',
+        lastStatus: prev?.lastStatus ?? 'idle',
+        hasRun,
+        pendingPermissions: prev?.pendingPermissions ?? new Map(),
+        pendingQuestions: prev?.pendingQuestions ?? new Map(),
+        lastAssistantText: prev?.lastAssistantText ?? '',
+        snippetCache: prev?.snippetCache ?? '',
+        lastQuestionText: prev?.lastQuestionText ?? '',
+        lastRole: prev?.lastRole,
+        currentAssistantMessageID: prev?.currentAssistantMessageID,
+        lastError: staleError ? null : prev ? prev.lastError : restoredError ?? null,
+        updatedAt,
+        // Carried, not reset: seedStatuses' two guards compare `statusSeq >= mark`, and losing the
+        // stamp here let a stale seed mark a genuinely running session idle (`completed`).
+        statusSeq: prev?.statusSeq ?? -1,
+        // Carried for the same reason as statusSeq: this path rebuilds the record wholesale, and
+        // resetting it to 0 would fail the additive seed's guard open — re-arming exactly the
+        // resurrection that guard exists to prevent, on any tick where a relist and a reply race.
+        pendingClearedSeq: prev?.pendingClearedSeq ?? -1, // -1: see upsert
+        runStartedAt: prev?.runStartedAt ?? 0,
+        runEndedAt: prev?.runEndedAt ?? 0,
+        // A restored error is anchored at the listing that restored it, so the live retirement
+        // above arms immediately: the next listing carrying a newer `time.updated` clears it
+        // without waiting for a fresh error frame to set the anchor.
+        errorAtServerUpdated:
+          anchorUnknown && incoming !== undefined ? incoming : prev?.errorAtServerUpdated ?? (restoredError ? updatedAt : 0),
+        serverUpdatedAt: time.updated ?? prev?.serverUpdatedAt ?? 0,
+        createdAt: time.created ?? prev?.createdAt ?? 0,
+        // Only reconcileListing confers this. A refresh listing (dispatch, /fork) must not, or it
+        // would arm the very record reconcileListing's sweep must not touch — see there.
+        listed: retire || (prev?.listed ?? false),
+        // #53: a persisted stop is retired by the same server-clock signal `hasRun` above rests
+        // on. Without it, one and the same listing inferred `hasRun` from `updatedAt >
+        // persisted.updated` AND restored `stopped` — and `derive` ranks stopped above done, so a
+        // session stopped with ^x and later run to completion outside fleetview rendered
+        // `stopped` forever and re-persisted itself as stopped on every save. `lastError` has had
+        // this retirement all along (see staleError); `stopped` had none.
+        stopped: prev?.stopped ?? Boolean(persisted?.stopped && !(updatedAt > persisted.updated)),
+        // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
+        // (streamBackend re-lists every poll) would otherwise erase the tag the seeds check.
+        origin: prev?.origin,
+      })
+    }
+  }
+
+  return {
+    // A refresh listing: upserts, never retires. Any number of callers, in any order.
+    setSessions(projectKey: string, list: ListedSession[], seen: SeenMap | undefined) {
+      upsertListing(projectKey, list, seen, false)
+      notify()
+    },
+
+    // The authoritative listing: upserts, then deletes records that have vanished from it (a missed
+    // `session.deleted`, or a session deleted from opencode's own TUI). Called only from
+    // use-discovery's seedLiveState relist, which chainSeed serializes per worktree, so a stale
+    // listing never lands after a newer one. The rule that keeps a live row: only records some
+    // reconcileListing has carried (`listed`) are swept, and setSessions never sets `listed`,
+    // so a record a dispatch or live event minted since then survives a listing a beat behind.
+    // Residual gap: a session created and deleted between two reconciles is never retired.
+    // The sweep runs after the upsert, so a payload that isn't a list throws having deleted nothing;
+    // an empty array is a real answer. A truncated listing (2.x stops paging at a cap) retires
+    // nothing. `!r.origin`: claude/copilot rows in the same directory are never swept (#187).
+    reconcileListing(projectKey: string, list: ListedSession[] & { truncated?: boolean }, seen: SeenMap | undefined) {
+      upsertListing(projectKey, list, seen, true)
+      if (!list.truncated) {
         const listedIds = new Set(list.map((s) => s.id))
         for (const [k, r] of sessions) {
           // listedKeys too: a session that leaves and is listed again this mount gets the inference.
@@ -666,7 +657,7 @@ export function createStore() {
           if (isRunOpen(r)) r.runEndedAt = Date.now() // closes the span ranForMs reports
           r.pendingPermissions.clear()
           r.pendingQuestions.clear()
-          r.pendingClearedSeq = r.statusSeq as number // this clear is a removal; reuse the stamp taken above
+          r.pendingClearedSeq = r.statusSeq // this clear is a removal; reuse the stamp taken above
         }
         notify()
       } else if (event.type === 'permission.asked') {
@@ -925,7 +916,7 @@ export function createStore() {
         const r = upsert(projectKey, sessionID)
         // GET /session/status lists running subagents alongside real sessions — verified live.
         if (!r) continue
-        if ((r.statusSeq as number) >= mark) continue // I2: a live status applied after the mark wins over this stale seed
+        if (r.statusSeq >= mark) continue // I2: a live status applied after the mark wins over this stale seed
         const wasIdle = r.lastStatus === 'idle'
         r.lastStatus = status?.type ?? 'idle'
         // #48: the seed path's idle now clears pending state exactly as the event path's does. The
@@ -983,7 +974,7 @@ export function createStore() {
         // `!r.origin`: a claude/copilot row shares the projectKey but is never in opencode's status
         // payload, and its statusSeq was stamped when it went busy — long before this seed's mark —
         // so without the tag the sweep marks a running run idle and closeRuns ends its span.
-        if (!r.origin && r.projectKey === projectKey && !(r.id in map) && !((r.statusSeq as number) >= mark)) {
+        if (!r.origin && r.projectKey === projectKey && !(r.id in map) && !(r.statusSeq >= mark)) {
           if (closeRuns && isRunOpen(r)) {
             if (r.lastStatus !== 'idle') {
               // Not idle going into a healthy poll: the run ended within the last interval.

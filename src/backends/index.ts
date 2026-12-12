@@ -64,12 +64,11 @@ export function fallbackBackend(wanted: string, installed: (command: string) => 
 export const NO_AGENT_CLI =
   'fleetview needs at least one of opencode, claude or copilot on your PATH. Install one (opencode from https://opencode.ai) and run fleetview again.'
 
-// Same override chain shape as every other fleetview setting (FLEETVIEW_*, then the pre-rename
-// ROOST_* spelling). An unrecognised value falls back to the default rather than failing the launch:
+// FLEETVIEW_BACKEND, like every other fleetview setting. An unrecognised value falls back to the default rather than failing the launch:
 // a typo in a shell profile must not make the roster unopenable, and `--backend` — which the user
 // typed *this* run — is the form that errors loudly (see cli.ts).
 export function defaultBackendName(env: NodeJS.ProcessEnv = process.env): BackendName {
-  const want = env.FLEETVIEW_BACKEND ?? env.ROOST_BACKEND
+  const want = env.FLEETVIEW_BACKEND
   return isBackendName(want) ? want : DEFAULT_BACKEND
 }
 
