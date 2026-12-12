@@ -618,6 +618,19 @@ test('browse caps to 10 most-recent sessions per project and shows hidden count'
   expect(frame).toContain('… 2 more')
 })
 
+// The save runs on a timer, where a throw is an uncaught exception and cli.ts exits on those.
+test('a seen.json save that fails shows a notice and leaves the roster up', async () => {
+  const deps = makeDeps()
+  const persistSeen = vi.fn(() => {
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+  })
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => lastFrame().includes("couldn't save seen state (ENOSPC)")) // says why
+  expect(persistSeen).toHaveBeenCalled()
+  expect(lastFrame()).toContain('fix tests')
+})
+
 test('seen map prewarms done status on mount; persistSeen called with snapshot', async () => {
   const deps = makeDeps()
   deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 0 } }]))
