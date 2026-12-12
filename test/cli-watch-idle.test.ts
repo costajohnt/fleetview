@@ -70,6 +70,20 @@ test('an unreadable status map is not taken as idle', async () => {
   await h.opened()
   h.online()
   expect(await settled(done)).toBe(false)
+  expect(h.deps.error).toHaveBeenCalledWith("couldn't read ses_abc123's status; waiting on its stream")
+  h.endStream()
+  await done
+})
+
+// opencode 2.x answers null when its active map cannot be read. Same wait, and the same one line:
+// without it a watch on a session that is already idle would wait without a word.
+test('a status map that reads as null keeps waiting and says why', async () => {
+  const h = harness(() => Promise.resolve(null))
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  h.online()
+  expect(await settled(done)).toBe(false)
+  expect(h.deps.error).toHaveBeenCalledWith("couldn't read ses_abc123's status; waiting on its stream")
   h.endStream()
   await done
 })

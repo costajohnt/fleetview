@@ -133,6 +133,15 @@ test('session status keeps only this directory\'s running sessions, as busy', as
   expect(await c.sessionStatus('/repo')).toEqual({ ses_1: { type: 'busy' } })
 })
 
+// An empty map says nobody is running. Anything that is not a map says nothing at all, and the
+// seed must not read it as the first.
+test('an unreadable active map is null, not an empty status map', async () => {
+  const listing = { 'GET /api/session': { data: [{ id: 'ses_1', location: { directory: '/repo' }, time: {} }] } }
+  expect(await client({ 'GET /api/session/active': { data: {} }, ...listing }).c.sessionStatus('/repo')).toEqual({})
+  expect(await client({ 'GET /api/session/active': { data: [] }, ...listing }).c.sessionStatus('/repo')).toBe(null)
+  expect(await client({ 'GET /api/session/active': { data: null }, ...listing }).c.sessionStatus('/repo')).toBe(null)
+})
+
 // #186: the roster's poll asks for every worktree's statuses at once; the active map is fetched once.
 test('a status snapshot fetches the active map once for every directory, and reuses a listing it is given', async () => {
   const { c, calls } = client({

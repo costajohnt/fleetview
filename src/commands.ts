@@ -611,14 +611,14 @@ export async function runWatch(
         // idle frame, so ask once the stream is up: absent from the status map or idle means there
         // is no output coming, which is the honest answer. Asked after connecting, not before, so a
         // turn ending in between is caught by one side or the other. An unreadable status map
-        // proves nothing, so the watch keeps waiting on the stream.
+        // proves nothing, so the watch keeps waiting on the stream — and says so, because a session
+        // that is in fact idle sends nothing more and the command would otherwise sit there mute.
         onOnline: () => {
-          void client.sessionStatus(worktree).then(
-            (statuses) => {
-              if (statuses && typeof statuses === 'object' && (statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')
-            },
-            () => {},
-          )
+          const unread = () => error(`couldn't read ${session.id}'s status; waiting on its stream`)
+          void client.sessionStatus(worktree).then((statuses) => {
+            if (!statuses || typeof statuses !== 'object') return unread()
+            if ((statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')
+          }, unread)
         },
         // No reconnect: a dropped stream mid-watch should end the command rather than silently
         // resume minutes later having missed the output the caller was waiting for.
