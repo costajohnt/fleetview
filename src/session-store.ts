@@ -617,7 +617,11 @@ export function createStore() {
       if (retire && !list.truncated) {
         const listedIds = new Set(list.map((s) => s.id))
         for (const [k, r] of sessions) {
-          if (!r.origin && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) sessions.delete(k)
+          // listedKeys too: a session that leaves and is listed again this mount gets the inference.
+          if (!r.origin && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) {
+            sessions.delete(k)
+            listedKeys.delete(k)
+          }
         }
       }
       notify()
@@ -758,6 +762,7 @@ export function createStore() {
         notify()
       } else if (event.type === 'session.deleted') {
         const p = event.properties
+        listedKeys.delete(key(projectKey, p.info?.id))
         if (sessions.delete(key(projectKey, p.info?.id))) notify()
       }
       // all other bus events: ignore

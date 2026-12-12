@@ -2141,3 +2141,13 @@ test('#45: an aborted session persists no error', () => {
   expect(store.snapshot()['repoA:s1'].error).toBe(undefined)
   expect(store.snapshot()['repoA:s1'].stopped).toBe(true)
 })
+
+// A session that leaves and comes back in the same mount is a first listing again.
+test('a session deleted and listed again this mount still infers a run from seen', () => {
+  const store: any = createStore()
+  const seen = { 'repoA:s1': { updated: 5, hasRun: false } }
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], seen)
+  store.apply('repoA', { type: 'session.deleted', properties: { info: { id: 's1' } } })
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 10 } }], seen)
+  expect(store.get('repoA', 's1').hasRun).toBe(true)
+})
