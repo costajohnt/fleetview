@@ -30,8 +30,10 @@ directory (or `--cwd`). A session in some other directory is not listed. If open
 installed or its server can't be reached, these commands print one line saying so on stderr and
 carry on with claude and copilot. `add`, `answer`, `watch` and `bg` act on opencode sessions only.
 
-Two verbs can't do everything for claude and copilot sessions. `rm` refuses, because neither CLI
-can delete a stored session (`stop` ends a running one). `logs` on a claude session reads its
+Two verbs can't do everything for claude and copilot sessions. `rm` can't delete the stored
+session, because neither CLI can (`stop` ends a running one). On a session in a worktree fleetview
+made, it drops the row from the roster and removes the worktree under the same guards as `^x^x`
+(see the [guide](guide.md)); on any other it refuses. `logs` on a claude session reads its
 transcript file in `~/.claude/projects`; on a copilot session it refuses and points at `attach`
 instead. `stop` on one with nothing running says so rather than claiming it stopped something.
 
@@ -63,14 +65,16 @@ while a session is blocked on a reported request.
 
 Three of agent view's documented fields have no fleetview equivalent and are deliberately omitted
 rather than faked: `pid` and `status` describe a per-session OS process, but opencode runs one
-shared server and never reaps a session, so there is nothing to report; `sessionId` would only
+shared server and never reaps a session, so an opencode row has nothing to report (claude and
+copilot runs do have a process, but `--json` leaves these fields out for every backend); `sessionId` would only
 duplicate `id` (opencode's `ses_…` id is already `id`).
 
 ## Environment
 
 | Variable | What it does |
 |---|---|
-| `OPENCODE_SERVER_PASSWORD` | HTTP basic auth for the opencode server; overrides the password fleetview generates, see [below](#the-server-fleetview-spawns-is-password-protected). `OPENCODE_SERVER_USERNAME` overrides the `opencode` default |
+| `OPENCODE_SERVER_PASSWORD` | HTTP basic auth for the opencode server; overrides the password fleetview generates, see [below](#the-server-fleetview-spawns-is-password-protected). `OPENCODE_SERVER_USERNAME` overrides the `opencode` default. Setting a password keeps fleetview on its own server instead of opencode 2.x's background service |
+| `OPENCODE_PASSWORD` | opencode 2.x's name for the same password; when `OPENCODE_SERVER_PASSWORD` is unset, fleetview copies it there, so it has the same effects |
 | `FLEETVIEW_NOTIFY_CMD` | shell command run on each needs-input / completed / failed transition |
 | `FLEETVIEW_BACKEND` | default backend for dispatches: `opencode` (default), `claude`, `copilot`. `--backend` overrides it, and rejects an unknown name rather than falling back. When opencode is not installed, `opencode` (or nothing set) falls back to the first installed of `claude` and `copilot` |
 | `FLEETVIEW_DEFAULT_PROJECT` | repository a bare dispatch lands in when nothing more specific applies, e.g. `~/repos/ui`. Beats the newest-updated project (which is otherwise whatever opencode touched last) and the highlighted row; the launch directory (its git repository, a `--cwd` path, or a project opencode knows) and a project-grouped highlighted row still win, and a path that no longer exists is skipped |
@@ -79,9 +83,10 @@ duplicate `id` (opencode's `ses_…` id is already `id`).
 | `FLEETVIEW_BACK_ARROW=1` | make every `←` detach while attached, at the cost of that key inside the session (prefer the opencode `app_exit` keybind in the [guide](guide.md#-back-on-an-empty-prompt-recommended) for empty-prompt-only) |
 | `FLEETVIEW_NO_MOUSE=1` | turn off mouse handling entirely |
 | `FLEETVIEW_REDUCED_MOTION=1` | hold the working animation still |
-| `FLEETVIEW_CONFIG_DIR` | where `server.json` and `roster.json` live (default `~/.config/fleetview`) |
-| `FLEETVIEW_STATE_DIR` | where `seen.json` lives (default `~/.local/state/fleetview`) |
+| `FLEETVIEW_CONFIG_DIR` | where `server.json`, `roster.json` and the claude and copilot run logs live (default `~/.config/fleetview`) |
+| `FLEETVIEW_STATE_DIR` | where `seen.json` and the other state files listed [below](#how-it-works) live (default `~/.local/state/fleetview`) |
 | `FLEETVIEW_LOG_DIR` | where `server.log` lives (default `~/.local/state/fleetview/logs`) |
+| `COPILOT_STATE_DIR` | where fleetview reads Copilot CLI sessions from (default `~/.copilot/session-state`) |
 
 ## The server fleetview spawns is password-protected
 
@@ -127,18 +132,36 @@ pid-matched probe as any other server, only to a loopback `http` URL, and is nev
 does). `fleetview server status` names the service when it is in use.
 
 fleetview falls back to spawning its own server when the service can't be started or doesn't
-answer, and when `OPENCODE_SERVER_PASSWORD` is set (the service doesn't take a password from you).
+answer, and when `OPENCODE_SERVER_PASSWORD` (or `OPENCODE_PASSWORD`) is set (the service doesn't take a password from you).
 
 ## How it works
 
-One detached `opencode serve` for everything: opencode tracks all projects in a shared database,
+On opencode 1.x there is one detached `opencode serve` for everything: opencode tracks all projects in a shared database,
 so a single server sees every project regardless of which directory spawned it. fleetview is a
 thin client — REST for actions (scoped per-project via `?directory=`), SSE `/event` for live
 status, one stream per project. Attaching runs `opencode attach <url> -s <id> --dir <worktree>`.
 
-- `~/.config/fleetview/server.json` — `{host, port, pid}`; records the actual port when 4900 is taken
+On opencode 2.x the server is opencode's background service (or fleetview's own `opencode serve`
+when it falls back, see above). The routes live under `/api`, and location-scoped ones take the
+directory in an `x-opencode-directory` header. Live status comes from one server-wide SSE
+`/api/event` stream that fleetview splits per directory. 2.x has no `attach`, so attaching runs
+`opencode --server <url> -s <id> <worktree>`.
+
+- `~/.config/fleetview/server.json` — `{host, port, pid, password, api}` (`password` only when
+  fleetview generated it, `api` is `2` for a 2.x server it spawned); records the actual port when
+  4900 is taken. opencode 2.x's service is never recorded here
 - `~/.config/fleetview/roster.json` — the roster and the grouping mode
+- `~/.config/fleetview/claude-runs/<id>.jsonl` and `<id>.json`: the output and run record of each
+  claude session fleetview dispatched; the log holds the prompt
+- `~/.config/fleetview/copilot/<id>.jsonl`: the output of each copilot session fleetview
+  dispatched; the log holds the prompt. Run logs untouched for 30 days are removed on the next dispatch
 - `~/.local/state/fleetview/seen.json` — per-session read/watermark state
+- `~/.local/state/fleetview/pull-requests.json`: the shared cache of pull request lookups
+- `~/.local/state/fleetview/exit.log`: one line per signal or crash that ended fleetview
+- `~/.local/state/fleetview/dispatch-debug.ndjson`: dispatch diagnostics (name collisions keep the
+  first 200 characters of the prompt)
+- `~/.local/state/fleetview/opencode-home/`: an empty directory used as the opencode server's
+  working directory, so your home directory doesn't become an opencode project
 - `~/.local/state/fleetview/logs/server.log` — the server's stdout/stderr
 - `~/.local/share/opencode/worktree/<repo>/<name>/` — one worktree per dispatched opencode session
 - `~/.local/share/fleetview/worktree/<repo>-<hash>/<name>/` — one worktree per dispatched claude or
