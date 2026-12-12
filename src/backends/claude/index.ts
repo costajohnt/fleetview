@@ -33,6 +33,8 @@ const CAPABILITIES = {
 const POLL_MS = 500
 // How often the dead-pid sweep may ask ps about one working run.
 const SWEEP_MS = 5_000
+// A process that started this long after the run's meta was written is not the run's child.
+const RECYCLED_AFTER_MS = 5_000
 
 // What fleetview records for a session it dispatched, next to the log. The pid is the only handle
 // abort() has, and the directory is what lets events() find this run's log from a directory alone.
@@ -325,9 +327,12 @@ export function createClaudeBackend({
             const meta = readMeta(id)
             if (!meta?.pid) continue
             const info = psImpl(meta.pid)
-            // ps can't say, or the pid is alive and still this run: leave it. A live pid whose argv
-            // does not name the run (recycled after a reboot) is as dead as a missing one.
-            if (info === 'unavailable' || sameRun(info, id)) continue
+            // ps can't say, or the pid is alive and still this run: leave it. A live pid counts as
+            // recycled (after a reboot, say) only when its argv does not name the run AND it started
+            // well after this run did: ps can truncate or a process can retitle its argv, and a
+            // failure line in a live run's log is worse than a row left working.
+            if (info === 'unavailable') continue
+            if (info !== null && (sameRun(info, id) || info.startedAt <= meta.startedAt + RECYCLED_AFTER_MS)) continue
             // Process confirmed dead but log still shows working: write a synthetic result once.
             runFolded.set(id, { ...state, status: 'failed' })
             try {
@@ -392,7 +397,7 @@ export function createClaudeBackend({
       // spawner's synthetic failure. On a run that had already finished, the run's own result is
       // already first and this line is ignored by the fold.
       try {
-        appendFileSync(logPath(id), `${JSON.stringify({ type: 'result', is_error: true, subtype: 'aborted', session_id: id })}\n`)
+        appendFileSync(logPath(id), `\n${JSON.stringify({ type: 'result', is_error: true, subtype: 'aborted', session_id: id })}\n`)
       } catch {
         // the log is gone; the session is unreadable either way
       }

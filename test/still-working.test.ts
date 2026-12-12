@@ -171,8 +171,13 @@ test('the dead-pid sweep writes exactly one result across many polls (#258)', as
   expect(await sweepRun(() => null)).toHaveLength(1)
 })
 
-test('a recycled pid (alive, argv names another program) is a dead run (#258)', async () => {
-  expect(await sweepRun(() => ({ startedAt: 1, command: '/usr/bin/some-daemon' }))).toHaveLength(1)
+test('a recycled pid (alive, another program, started well after the run) is a dead run (#258)', async () => {
+  expect(await sweepRun(() => ({ startedAt: Date.now() + 60_000, command: '/usr/bin/some-daemon' }))).toHaveLength(1)
+})
+
+// ps can truncate argv, and a process can retitle itself: a pid that started with the run is the run.
+test('a live pid that started with the run is left alone even when its argv does not name it (#258)', async () => {
+  expect(await sweepRun(() => ({ startedAt: Date.now(), command: 'claude' }))).toHaveLength(0)
 })
 
 test('the sweep leaves a run alone while ps cannot say, or the pid is still this run (#258)', async () => {
