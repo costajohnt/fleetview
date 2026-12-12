@@ -19,7 +19,10 @@ import {
   removeLocalWorktree,
   removeSessionWorktree,
   isLocalWorktree,
+  opencodeWorktreeBranch,
+  putOnOpencodeBranch,
 } from '../src/worktree.ts'
+import { GIT_SAFE_ARGS } from '../src/git-safe.ts'
 
 // The shape GET /project really returns — verified live against opencode 1.18.4, where creating a
 // worktree for a repo added its directory to that repo's `sandboxes` array and also published the
@@ -646,4 +649,62 @@ test('removeSessionWorktree keeps the worktree when the removal throws, with the
     why: 'failed',
     reason: 'removal failed: contains submodules',
   })
+})
+
+// opencode 2.x branch plumbing (#262, moved from client-v2.ts). The real-git paths are covered through
+// the client in client-v2.test.ts; these pin the argv and the undo order with an injected runner.
+const plumbing = (fail: (args: string[]) => string | undefined) => {
+  const seen: string[][] = []
+  const run = ((_cmd: string, args: string[]) => {
+    seen.push(args)
+    if (args.includes('config')) return '' // no filter drivers configured
+    const out = fail(args.slice(args.indexOf('-C') + 2))
+    if (out === undefined) throw Object.assign(new Error('Command failed'), { stderr: 'fatal: no' })
+    return out
+  }) as any
+  return { run, seen, ops: () => seen.filter((a) => !a.includes('config')).map((a) => a.slice(a.indexOf('-C') + 2).join(' ')) }
+}
+
+test('opencodeWorktreeBranch names only an opencode/ branch of a worktree the repository lists', () => {
+  const porcelain = 'worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /wt/a\nHEAD abc\nbranch refs/heads/opencode/a\n\nworktree /wt/b\nHEAD abc\nbranch refs/heads/mine'
+  const { run, seen } = plumbing(() => porcelain)
+  expect(opencodeWorktreeBranch('/repo', '/wt/a', run)).toBe('opencode/a')
+  expect(opencodeWorktreeBranch('/repo', '/wt/b', run)).toBeUndefined()
+  expect(opencodeWorktreeBranch('/repo', '/wt/c', run)).toBeUndefined()
+  expect(opencodeWorktreeBranch('/repo', '/wt/a', plumbing(() => undefined).run)).toBeUndefined()
+  for (const args of seen) expect(args.slice(0, GIT_SAFE_ARGS.length)).toEqual(GIT_SAFE_ARGS)
+})
+
+test('putOnOpencodeBranch steps around a taken name, with the safe overrides on every call', async () => {
+  const { run, seen, ops } = plumbing((a) => (a[0] === 'symbolic-ref' && a[1] === '-q' ? undefined : a[0] === 'branch' ? 'opencode/wt\nopencode/wt-x' : ''))
+  const remove = vi.fn(() => Promise.resolve())
+  await putOnOpencodeBranch('/x/wt', remove, run)
+  expect(ops()).toEqual([
+    'symbolic-ref -q HEAD',
+    'branch --list opencode/wt* --format=%(refname:short)',
+    'update-ref refs/heads/opencode/wt-2 HEAD ',
+    'symbolic-ref HEAD refs/heads/opencode/wt-2',
+  ])
+  for (const args of seen) expect(args.slice(0, GIT_SAFE_ARGS.length)).toEqual(GIT_SAFE_ARGS)
+  expect(remove).not.toHaveBeenCalled()
+})
+
+test('putOnOpencodeBranch leaves a worktree already on a branch alone', async () => {
+  const { run, ops } = plumbing(() => 'refs/heads/opencode/wt')
+  await putOnOpencodeBranch('/x/wt', () => Promise.resolve(), run)
+  expect(ops()).toEqual(['symbolic-ref -q HEAD'])
+})
+
+test('putOnOpencodeBranch undoes the branch, then the worktree, and names what it could not undo', async () => {
+  const failing = (undo: boolean) => plumbing((a) => (a[0] === 'symbolic-ref' || (a[0] === 'update-ref' && a[1] === '-d' && !undo) ? undefined : ''))
+  const clean = failing(true)
+  const remove = vi.fn(() => Promise.resolve())
+  await expect(putOnOpencodeBranch('/x/wt', remove, clean.run)).rejects.toThrow(/^git symbolic-ref: fatal: no$/)
+  expect(clean.ops().at(-1)).toBe('update-ref -d refs/heads/opencode/wt')
+  expect(remove).toHaveBeenCalledTimes(1)
+
+  const stuck = failing(false)
+  await expect(putOnOpencodeBranch('/x/wt', () => Promise.reject(new Error('500')), stuck.run)).rejects.toThrow(
+    'git symbolic-ref: fatal: no; left behind: branch opencode/wt, worktree /x/wt',
+  )
 })
