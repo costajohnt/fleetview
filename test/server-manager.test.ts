@@ -565,6 +565,38 @@ test('ensureServer stops presenting a service password once the service is gone'
   expect(env.OPENCODE_SERVER_PASSWORD).toBe('own-pw')
 })
 
+// #279: the move off the service changes what the roster shows, so it is said once.
+test('moving from the service to fleetview\'s own server is announced once', async () => {
+  const env: NodeJS.ProcessEnv = {}
+  let service: typeof svc | null = svc
+  const notice = vi.fn()
+  const probeServer = async (s: { port: number }) => (env.OPENCODE_SERVER_PASSWORD === (s.port === svc.port ? 'svc-pw' : 'own-pw') ? 'healthy' : 'unauthorized')
+  const ensure = makeEnsureServer(ensureDeps({ env, notice, probeServer, opencodeService: () => service }) as any)
+  await ensure(own)
+  expect(notice).not.toHaveBeenCalled()
+  service = null
+  await ensure(own)
+  expect(notice).toHaveBeenCalledOnce()
+  expect(notice.mock.calls[0][0]).toContain(`opencode's service on 127.0.0.1:${svc.port} stopped answering, so fleetview now uses the opencode server on 127.0.0.1:4900`)
+  await ensure(own)
+  expect(notice).toHaveBeenCalledOnce()
+})
+
+// #279: 0.14.0 wrote the service's port and password to server.json as fleetview's own record.
+test('a saved record that is the service\'s is dropped when the service is in use', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fv-279-')), 'server.json')
+  const ensureWith = (saved: object) => {
+    writeFileSync(file, JSON.stringify(saved))
+    return makeEnsureServer(ensureDeps({ env: {}, serverFile: file, opencodeService: () => svc }) as any)(saved as any)
+  }
+  await ensureWith(own)
+  expect(existsSync(file)).toBe(true) // fleetview's own record stays for the fallback
+  await ensureWith({ host: '127.0.0.1', port: svc.port, pid: null, password: 'other-pw' })
+  expect(existsSync(file)).toBe(true) // the service's port, but not its password
+  await ensureWith({ host: '127.0.0.1', port: svc.port, pid: null, password: svc.password })
+  expect(existsSync(file)).toBe(false)
+})
+
 test('a gone service\'s password never arms the private server fleetview spawns', async () => {
   const env: NodeJS.ProcessEnv = {}
   let service: typeof svc | null = svc

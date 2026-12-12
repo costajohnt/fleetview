@@ -114,6 +114,13 @@ export function loadServer(file: string): ServerRef | null {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1'])
 
+// Best effort: a record that is already gone is the outcome wanted.
+export function forgetServer(file: string) {
+  try {
+    unlinkSync(file)
+  } catch {}
+}
+
 export function saveServer(file: string, server: ServerRef) {
   // atomicWrite's dir re-tightening matters here (F6): server.json now holds the spawned server's
   // generated password, so this dir being 0700 is load-bearing.

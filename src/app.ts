@@ -8,6 +8,7 @@ import { connectEvents } from './backends/opencode/event-mux.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND, NO_AGENT_CLI, resolveBackend } from './backends/index.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
+import { stripControl } from './text-utils.ts'
 import { withMember, withoutMember, type Roster as RosterType } from './roster-store.ts'
 import { Roster, flattenGroups, navigableRows } from './ui/roster.ts'
 import { DispatchInput, inputRows, INPUT_BOX_ROWS } from './ui/dispatch-input.ts'
@@ -62,6 +63,9 @@ type AppProps = {
   ensureServerImpl?: () => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
   serverReady?: boolean
   serverFailReason?: string
+  // The server manager's warnings and notices, which would otherwise print to stderr under the
+  // alternate screen. Shown in the notice line; ones from before this App mounted wait in `queued`.
+  notices?: { show: ((message: string) => void) | null; queued: string[] }
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
   persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
@@ -94,6 +98,7 @@ export function App({
   ensureServerImpl,
   serverReady = true,
   serverFailReason,
+  notices,
   onAction,
   seen,
   persistSeen,
@@ -254,7 +259,11 @@ export function App({
   const [pendingSelect, setPendingSelect] = useState<{ id: string; projectKey: string } | null>(null)
   const [helpPageIndex, setHelpPageIndex] = useState(0)
   const [offlineProjects, setOfflineProjects] = useState<Set<string>>(new Set())
-  const [serverDown, setServerDown] = useState(false)
+  // null while the server answers; otherwise why it does not, for the banner.
+  const [serverDown, setServerDownState] = useState<{ reason?: string } | null>(null)
+  const setServerDown = useCallback((down: boolean, reason?: string) => {
+    setServerDownState((prev) => (!down ? null : prev && (reason === undefined || reason === prev.reason) ? prev : { reason: reason ?? prev?.reason }))
+  }, [])
   const [projects, setProjects] = useState<Project[]>([])
   // Pull requests, keyed the way they are looked up: branch to pull requests, plus the branch each
   // project directory is on. `reasons` maps repository directory to why THAT repository has no
@@ -636,6 +645,21 @@ export function App({
     }, ms)
   }, [])
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
+  // While attached a flash would expire unseen, so those wait for the detach like returnNotices do.
+  useEffect(() => {
+    if (!notices) return
+    const say = (messages: string[]) => {
+      const line = messages.map((m) => m.replace(/^fleetview: /, '')).join('; ')
+      if (attachedRef.current) returnNotices.current.push(line)
+      else flash(line, 6000)
+    }
+    const show = (message: string) => say([message])
+    notices.show = show
+    if (notices.queued.length) say(notices.queued.splice(0))
+    return () => {
+      if (notices.show === show) notices.show = null
+    }
+  }, [])
   // The same line without a timeout, for work in flight: a dispatch says what it is doing until
   // its own confirmation or failure flash replaces it (or null clears it). A timer would blank it
   // mid-step on a slow worktree, which is exactly the silence it exists to fill.
@@ -1194,8 +1218,11 @@ export function App({
     serverDown
       ? React.createElement(
           Text,
-          { color: theme.danger },
-          'opencode server unreachable — will keep retrying; restart fleetview if this persists',
+          { color: theme.danger, wrap: 'truncate' },
+          // A missing CLI is not something retrying fixes, so it is said on its own.
+          serverDown.reason === OPENCODE_MISSING
+            ? OPENCODE_MISSING
+            : `opencode server unreachable${serverDown.reason ? ` (${stripControl(serverDown.reason).replace(/\s+/g, ' ')})` : ''} — will keep retrying; restart fleetview if this persists`,
         )
       : null,
   )

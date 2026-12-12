@@ -12,6 +12,9 @@ import type { RosterClient } from './backends/opencode/client.ts'
 import { ownershipKnown } from './backends/opencode/request.ts'
 import type { Roster } from './roster-store.ts'
 import type { connectEvents } from './backends/opencode/event-mux.ts'
+import { noteExit } from './paths.ts'
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 // repoll keeps stale (vanished) projects in place — only union in what's fresh, never drop.
 // `time` is a project row's own wire field, so the sort reads it the way every other payload is
@@ -111,7 +114,8 @@ export function useDiscovery({
   activateBackendRef: { current: ((name: string) => Promise<void>) | null }
   flushSavedReplies: { current: () => void }
   setOfflineProjects: (updater: (s: Set<string>) => Set<string>) => void
-  setServerDown: (down: boolean) => void
+  // `reason` is shown on the banner; a call without one keeps the reason already there.
+  setServerDown: (down: boolean, reason?: string) => void
   // Flipped once the first round has seeded what it found (or failed): until then an empty roster
   // means "not looked yet", not "nothing here", and App draws a loading line instead of the
   // empty-state hint.
@@ -147,6 +151,11 @@ export function useDiscovery({
       resyncAt = -Infinity
     }
     let pendingReconnect = false
+    // exit.log never rotates, so a failure that repeats every tick is written once until it changes.
+    let lastLogged = ''
+    const logOnce = (line: string) => {
+      if (line !== lastLogged) noteExit((lastLogged = line))
+    }
     let intervalId: ReturnType<typeof setInterval> | undefined
 
     // Live-state reconciliation: GET /session/status + GET /permission + GET /question catch a
@@ -508,11 +517,14 @@ export function useDiscovery({
             void chainSeed(p.worktree, { additive: true, closeRuns, relist: true, shared }).finally(() => periodicSeeds.delete(p.worktree))
           }
         }
-      } catch {
+      } catch (e) {
         tickFailedSinceResync = true
         tickFailedAt = Date.now()
+        const failure = errorText(e)
         // A failed round has looked too: the server-down banner, not a loading line, explains it.
         if (!cancelled) setListed?.(true)
+        // Up before recovery is awaited: it can start opencode's service (up to 30s) and walk ports.
+        if (!cancelled) setServerDown(true, failure)
         // transient listProjects failure — try to recover the server itself before the next poll tick
         try {
           // A caller that wired no recovery (a test harness) has nothing to try — the server stays
@@ -522,9 +534,11 @@ export function useDiscovery({
           const r = ensureServerImpl ? await ensureServerImpl() : null
           if (cancelled) return
           if (!r?.ok) {
-            setServerDown(true)
+            setServerDown(true, r?.reason)
           } else if (r.server.port === server.port) {
             setServerDown(false) // same port came back healthy — streams self-recover
+            // The server is fine, so the tick failed for some other reason. Kept, not lost every 2s.
+            logOnce(`poll failed with the server healthy: ${failure}`)
           } else if (attachedRef?.current) {
             // Remounting Ink now would fight the pty child that owns the terminal. server.json
             // already names the new port; remount on the first poll after the user detaches.
@@ -536,8 +550,10 @@ export function useDiscovery({
             onAction({ type: 'reconnect' })
             exit()
           }
-        } catch {
-          if (!cancelled) setServerDown(true)
+        } catch (e2) {
+          // Recovery itself threw (an unreadable server.json, say): not a server state, so logged too.
+          logOnce(`server recovery failed: ${errorText(e2)}`)
+          if (!cancelled) setServerDown(true, errorText(e2))
         }
       } finally {
         polling = false

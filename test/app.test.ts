@@ -806,7 +806,7 @@ test('repoll recovers from a dead server: shows a banner then clears it once hea
   try {
     await waitFor(() => lastFrame().includes('fix tests')) // the initial seed has landed (a fixed tick raced it under load)
     listProjectsFailing = true // next repoll tick fails, driving the recovery attempt
-    await waitFor(() => lastFrame().includes('opencode server unreachable — will keep retrying'))
+    await waitFor(() => lastFrame().includes('opencode server unreachable (') && lastFrame().includes('will keep retrying'))
     expect(deps.ensureServerImpl.mock.calls.length).toBeGreaterThanOrEqual(1)
     // Never handed App's own `server`: on opencode 2.x that is the service's record, and recovery
     // from it spawned a private server on the service's port under the service's password.
@@ -859,6 +859,78 @@ test('repoll recovery via ensureServerImpl on a DIFFERENT port dispatches reconn
   } finally {
     unmount()
   }
+})
+
+// #279: the banner says why, and says it while recovery is still running.
+test('the server-down banner names the failure, before recovery returns and after it fails', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.reject(new Error('connect ECONNREFUSED')))
+  let fail: (r: unknown) => void = () => {}
+  deps.ensureServerImpl = vi.fn(() => new Promise((r) => (fail = r)))
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
+  try {
+    await waitFor(() => lastFrame().includes('opencode server unreachable (connect ECONNREFUSED)'))
+    fail({ ok: false, server, reason: 'server did not become healthy' })
+    await waitFor(() => lastFrame().includes('opencode server unreachable (server did not become healthy)'))
+  } finally {
+    unmount()
+  }
+})
+
+test('a recovery that finds no opencode CLI says so instead of promising a retry', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.reject(new Error('down')))
+  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: false, server, reason: OPENCODE_MISSING }))
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
+  try {
+    await waitFor(() => lastFrame().includes('fleetview needs the opencode CLI'))
+    expect(lastFrame()).not.toContain('will keep retrying')
+  } finally {
+    unmount()
+  }
+})
+
+test('a recovery that throws shows its message and writes it to the exit log', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.reject(new Error('down')))
+  deps.ensureServerImpl = vi.fn(() => Promise.reject(new Error('EACCES: server.json unreadable 279')))
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
+  try {
+    await waitFor(() => lastFrame().includes('(EACCES: server.json unreadable 279)'))
+    const log = readFileSync(join(process.env.FLEETVIEW_STATE_DIR!, 'exit.log'), 'utf8')
+    expect(log.match(/server recovery failed: EACCES: server.json unreadable 279/g)).toHaveLength(1) // once, not every tick
+  } finally {
+    unmount()
+  }
+})
+
+test('a tick that throws while the server is healthy writes the error to the exit log', async () => {
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.reject(new TypeError('cannot read tick 279')))
+  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: true, server }))
+  const { unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 10 }))
+  const file = join(process.env.FLEETVIEW_STATE_DIR!, 'exit.log')
+  try {
+    await waitFor(() => existsSync(file) && readFileSync(file, 'utf8').includes('poll failed with the server healthy: cannot read tick 279'))
+  } finally {
+    unmount()
+  }
+})
+
+test('server-manager lines reach the notice line, including ones queued before mount', async () => {
+  const deps = makeDeps()
+  const notices = { show: null as ((m: string) => void) | null, queued: ['fleetview: moved to its own server 279'] }
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, notices, onAction: vi.fn() }))
+  try {
+    await waitFor(() => lastFrame().includes('moved to its own server 279'))
+    expect(lastFrame()).not.toContain('fleetview: moved')
+    expect(notices.queued).toEqual([])
+    notices.show!('fleetview: a later warning 279')
+    await waitFor(() => lastFrame().includes('a later warning 279'))
+  } finally {
+    unmount()
+  }
+  expect(notices.show).toBeNull() // an unmounted roster queues again
 })
 
 test('dispatch targets the selected row\'s project, so a repoll reorder cannot redirect it (F1)', async () => {

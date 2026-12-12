@@ -292,7 +292,18 @@ export const RESTORE_SCREEN = `${MOUSE_OFF}${RESET_INPUT_MODES}\x1b[?25h\x1b[?10
 
 async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = {}) {
   const rosterFile = defaultRosterFile()
-  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService })
+  // Until the roster loop starts, the screen is the normal one and stderr is readable. After that,
+  // a line on stderr lands under the alternate screen (or in an attached session) and is lost, so it
+  // goes to the roster's notice line, held until a roster is mounted to show it.
+  const notices: { show: ((message: string) => void) | null; queued: string[] } = { show: null, queued: [] }
+  let toRoster = false
+  const sink = (print: (...args: unknown[]) => void) => (...args: unknown[]) => {
+    if (!toRoster) return print(...args)
+    const message = args.join(' ')
+    if (notices.show) notices.show(message)
+    else notices.queued.push(message)
+  }
+  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService, warn: sink(console.warn), notice: sink(console.error) })
   // The first connect runs on the normal screen, before the alternate one goes up: a cold opencode
   // boot or a fallback-port walk can take many seconds, which used to be a blank alternate screen,
   // and any warning ensureServer prints stays readable instead of vanishing with that screen. The
@@ -345,13 +356,16 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
       })
   }
 
+  toRoster = true
   try {
-    await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first })
+    await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first, notices })
   } finally {
     if (tty) {
       restoreScreen()
       process.removeListener('exit', restoreScreen)
     }
+    // Lines no roster got to show (a quit straight after a remount) still reach the user.
+    for (const message of notices.queued) console.error(message)
   }
 }
 
@@ -363,7 +377,8 @@ async function rosterLoop(
     serverFile,
     launch = {},
     first,
-  }: { rosterFile: string; ensureServer: EnsureServer; serverFile: string; launch?: Launch; first?: Awaited<ReturnType<EnsureServer>> },
+    notices,
+  }: { rosterFile: string; ensureServer: EnsureServer; serverFile: string; launch?: Launch; first?: Awaited<ReturnType<EnsureServer>>; notices?: { show: ((message: string) => void) | null; queued: string[] } },
 ) {
   // `first` is runRoster's pre-alt-screen connect; every later iteration connects again here.
   let pending = first
@@ -405,6 +420,7 @@ async function rosterLoop(
           ensureServerImpl: () => ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER),
           serverReady: r.ok || local !== null,
           serverFailReason: r.reason,
+          notices,
           seen,
           persistSeen: makePersistSeen({ seen, saveSeen, seenFile: defaultSeenFile() }),
           // Shared across instances (pr-cache.ts): one gh call per repository per PR_POLL_MS, however

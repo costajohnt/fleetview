@@ -4,7 +4,7 @@ import { closeSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerRef } from '../../types.ts'
-import { loadServer, openPrivateAppend, saveServer, withServerLock } from '../../registry.ts'
+import { forgetServer, loadServer, openPrivateAppend, saveServer, withServerLock } from '../../registry.ts'
 import { stripControl } from '../../text-utils.ts'
 import { authHeader, isV2Info, isV2Unauthorized, noteOpencodeApi } from './client.ts'
 import { serverHome } from './client-v2.ts'
@@ -679,9 +679,23 @@ export function makeEnsureServer({
     if (env.OPENCODE_SERVER_PASSWORD === service.password) dropPassword(env)
     return null
   }
+  // The service answered the last pass, so a pass that ends on any other server is a move to say out loud.
+  let onService: ServerRef | null = null
   return async (saved: ServerRef) => {
     const service = await useService()
-    return service ? { ok: true, server: service } : ensure(saved, false)
+    if (service) {
+      // 0.14.0 recorded the service as fleetview's own server. Kept, a pass that finds the service gone
+      // would spawn a private server on the service's port armed with the service's old password.
+      if (saved.password === service.password && saved.port === service.port) forgetServer(serverFile)
+      onService = service
+      return { ok: true, server: service }
+    }
+    const r = await ensure(saved, false)
+    if (onService && r.ok) {
+      notice(`fleetview: opencode's service on ${onService.host}:${onService.port} stopped answering, so fleetview now uses the opencode server on ${r.server.host}:${r.server.port}. Sessions started outside fleetview show as idle there; restart fleetview to go back to the service.`)
+      onService = null
+    }
+    return r
   }
 }
 
