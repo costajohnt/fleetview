@@ -110,6 +110,11 @@ describe('move', () => {
   })
   test('up on the first line goes to the start, down on the last line to the end', () => {
     expect(move({ text: 'ab\ncd', cursor: 1 }, 'up').cursor).toBe(0)
+    // A prompt that starts with a newline: the caret at 0 is already on the first line, and the
+    // line above the second one is that empty first line.
+    expect(move({ text: '\nfoo', cursor: 0 }, 'up').cursor).toBe(0)
+    expect(move({ text: '\nfoo', cursor: 3 }, 'up').cursor).toBe(0)
+    expect(move({ text: '\n\nfoo', cursor: 4 }, 'up').cursor).toBe(1)
     expect(move({ text: 'ab\ncd', cursor: 4 }, 'down').cursor).toBe(5)
     expect(move({ text: 'single', cursor: 3 }, 'down').cursor).toBe(6)
   })
