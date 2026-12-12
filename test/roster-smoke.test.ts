@@ -1,7 +1,7 @@
 import { test, expect, afterEach } from 'vitest'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { waitFor } from './helpers.ts'
 
@@ -22,7 +22,14 @@ const LEAVE_ALT_SCREEN = '\x1b[?1049l'
 // The dispatch input's placeholder: drawn once the roster is up, empty or not.
 const DRAWN = 'describe a task and press'
 const homes: string[] = []
+const children: any[] = []
 afterEach(() => {
+  // A failed wait leaves the shell and fleetview running, and the pty handle would hold the worker.
+  for (const child of children.splice(0)) {
+    try {
+      process.kill(-child.pid, 'SIGKILL') // node-pty makes the shell a session leader
+    } catch {}
+  }
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
@@ -35,11 +42,14 @@ function start() {
   mkdirSync(work)
   writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 0\n')
   chmodSync(join(bin, 'claude'), 0o755)
+  // node by symlink, not its directory on PATH: an npm-global or nvm bin also holds a real opencode,
+  // which would start a detached server here and make this the wrong case.
+  symlinkSync(process.execPath, join(bin, 'node'))
   const env = {
     HOME: home,
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_STATE_HOME: join(home, '.local', 'state'),
-    PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+    PATH: [bin, '/usr/bin', '/bin'].join(':'),
     TERM: 'xterm-256color',
   }
   // Under a shell that outlives fleetview: node-pty can drop a child's last bytes when the child's
@@ -47,6 +57,7 @@ function start() {
   // exit status (128 + signal for a signal) and holds the pty open while they drain.
   const script = `"$0" "$1" --cwd "$2"; echo "EXIT=$?"; sleep 0.3`
   const child = pty.spawn('/bin/sh', ['-c', script, process.execPath, CLI, work], { name: 'xterm-256color', cols: 100, rows: 30, cwd: work, env })
+  children.push(child)
   let out = ''
   child.onData((d: string) => {
     out += d
