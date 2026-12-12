@@ -2,7 +2,7 @@ import { test, expect, vi } from 'vitest'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runRm } from '../src/cli.ts'
+import { runRm } from '../src/commands.ts'
 import { SERVER_FILE } from './helpers.ts'
 
 // `fleetview rm` on an isolated session: when its worktree goes, and what it says about it (H5, L1).

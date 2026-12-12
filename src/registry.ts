@@ -3,13 +3,13 @@ import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, sta
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import type { ServerRef } from './types.ts'
-import { atomicWrite, fleetviewDir } from './paths.ts'
+import { atomicWrite } from './paths.ts'
 
 // Exported so a second consumer of the config dir doesn't become a second copy of the env-override
 // logic (roster-store.ts is one), and because the config dir is no longer only server.json's
 // parent: the process-backed backends keep a per-session log under it. Read at call time, not
 // module load: the tests set FLEETVIEW_CONFIG_DIR per case.
-export const configDir = () => (process.env.FLEETVIEW_CONFIG_DIR ?? process.env.ROOST_CONFIG_DIR) ?? fleetviewDir(join(homedir(), '.config'))
+export const configDir = () => process.env.FLEETVIEW_CONFIG_DIR ?? join(homedir(), '.config', 'fleetview')
 
 export const defaultServerFile = () => join(configDir(), 'server.json')
 
@@ -100,7 +100,7 @@ export function loadServer(file: string): ServerRef | null {
     return null
   }
   // The host drives `opencode serve --hostname` and every request URL. A planted or stale server.json
-  // (including a legacy ~/.config/roost one) with a non-loopback host would bind the RCE-capable
+  // with a non-loopback host would bind the RCE-capable
   // server to the network, silently turning the localhost-only threat model into a LAN one. Reject
   // anything that isn't loopback and fall back to the default, which fleetview rebuilds.
   // #273: `localhost` is not accepted either. It resolves to one address family, and another local

@@ -29,8 +29,8 @@ export function streamProcessBackend(store: SessionStore, name: string, backend:
 }
 
 // A process backend's normalised listing into the store, each row tagged with its origin first.
-// Never `retire: true`: that sweep is scoped to a project, not to a backend, so a claude listing
-// armed with it would delete the opencode rows in the same directory. Leaving these records unlisted
+// setSessions, never reconcileListing: that sweep is scoped to a project, not to a backend, so a
+// claude listing reconciled would delete the opencode rows in the same directory. Leaving these records unlisted
 // is also what keeps opencode's own retiring listing from deleting them — it only sweeps records its
 // own listings armed.
 export function applyProcessListing(store: SessionStore, name: string, directory: string, list: ListedSession[], seen: SeenMap | undefined): void {

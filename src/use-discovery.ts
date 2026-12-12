@@ -35,8 +35,6 @@ export const RESYNC_MS = 30_000
 // owns and this needs is passed in explicitly; the hook publishes its three entry points back
 // through the refs App hands it (`reconcileRef`, `streamProjectRef`, `activateBackendRef`), which
 // were already the seam between this effect and the rest of App.
-// TODO(types): all inputs are App-owned dynamic collaborators (client, session store, roster ref,
-// backend registry); typed loose because their real shapes live in other modules.
 export function useDiscovery({
   serverReady,
   cwd,
@@ -195,10 +193,10 @@ export function useDiscovery({
           listed = list
           if (cancelled) return { permissions: false, questions: false }
           seededProjectKeys.current.add(worktree)
-          // The one caller that retires vanished sessions, because it is the one chainSeed
-          // serializes per worktree — so a stale listing can never land after a newer one and
-          // delete what the newer one just saw. Every other caller refreshes without retiring.
-          store.setSessions(worktree, list, seen, { retire: true })
+          // The one reconcileListing caller, because it is the one chainSeed serializes per worktree —
+          // so a stale listing can never land after a newer one and delete what the newer one just
+          // saw. Every other listing goes through setSessions, which never retires.
+          store.reconcileListing(worktree, list, seen)
         } catch {
           // A failed relist is not worth flagging the project offline for — the stream is the
           // authority on that, and the next tick tries again.
