@@ -12,7 +12,7 @@ import { loadServer, childEnv } from './registry.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { loadRoster, saveRoster, withRosterLock, defaultRosterFile } from './roster-store.ts'
-import { createStore, memberTitle, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
+import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
@@ -487,9 +487,23 @@ export async function runAnswer(
     return
   }
 
+  if (args.request !== undefined && !isPermissionReply) {
+    error('--request only applies to a permission reply: y, a or d')
+    setExitCode(1)
+    return
+  }
+
   if (isPermissionReply) {
     if (!permission) {
       error(question ? `${session.id} is waiting on a question, not a permission — answer it with an option number` : `nothing is waiting on ${session.id}`)
+      setExitCode(1)
+      return
+    }
+    const label = permissionLabel(permission)
+    // #253: the oldest request is answered, and it can change between the notification and this
+    // call. A caller that names the request it read gets a refusal instead of approving another.
+    if (args.request !== undefined && permission.id !== args.request) {
+      error(`${stripControl(args.request)} is not the oldest pending permission on ${session.id}; nothing was answered. Oldest is ${stripControl(permission.id)}: ${label}`)
       setExitCode(1)
       return
     }
@@ -501,7 +515,9 @@ export async function runAnswer(
       setExitCode(1)
       return
     }
-    log(`${decision} — ${session.id}`)
+    // Say what was answered, and for `always` what it saves, so the reply is tied to the request.
+    const scope = decision === 'always' && permission.always?.length ? ` (saves ${stripControl(permission.always.join(', '))})` : ''
+    log(`${decision} — ${session.id} ${stripControl(permission.id)}: ${label}${scope}`)
     return
   }
 

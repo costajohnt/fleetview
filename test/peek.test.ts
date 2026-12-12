@@ -271,27 +271,69 @@ test('Peek: no pending permissions renders no banner', () => {
   expect(frame).not.toContain('allow')
 })
 
-// --- M7: permission banner wraps through the same path as message lines ---
+// --- M7 / #253: the permission banner wraps like message lines and is never capped ---
 
-test('M7: a long permission pattern is wrapped to the viewport width, not left overflowing', () => {
-  const longPattern = 'a'.repeat(50)
+const stripAnsi = (s: string) => s.replace(/\x1B\[[0-9;]*m/g, '') // color codes would otherwise inflate .length
+
+test('#253: a long permission label renders every row, the body gives them up, and the frame stays in maxRows', () => {
+  const longPattern = 'a'.repeat(70) + 'TAIL'
+  const messages = [{ info: { role: 'assistant' }, parts: [{ type: 'text', text: 'body line one\nbody line two\nbody line three' }] }]
+  const maxRows = 10
+  const { lastFrame } = render(
+    React.createElement(Peek, {
+      target: { title: 't', projectKey: '/p' },
+      messages,
+      pending: [{ id: 'p1', permission: 'bash', patterns: [longPattern] }, { id: 'p2', permission: 'edit' }],
+      columns: 20,
+      maxRows,
+    }),
+  )
+  const lines = lastFrame()!.split('\n').map((l) => stripAnsi(l).trimEnd())
+  const banner = wrapLines(`⚠ permission: bash ${longPattern} (+1 more)`, 20)
+  expect(banner.length).toBe(6) // well past the old two-row cap
+  // every row of the label, in order, including the (+1 more) suffix after it
+  const at = lines.indexOf(banner[0])
+  expect(at).toBeGreaterThanOrEqual(0)
+  expect(lines.slice(at, at + banner.length)).toEqual(banner)
+  expect(lines.join('\n')).toContain('y allow · a always · d deny')
+  expect(lines.length).toBeLessThanOrEqual(maxRows)
+})
+
+test('#253: a label that cannot fit withdraws y/a for attach-to-review and records that it did not fit', () => {
+  const fit = { current: true }
+  const maxRows = 8
   const { lastFrame } = render(
     React.createElement(Peek, {
       target: { title: 't', projectKey: '/p' },
       messages: [],
-      pending: [{ id: 'p1', permission: 'bash', patterns: [longPattern] }],
-      columns: 20,
+      pending: [{ id: 'p1', permission: 'bash', patterns: ['echo one\necho two\necho three\necho four\necho five\nrm -rf ~'] }],
+      columns: 40,
+      maxRows,
+      permissionFit: fit,
     }),
   )
-  const frame = lastFrame()
-  const stripAnsi = (s: string) => s.replace(/\x1B\[[0-9;]*m/g, '') // color codes would otherwise inflate .length
-  // only the wrapped banner rows themselves are in scope — the fixed-text hint line below it
-  // ('y allow · a always · d deny') is intentionally not wrapped and is naturally >20 chars.
-  const bannerRows = frame!.split('\n').map(stripAnsi).filter((l) => l.includes('⚠') || /^a+…?$/.test(l.trimEnd()))
-  expect(bannerRows.length).toBe(2) // capped at 2 rows, not left to overflow further
-  for (const line of bannerRows) expect(line.trimEnd().length).toBeLessThanOrEqual(20)
-  expect(frame).toContain('…') // overflow is ellipsized, not silently dropped
-  expect(frame).toContain('y allow · a always · d deny') // banner wrapping didn't clobber the hint line
+  const frame = stripAnsi(lastFrame()!)
+  expect(frame).toContain('→ attach to review · d deny')
+  expect(frame).not.toContain('y allow')
+  expect(frame).not.toContain('rm -rf ~')
+  expect(frame.split('\n').length).toBeLessThanOrEqual(maxRows)
+  expect(fit.current).toBe(false)
+})
+
+test('#253: a label that fits records that it fit', () => {
+  const fit = { current: false }
+  render(React.createElement(Peek, { target: { title: 't', projectKey: '/p' }, messages: [], pending: [{ id: 'p1', permission: 'bash', patterns: ['ls'] }], maxRows: 20, permissionFit: fit }))
+  expect(fit.current).toBe(true)
+})
+
+test('#253: the scope `a` saves is shown next to it, truncated to the row', () => {
+  const frame = (always: string[], columns = 80) =>
+    stripAnsi(render(React.createElement(Peek, { target: { title: 't', projectKey: '/p' }, messages: [], pending: [{ id: 'p1', permission: 'bash', patterns: ['git status'], always }], columns })).lastFrame()!)
+  expect(frame(['git status*'])).toContain('y allow · a always (git status*) · d deny')
+  const long = frame(['x'.repeat(100)], 50)
+  const hint = long.split('\n').find((l) => l.startsWith('y allow'))!
+  expect(hint).toMatch(/^y allow · a always \(x+…\) · d deny$/)
+  expect(hint.length).toBeLessThanOrEqual(50)
 })
 
 // --- M8: question banner in peek (read-only) ---

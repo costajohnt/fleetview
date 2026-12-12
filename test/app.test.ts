@@ -1506,6 +1506,29 @@ test('peek: d answers "reject"', async () => {
   expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'reject', '/x/alpha')
 })
 
+// #253: a request peek cannot show in full is never approved from peek; deny still works.
+test('peek: y and a do nothing when the permission label does not fit; d still denies', async () => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  const patterns = [Array.from({ length: 200 }, (_, i) => `echo ${i}`).join('\n')]
+  onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash', patterns } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  expect(lastFrame()).toContain('→ attach to review · d deny')
+  stdin.write('y')
+  stdin.write('a')
+  await tick()
+  expect(deps.client.respondPermission).not.toHaveBeenCalled()
+  expect(lastFrame()).toContain('⚠ permission') // still pending, and the keys typed nothing
+  expect(lastFrame()).not.toContain('> y')
+  stdin.write('d')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length > 0)
+  expect(deps.client.respondPermission).toHaveBeenCalledWith('p1', 'reject', '/x/alpha')
+})
+
 test('peek: multiple pending permissions show "(+N more)" and answer oldest first', async () => {
   const deps = makeDeps()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))

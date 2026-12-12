@@ -38,6 +38,8 @@ export function usePeek({
   // falls back to opencode's flags for a row whose backend cannot be resolved.
   backendFor,
   capabilitiesOf = () => OPENCODE_CAPABILITIES,
+  // #253: written by Peek on each render; false while the oldest permission's label does not fit.
+  permissionFit = { current: true },
 }: {
   client: RosterClient
   store: SessionStore
@@ -53,6 +55,7 @@ export function usePeek({
   attached: boolean
   backendFor: (row: RosterSession) => Backend
   capabilitiesOf?: (row: RosterSession) => BackendCapabilities
+  permissionFit?: { current: boolean }
 }) {
   // "Undeliverable replies are saved and sent when the session's process starts again." Keyed by
   // `${projectKey}:${id}` so a saved reply follows its session and nothing else. Replies prefixed
@@ -312,6 +315,9 @@ export function usePeek({
         if (!capabilitiesOf(peekTarget).questions) {
           return setPeekError({ id: peekTarget.id, message: 'this backend has no way to take an answer — → to attach' })
         }
+        // #253: peek could not show the whole request, so it only takes a deny; approving means
+        // attaching and reading it there. The hint says so in place of `y allow · a always`.
+        if (input !== 'd' && !permissionFit.current) return
         const reply = input === 'y' ? 'once' : input === 'a' ? 'always' : 'reject'
         setPeekError(null)
         // optimistic: apply the reply locally exactly as the real SSE permission.replied would,

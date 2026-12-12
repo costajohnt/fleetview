@@ -30,6 +30,7 @@ export const USAGE = `fleetview: one roster for opencode, claude and copilot ses
   fleetview logs <id> [--all]    print a session's recent output (--all for everything)
   fleetview add <id>             add an existing session to the roster
   fleetview answer <id> <reply>  answer a waiting session: y, a, d, an option number, or text
+    --request <request-id>       only answer if that permission is the oldest pending
   fleetview watch <id>           stream a session's output until it finishes
   fleetview status               one line of counts; exits 0 when something awaits input
   fleetview stop <id>            stop a session, leaving it in the list
@@ -65,6 +66,7 @@ export type ParsedArgs = {
   model?: string
   backend?: string
   exec?: boolean
+  request?: string
 }
 export type ParseResult = ParsedArgs | { error: string }
 
@@ -108,7 +110,7 @@ export function parseArgs(argv: string[] = []): ParseResult {
     // --backend rides the same value-taking branch as --model/--agent rather than getting a case of
     // its own; the name itself is validated where the backends exist (cli.ts), exactly as --model's
     // provider/model split is, so this stays a parser and not a registry.
-    if (arg === '--name' || arg === '--agent' || arg === '--model' || arg === '--backend') {
+    if (arg === '--name' || arg === '--agent' || arg === '--model' || arg === '--backend' || arg === '--request') {
       const value = argv[++i]
       if (!value) return { error: `${arg} needs a value` }
       ;(out as Record<string, unknown>)[arg.slice(2)] = value
@@ -125,17 +127,19 @@ export function parseArgs(argv: string[] = []): ParseResult {
   // #112.1: the value flags below are parsed for every command but only a few commands act on any
   // given one — `fleetview ls --exec` used to parse clean and silently drop the flag. A flag a
   // command ignores is a usage mistake, so it errors like an unknown option rather than vanishing.
-  // Only these five are command-scoped; --all/--cwd/--json are handled inline above and are broadly
+  // Only these six are command-scoped; --all/--cwd/--json are handled inline above and are broadly
   // meaningful.
   const ALLOWED_FLAGS: Record<string, Set<string>> = {
     ui: new Set(['model', 'agent', 'backend']),
     // `backend` reaches runBg so a non-opencode value gets its explanation (bg dispatches via
     // opencode only) instead of a bare "not valid", and `--backend opencode` stays a no-op.
     bg: new Set(['name', 'agent', 'model', 'exec', 'backend']),
+    // #253: the permission request the reply is meant for, so a stale y/a refuses.
+    answer: new Set(['request']),
   }
   const flagProblem = (command: string): string | null => {
     const allowed = ALLOWED_FLAGS[command] ?? new Set<string>()
-    for (const f of ['exec', 'name', 'model', 'agent', 'backend'] as const) {
+    for (const f of ['exec', 'name', 'model', 'agent', 'backend', 'request'] as const) {
       const given = f === 'exec' ? out.exec === true : (out as Record<string, unknown>)[f] !== undefined
       if (given && !allowed.has(f)) return `--${f} is not valid for ${command === 'ui' ? 'the roster' : command}`
     }

@@ -119,6 +119,9 @@ export type PeekProps = {
   mergeBack?: string | null
   canAnswer?: boolean
   backend?: string | null
+  // #253: set on every render to whether the oldest permission's whole label is on screen, so
+  // use-peek can refuse y/a for a request the user could not read.
+  permissionFit?: { current: boolean }
 }
 
 export function Peek({
@@ -141,6 +144,7 @@ export function Peek({
   // what the user actually has to do.
   canAnswer = true,
   backend = null,
+  permissionFit,
 }: PeekProps) {
   let lines: PeekRow[]
   if (messages === null) lines = [{ text: 'loading…', dim: true }]
@@ -190,15 +194,34 @@ export function Peek({
   const questionLineText = pendingQuestions.length > 0
     ? `? question: ${questionLabel(pendingQuestions[0])}${pendingQuestions.length > 1 ? ` (+${pendingQuestions.length - 1} more)` : ''}`
     : null
-  const permRows = permLineText ? wrapBanner(permLineText, columns) : []
   const questionRows = questionLineText ? wrapBanner(questionLineText, columns) : []
+  // #253: the permission banner is a consent prompt, so it is never capped like the question
+  // banner: it takes every row it needs and the message body gives them up. The rows it can have
+  // are what remains after everything else peek must draw, its own hint row, and one body row for
+  // the `…` that says output was cut.
+  const extras = (waited ? 1 : 0) + (savedReply ? 1 : 0) + prRows.length + (prReasonRow ? 1 : 0) + (mergeBackRow ? 1 : 0)
+  const permRoom = maxRows - (2 + extras + (questionLineText ? questionRows.length + 1 : 0) + (error ? 1 : 0) + 2)
+  const permFull = permLineText ? wrapLines(permLineText, columns) : []
+  const permFits = permFull.length <= permRoom
+  // Still too long: show what fits, and the hint below withdraws y/a in favour of attaching.
+  const permRows = permFits || !permLineText ? permFull : wrapBanner(permLineText, columns, Math.max(1, permRoom))
+  if (permissionFit) permissionFit.current = !permLineText || permFits
+  // What `a` saves as allow rules, when the backend says (opencode 2.x `save`, 1.x `always`).
+  const scope = (pending[0]?.always ?? []).map(String).join(', ')
+  const scopeText = scope ? stripControl(scope).replace(/\s+/g, ' ') : ''
+  const scopeRoom = Math.max(1, columns - 'y allow · a always () · d deny'.length)
+  const scopeShown = graphemes(scopeText).length > scopeRoom ? `${truncateGraphemes(scopeText, scopeRoom - 1)}…` : scopeText
+  const permHint = !canAnswer
+    ? `${backend ?? 'this backend'} can't be answered from here — → to attach`
+    : !permFits
+      ? '→ attach to review · d deny'
+      : `y allow · a always${scopeShown ? ` (${scopeShown})` : ''} · d deny`
   // "When the session asks a question with predefined choices, the peek panel shows them as a
   // numbered list and you can press a number key to pick one." Capped at 9 because that's how
   // many single keypresses there are — and capped again below by whatever the viewport allows,
   // since banners plus nine options can exceed a short terminal on their own.
   const allOptions = questionLineText ? questionOptions(pendingQuestions[0]).slice(0, 9) : []
   // Fixed cost before options: title + reply + each banner and its hint + the error line.
-  const extras = (waited ? 1 : 0) + (savedReply ? 1 : 0) + prRows.length + (prReasonRow ? 1 : 0) + (mergeBackRow ? 1 : 0)
   const fixedReserve =
     2 + extras + (permLineText ? permRows.length + 1 : 0) + (questionLineText ? questionRows.length + 1 : 0) + (error ? 1 : 0)
   // Leave at least one row for the body; drop options rather than overflow the panel.
@@ -242,11 +265,7 @@ export function Peek({
     mergeBackRow ? React.createElement(Text, { key: 'mergeBack', dimColor: true }, mergeBackRow) : null,
     ...permRows.map((t, i) => React.createElement(Text, { key: `perm${i}`, color: theme.warn }, t)),
     permLineText
-      ? React.createElement(
-          Text,
-          { dimColor: true },
-          canAnswer ? 'y allow · a always · d deny' : `${backend ?? 'this backend'} can't be answered from here — → to attach`,
-        )
+      ? React.createElement(Text, { dimColor: true }, permHint)
       : null,
     ...questionRows.map((t, i) => React.createElement(Text, { key: `q${i}`, color: theme.info }, t)),
     ...options.map((o, i) =>

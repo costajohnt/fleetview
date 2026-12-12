@@ -76,6 +76,10 @@ test('answer takes an id and a reply, joined like a prompt', () => {
   expect(parseArgs(['answer', 'ses_1', 'use', 'the', 'other', 'branch'])).toMatchObject({ reply: 'use the other branch' })
   expect(parseArgs(['answer'])).toEqual({ error: 'answer needs a session id' })
   expect(parseArgs(['answer', 'ses_1'])).toEqual({ error: 'answer needs a reply: y, a, d, an option number, or text' })
+  // #253: --request names the permission the reply is for; no other command takes it.
+  expect(parseArgs(['answer', 'ses_1', 'y', '--request', 'per_1'])).toMatchObject({ id: 'ses_1', reply: 'y', request: 'per_1' })
+  expect(parseArgs(['answer', 'ses_1', 'y', '--request'])).toEqual({ error: '--request needs a value' })
+  expect(parseArgs(['attach', 'ses_1', '--request', 'per_1'])).toEqual({ error: '--request is not valid for attach' })
 })
 
 test('watch takes one session id and status takes none', () => {

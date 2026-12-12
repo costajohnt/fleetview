@@ -13,6 +13,7 @@ screen-by-screen tour see the [guide](guide.md).
     fleetview logs <id> [--all]  recent output
     fleetview add <id>           put an existing session on the roster (the ^o key, scripted)
     fleetview answer <id> <r>    answer a waiting session: y/a/d, an option number, or text
+                                 (--request <request-id> to answer only that permission)
     fleetview watch <id>         stream its output until it goes idle
     fleetview status             one counts line; exits 0 when something awaits input
     fleetview stop <id>          stop it, leave it in the list
@@ -48,7 +49,10 @@ tmux binding can act on a waiting session without opening the roster: `y`, `a` a
 oldest pending permission once / always / reject, a number picks that option of a pending question,
 and anything else is sent as a follow-up prompt. A letter reply with no permission waiting is
 refused rather than sent as text, and a number is only an option pick when a question is actually
-waiting.
+waiting. A permission answer prints the request it answered: its id and the same label peek shows,
+plus what `a` saved when opencode reports it. Pass `--request <request-id>` to answer only that
+request; if the oldest pending permission is a different one, nothing is answered and `answer`
+exits 1.
 
 `status` prints the header's counts line and exits 0 when something awaits input, 1 when nothing
 does — grep's convention, so `fleetview status && notify-send "fleet needs you"` reads the way it

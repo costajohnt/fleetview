@@ -736,6 +736,8 @@ export function App({
 
   // Peek owns its own state, message fetch, reply/answer paths and key handling — see use-peek.ts.
   // Everything it needs from App is handed over explicitly; nothing reaches back the other way.
+  // #253: Peek records whether the oldest permission fit on screen; use-peek reads it on y/a.
+  const permissionFit = useRef(true)
   const {
     peekTarget,
     peekMessages,
@@ -765,6 +767,7 @@ export function App({
     reconcileRef,
     serverReady,
     attached,
+    permissionFit,
   })
 
   // #113.4: only for a finished session in its own worktree — a session still working has commits
@@ -1144,6 +1147,7 @@ export function App({
           // blocked on a permission" is true whether or not fleetview can answer it from here.
           canAnswer: capabilitiesOf(peekTarget).questions,
           backend: peekTarget.backend ?? backendNameOf(peekTarget),
+          permissionFit,
         })
       : isLoading
         ? React.createElement(
