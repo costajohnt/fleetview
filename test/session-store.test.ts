@@ -1194,11 +1194,29 @@ test('a reconnect sweep leaves an open run unmeasured rather than reporting the 
   expect(row.status).toBe('done')
   expect(row.ranForMs).toBe(null) // honest unknown, not the length of the outage
   store.seedStatuses('r', {}, Infinity, { closeRuns: true }) // the next healthy poll
-  expect(store.get('r', 's1').ranForMs).toBe(null) // still unknown: there is no span left for it to close
+  expect(store.get('r', 's1').ranForMs).toBe(null) // still unknown: an idle record's span is not this poll's to close
 })
 
-// A reconnect sweep cannot time the run, so it forgets the start: a later run measures itself, not
-// the outage before it.
+// The sweep without closeRuns also runs on a live stream (a peek reconcile, a brief reconnect), where
+// the idle frame is still on its way. It must leave the span for that frame to close exactly.
+test('an idle frame arriving after a sweep without closeRuns still closes the run', () => {
+  const clock = fakeClock()
+  try {
+    const store: any = createStore()
+    store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    clock.advance(7_000)
+    store.seedStatuses('r', {}) // the server's map no longer lists it
+    clock.advance(50)
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+    expect(store.get('r', 's1').ranForMs).toBe(7_050)
+  } finally {
+    clock.restore()
+  }
+})
+
+// A reconnect sweep leaves the span open on an idle record. A run a later seed finds is a new one
+// and measures itself, not the outage before it.
 test('a run first seen by a seed after a reconnect sweep starts its own span', () => {
   const clock = fakeClock()
   try {
