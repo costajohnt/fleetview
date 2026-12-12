@@ -21,6 +21,7 @@ import {
   isLocalWorktree,
   opencodeWorktreeBranch,
   putOnOpencodeBranch,
+  cappedGit,
 } from '../src/worktree.ts'
 import { GIT_SAFE_ARGS } from '../src/git-safe.ts'
 
@@ -707,4 +708,12 @@ test('putOnOpencodeBranch undoes the branch, then the worktree, and names what i
   await expect(putOnOpencodeBranch('/x/wt', () => Promise.reject(new Error('500')), stuck.run)).rejects.toThrow(
     'git symbolic-ref: fatal: no; left behind: branch opencode/wt, worktree /x/wt',
   )
+})
+
+// A git hung on a directory the server named must not hang the dispatch (#262).
+test('cappedGit adds the 10s timeout to every call it runs', () => {
+  const seen: any[] = []
+  const run = cappedGit(((_f: string, _a: string[], opts: any) => (seen.push(opts), '')) as any)
+  run('git', ['status'], { encoding: 'utf8' } as any)
+  expect(seen[0]).toMatchObject({ encoding: 'utf8', timeout: 10_000 })
 })

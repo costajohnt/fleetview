@@ -237,8 +237,9 @@ export function deleteMergedBranch(repo: string, branch: string, run = execFileS
 // so fleetview does that half, on directories the server named, through git() like everything above.
 // The 10s cap is kept from when this lived in the HTTP client: a git hung on a server-named path
 // must not hang the dispatch waiting on it.
-const serverGit = ((file: string, args: readonly string[], opts: ExecFileSyncOptions) =>
-  execFileSync(file, args, { ...opts, timeout: 10_000 })) as typeof execFileSync
+export const cappedGit = (run: typeof execFileSync = execFileSync) =>
+  ((file: string, args: readonly string[], opts: ExecFileSyncOptions) => run(file, args, { ...opts, timeout: 10_000 })) as typeof execFileSync
+const serverGit = cappedGit()
 
 const real = (p: string) => {
   try {
