@@ -146,3 +146,50 @@ test('claude events() appends synthetic result for a run that shows working but 
   expect(last.type).toBe('result')
   expect(last.is_error).toBe(true)
 })
+
+// A run a previous fleetview dispatched: meta on disk (pid 9999), log holding only init. The clock
+// moves 10s per read, so every poll is past the sweep's throttle. `during` runs between polls.
+// Returns the result lines in the log afterwards.
+async function sweepRun(ps: (pid: number, id: string) => any, during?: (runDir: string, id: string) => void) {
+  const runDir = join(tmp(), 'runs')
+  mkdirSync(runDir, { recursive: true })
+  const id = randomUUID()
+  writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: Date.now() }), { mode: 0o600 })
+  writeFileSync(join(runDir, `${id}.jsonl`), JSON.stringify({ type: 'system', subtype: 'init', session_id: id }) + '\n', { mode: 0o600 })
+  let clock = 0
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn() as any, psImpl: (pid: number) => ps(pid, id), pollMs: 10, now: () => (clock += 10_000) })
+  const sub = b.events({ directory: '/repo/alpha' }, { onEvent: () => {} })
+  await new Promise<void>((r) => setTimeout(r, 60))
+  during?.(runDir, id)
+  await new Promise<void>((r) => setTimeout(r, 100))
+  sub.stop()
+  await sub.done
+  return readFileSync(join(runDir, `${id}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.type === 'result')
+}
+
+test('the dead-pid sweep writes exactly one result across many polls (#258)', async () => {
+  expect(await sweepRun(() => null)).toHaveLength(1)
+})
+
+test('a recycled pid (alive, argv names another program) is a dead run (#258)', async () => {
+  expect(await sweepRun(() => ({ startedAt: 1, command: '/usr/bin/some-daemon' }))).toHaveLength(1)
+})
+
+test('the sweep leaves a run alone while ps cannot say, or the pid is still this run (#258)', async () => {
+  expect(await sweepRun(() => 'unavailable')).toHaveLength(0)
+  expect(await sweepRun((_pid, id) => ({ startedAt: 1, command: `claude -p --session-id ${id}` }))).toHaveLength(0)
+})
+
+// Another instance resumed the session: meta.json now names a new live pid and the log has a fresh
+// init. This instance cached the old pid, which has since exited; the sweep must read the new one.
+test('the sweep reads the pid from disk, not a cached one another instance replaced (#258)', async () => {
+  let resumed = false
+  const results = await sweepRun(
+    (pid, id) => (pid === (resumed ? 7777 : 9999) ? { startedAt: 1, command: `claude --resume ${id}` } : null),
+    (runDir, id) => {
+      writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: 7777, startedAt: Date.now() }), { mode: 0o600 })
+      resumed = true
+    },
+  )
+  expect(results).toHaveLength(0)
+})

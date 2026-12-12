@@ -31,6 +31,8 @@ const CAPABILITIES = {
 // backend's latency, and it is a local file stat: 500ms costs nothing and keeps a row within half a
 // second of the truth.
 const POLL_MS = 500
+// How often the dead-pid sweep may ask ps about one working run.
+const SWEEP_MS = 5_000
 
 // What fleetview records for a session it dispatched, next to the log. The pid is the only handle
 // abort() has, and the directory is what lets events() find this run's log from a directory alone.
@@ -206,6 +208,9 @@ export function createClaudeBackend({
       // Lives here rather than in the while loop so it persists between polls and prevents
       // re-writing the synthetic result on every subsequent cycle.
       const runFolded = new Map<string, ClaudeRunState>()
+      // When the sweep last ran ps for a run: psInfo is a synchronous fork, so once per SWEEP_MS per
+      // working run, not once per poll.
+      const sweptAt = new Map<string, number>()
 
       // Reads whatever has been appended to `file` since the last call and hands each parsed line to
       // onEvent. Keyed separately from the path so a run log and a transcript can never share a
@@ -255,7 +260,8 @@ export function createClaudeBackend({
         // against the full picture rather than just this poll's new lines.
         if (source === 'run') {
           const runId = key.slice('run:'.length)
-          const prev = runFolded.get(runId) ?? emptyRunState()
+          // A reset re-reads the log from the top (tail.ts), so the old fold must go with it.
+          const prev = (r.reset ? undefined : runFolded.get(runId)) ?? emptyRunState()
           runFolded.set(runId, reduceRun(events, prev))
         }
       }
@@ -295,23 +301,39 @@ export function createClaudeBackend({
             live.add(`transcript:${t.id}`)
             tail(`transcript:${t.id}`, join(projectsDir(home), encodeProjectDir(directory), `${t.id}.jsonl`), 'transcript')
           }
-          for (const key of cursors.keys()) if (!live.has(key)) cursors.delete(key)
+          for (const key of cursors.keys()) {
+            if (live.has(key)) continue
+            cursors.delete(key)
+            runFolded.delete(key.slice('run:'.length))
+            sweptAt.delete(key.slice('run:'.length))
+          }
           // Dead-pid detection: covers runs whose process was killed by a signal (SIGKILL, OOM,
           // machine reboot) when no exit listener is present — i.e. fleetview restarted or a
           // different instance is reading a run it did not dispatch. For every run still showing
           // 'working' after all tailing, check whether the recorded pid is actually alive. If ps
           // confirms the pid is gone (null, not 'unavailable'), write a synthetic result once and
           // mark the in-memory state as failed so subsequent polls do not re-append.
+          const at = now()
           for (const id of dispatched) {
             const state = runFolded.get(id)
             if (!state || state.status !== 'working') continue
+            if (at - (sweptAt.get(id) ?? -Infinity) < SWEEP_MS) continue
+            sweptAt.set(id, at)
+            // From disk, not the cache: another instance's resume rewrites the pid, and a cached
+            // finished pid would read as dead while the new run is live.
+            metaCache.delete(id)
             const meta = readMeta(id)
             if (!meta?.pid) continue
-            if (psImpl(meta.pid) !== null) continue // alive or unavailable: skip
+            const info = psImpl(meta.pid)
+            // ps can't say, or the pid is alive and still this run: leave it. A live pid whose argv
+            // does not name the run (recycled after a reboot) is as dead as a missing one.
+            if (info === 'unavailable' || sameRun(info, id)) continue
             // Process confirmed dead but log still shows working: write a synthetic result once.
             runFolded.set(id, { ...state, status: 'failed' })
             try {
-              appendFileSync(logPath(id), `${JSON.stringify({ type: 'result', is_error: true, subtype: 'error_during_execution', session_id: id })}\n`)
+              // Leading newline: a run killed mid-write leaves a partial last line, and this one
+              // would otherwise join it into one unparseable line. Blank lines are skipped.
+              appendFileSync(logPath(id), `\n${JSON.stringify({ type: 'result', is_error: true, subtype: 'error_during_execution', session_id: id })}\n`)
             } catch {
               // the log is gone; the session is unreadable either way
             }
