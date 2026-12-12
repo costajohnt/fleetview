@@ -97,8 +97,15 @@ test('a port outside 1..65535 or not an integer is set aside', () => {
   }
 })
 
+// #273: `localhost` resolves to one address family; another local user can bind the other.
+test('a localhost record is set aside like any non-literal host', () => {
+  const file = tmpFile()
+  saveServer(file, { host: 'localhost', port: 4900, pid: 1 })
+  expect(loadServer(file)).toBe(null)
+})
+
 test('loopback hosts still load', () => {
-  for (const host of ['127.0.0.1', '::1', 'localhost']) {
+  for (const host of ['127.0.0.1', '::1']) {
     const file = tmpFile()
     saveServer(file, { host, port: 4900, pid: 1 })
     expect(loadServer(file)?.host).toBe(host)
