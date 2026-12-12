@@ -912,6 +912,7 @@ export function createStore() {
         // GET /session/status lists running subagents alongside real sessions — verified live.
         if (!r) continue
         if ((r.statusSeq as number) >= mark) continue // I2: a live status applied after the mark wins over this stale seed
+        const wasIdle = r.lastStatus === 'idle'
         r.lastStatus = status?.type ?? 'idle'
         // #48: the seed path's idle now clears pending state exactly as the event path's does. The
         // event branch (see apply's `session.status`) was the ONLY channel that could remove a
@@ -949,8 +950,10 @@ export function createStore() {
           r.stopped = false // match the event path: running again retires the stop
           // Restamp unless a run is genuinely still open. The previous guard only asked whether a
           // start had ever been recorded, so a session that ran an hour ago and is running again
-          // now kept the hour-old start and reported an hour-long run.
-          if (!isRunOpen(r)) {
+          // now kept the hour-old start and reported an hour-long run. An open span on a record
+          // that was idle going into this seed is not this run's either: a reconnect sweep left it
+          // (see below), so it restamps too, as the event path does on any idle-to-running change.
+          if (!isRunOpen(r) || wasIdle) {
             r.runStartedAt = now
             r.runEndedAt = 0
           }
@@ -962,7 +965,18 @@ export function createStore() {
         // payload, and its statusSeq was stamped when it went busy — long before this seed's mark —
         // so without the tag the sweep marks a running run idle and closeRuns ends its span.
         if (!r.origin && r.projectKey === projectKey && !(r.id in map) && !((r.statusSeq as number) >= mark)) {
-          if (closeRuns && isRunOpen(r)) r.runEndedAt = now
+          if (closeRuns && isRunOpen(r)) {
+            if (r.lastStatus !== 'idle') {
+              // Not idle going into a healthy poll: the run ended within the last interval.
+              r.runEndedAt = now
+            } else {
+              // Already idle with its span still open: an earlier sweep without closeRuns (a
+              // reconnect) left it that way because it could not say when the run ended. Closing it
+              // now would report the outage as the run's duration, so the start is forgotten and
+              // the duration reads as unknown.
+              r.runStartedAt = 0
+            }
+          }
           r.lastStatus = 'idle'
         }
       }
