@@ -30,8 +30,8 @@ function harness({ pid = 4242, noPid = false, killImpl = vi.fn(), psImpl, now }:
   const backend = createCopilotBackend({
     spawnImpl,
     killImpl,
-    // A pid that always looks like the process its lock claims, so abort tests exercise the signal
-    // path; the recycled-pid refusals inject their own psImpl below.
+    // A live copilot whose argv names no session. abort() only signals a pid whose argv carries the
+    // session id, so a test that needs the signal path injects a psImpl that does.
     psImpl: psImpl ?? (() => ({ startedAt: Date.now(), command: 'copilot' })),
     stateDir,
     logDir,
@@ -169,7 +169,7 @@ test("listSessions reads the directory's sessions off disk", async () => {
 // The node wrapper and the native binary it execs are two processes; killing the wrapper alone was
 // verified to leave the native one running and the session still locked.
 test('abort signals the whole process group of a run fleetview started', async () => {
-  const { backend, killImpl } = harness({ pid: 777, psImpl: () => ({ startedAt: Date.now(), command: 'copilot --resume=session-1' }) })
+  const { backend, killImpl } = harness({ pid: 777, psImpl: () => ({ startedAt: Date.now(), command: 'copilot --session-id session-1 -p go' }) })
   await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
   expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(-777, 'SIGTERM')
@@ -552,17 +552,20 @@ test('a lock whose pid answers EPERM still counts as running', async () => {
   expect(onEvent.mock.calls[0][1]).toMatchObject({ sessionId: 'shared', status: 'working' })
 })
 
-// ESRCH from either kill path means the run already ended; the other two backends answer
-// `aborted: false` there, and this one used to throw instead.
+// ESRCH from either kill path means the run ended before the signal landed; the other two
+// backends answer `aborted: false` there, and this one used to throw instead.
 test('aborting a run whose process already exited is a no-op, not a rejection', async () => {
   const killImpl = vi.fn(() => {
     throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
   })
-  const { backend, stateDir } = harness({ killImpl })
+  // No usable ps, so the identity check passes and both kill paths are reached.
+  const { backend, stateDir } = harness({ killImpl, psImpl: () => 'unavailable' })
   const ref = await backend.dispatch({ prompt: 'x', directory: '/repo/alpha' })
   await expect(backend.abort(ref.id, '/repo/alpha')).resolves.toEqual({ aborted: false })
+  expect(killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
   writeSession(stateDir, 'foreign-dead', '/repo/alpha', { pid: 555 })
   await expect(backend.abort('foreign-dead', '/repo/alpha')).resolves.toEqual({ aborted: false })
+  expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
 })
 
 // A positional read ends wherever the file did — routinely mid-character once a session prints an
