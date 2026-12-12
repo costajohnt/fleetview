@@ -1,4 +1,4 @@
-import { test, expect } from 'vitest'
+import { test, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, utimesSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,6 +17,7 @@ import {
   gitKindOf,
   createLocalWorktree,
   removeLocalWorktree,
+  removeSessionWorktree,
   isLocalWorktree,
 } from '../src/worktree.ts'
 
@@ -568,4 +569,81 @@ test('rememberSandboxes takes a local worktree parent from the roster membership
   expect(isSandbox(parents, '/repo/beta')).toBe(false)
   expect(isSandbox(parents, '/repo/gamma')).toBe(false)
   expect(isSandbox(parents, '/wt/alpha/one')).toBe(true) // opencode's sandboxes still count
+})
+
+// #262: the one decision ^x^x and both `fleetview rm` paths make, with its parts injected.
+const removalDeps = () => ({
+  safety: vi.fn(() => ({ removable: true, reason: null })),
+  remove: vi.fn(() => Promise.resolve()),
+  removeLocal: vi.fn(),
+})
+
+test('removeSessionWorktree keeps a worktree another session still uses, before checking it', async () => {
+  const d = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 1, ...d, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'siblings',
+    reason: '1 other session still uses it',
+  })
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 2, ...d, isLocal: () => false })).toMatchObject({ reason: '2 other sessions still use it' })
+  expect(d.safety).not.toHaveBeenCalled()
+  expect(d.remove).not.toHaveBeenCalled()
+})
+
+test('removeSessionWorktree keeps an unsafe worktree with the safety reason', async () => {
+  const d = { ...removalDeps(), safety: vi.fn(() => ({ removable: false, reason: '2 unpushed commits' })) }
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...d, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'unsafe',
+    reason: '2 unpushed commits',
+  })
+  expect(d.safety).toHaveBeenCalledWith('/wt/a', '/repo')
+  expect(d.remove).not.toHaveBeenCalled()
+  d.safety.mockReturnValue({ removable: false, reason: null } as never)
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...d, isLocal: () => false })).toMatchObject({ reason: 'not safe to remove' })
+})
+
+test('removeSessionWorktree removes a local worktree with git and any other through the server', async () => {
+  const local = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...local, isLocal: () => true })).toEqual({ removed: true })
+  expect(local.removeLocal).toHaveBeenCalledWith('/wt/a', '/repo')
+  expect(local.remove).not.toHaveBeenCalled()
+
+  const server = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...server, isLocal: () => false })).toEqual({ removed: true })
+  expect(server.remove).toHaveBeenCalledWith('/wt/a', '/repo')
+  expect(server.removeLocal).not.toHaveBeenCalled()
+
+  // No repository recorded: git has nothing to remove it from, so the server is asked.
+  const norepo = removalDeps()
+  await removeSessionWorktree({ dir: '/wt/a', repo: undefined, siblings: 0, ...norepo, isLocal: () => true })
+  expect(norepo.removeLocal).not.toHaveBeenCalled()
+  expect(norepo.remove).toHaveBeenCalledWith('/wt/a', undefined)
+
+  const noServer = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, safety: noServer.safety, removeLocal: noServer.removeLocal, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'unsupported',
+    reason: 'this server cannot remove worktrees',
+  })
+})
+
+test('removeSessionWorktree keeps the worktree when the removal throws, with the message', async () => {
+  const server = { ...removalDeps(), remove: vi.fn(() => Promise.reject(new Error('DELETE /experimental/worktree \x1b\x07500'))) }
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...server, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'failed',
+    reason: 'removal failed: DELETE /experimental/worktree 500',
+  })
+  const local = {
+    ...removalDeps(),
+    removeLocal: vi.fn(() => {
+      throw new Error('contains submodules')
+    }),
+  }
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...local, isLocal: () => true })).toEqual({
+    removed: false,
+    why: 'failed',
+    reason: 'removal failed: contains submodules',
+  })
 })

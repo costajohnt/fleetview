@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { withMember, withoutMember, type Roster } from './roster-store.ts'
-import { isSandbox, isLocalWorktree, removeLocalWorktree } from './worktree.ts'
+import { isSandbox, isLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { STATE_GROUPS } from './state-groups.ts'
 import { isRecord } from './types.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
@@ -95,23 +95,14 @@ export function useStopDelete({
     // Also exclude any sessions already deleted earlier in the same deleteGroup loop, since they
     // are still present in the render snapshot but have already been removed.
     const remaining = (byProjectSessions.get(projectKey) ?? []).filter((s) => s.id !== deletedId && !deletedInGroup?.has(s.id)).length
-    if (remaining > 0) return
-    // #112.4: this safety read is the last synchronous thing before the removal — callers await the
-    // session delete first, and nothing async runs between here and removeWorktree — so a commit an
-    // agent lands after the session is stopped is measured, not destroyed. The one window the client
-    // can't close is the round-trip inside removeWorktree itself; the server does the actual `git
-    // worktree remove`, so a commit that lands during that call is the server's race, not this one's.
-    const safety = worktreeSafetyImpl(projectKey, repo)
-    if (!safety.removable) return flash(`kept the worktree — ${safety.reason}`, 5000)
-    try {
-      // A worktree fleetview made itself (claude/copilot) has no server record: git removes it here.
-      if (repo && isLocalWorktree(projectKey)) removeLocalWorktree(projectKey, repo)
-      else await client.removeWorktree?.(projectKey, repo)
-    } catch {
-      // The session is already gone; a worktree left behind is untidy, not harmful, and `git
-      // worktree list` still shows it. Saying so beats a silent failure.
-      flash('session deleted, but its worktree could not be removed', 4000)
-    }
+    // The rest is removeSessionWorktree's (#262): the same decision `fleetview rm` makes. Only the
+    // wording is this surface's: a sibling keeps it silently, as before.
+    const result = await removeSessionWorktree({ dir: projectKey, repo, siblings: remaining, remove: client.removeWorktree?.bind(client), safety: worktreeSafetyImpl })
+    if (result.removed) return
+    if (result.why === 'unsafe') return flash(`kept the worktree — ${result.reason}`, 5000)
+    // The session is already gone; a worktree left behind is untidy, not harmful, and `git
+    // worktree list` still shows it. Saying so beats a silent failure.
+    if (result.why === 'failed') flash('session deleted, but its worktree could not be removed', 4000)
   }
 
   // "Ctrl+X on a group header deletes every session in the group (confirmation required)." The

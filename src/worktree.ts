@@ -18,6 +18,7 @@ import { basename, join, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { GIT_SAFE_ARGS, gitFilterOverrides, gitFilterSafeEnv } from './git-safe.ts'
 import { appendPrivate, stateDir } from './paths.ts'
+import { stripControl } from './text-utils.ts'
 import type { Project } from './types.ts'
 
 // A project row from GET /project carries `sandboxes`: the worktree directories opencode has made
@@ -270,6 +271,55 @@ export function worktreeSafety(dir: string, parentDir: string | null | undefined
     // gone, git is missing, the repository is broken — resolves to "leave it alone".
     return { removable: false, dirty: false, unpushed: true, reason: 'could not read the worktree' }
   }
+}
+
+// The one decision to take a deleted session's worktree with it (#262), shared by the TUI's ^x^x
+// (use-stop-delete) and both `fleetview rm` paths (commands.ts). Each caller still counts the
+// siblings itself, from its own source (store rows, roster members, a server listing), because
+// that is what differs per surface; what to do with the count is decided here, in this order:
+// another session still in it keeps it, worktreeSafety refusing keeps it, then the removal runs.
+// A worktree fleetview made itself (isLocal: claude/copilot) has no server record, so git removes
+// it here; anything else goes through the injected server removal, and with none the worktree is
+// kept. A removal that throws keeps it too, with git's or the server's message as the reason.
+// Callers own the wording: `why` says which case it was, `reason` is the text `rm` prints.
+export type WorktreeRemoval =
+  | { removed: true }
+  | { removed: false; why: 'siblings' | 'unsafe' | 'unsupported' | 'failed'; reason: string }
+
+export async function removeSessionWorktree({
+  dir,
+  repo,
+  siblings,
+  remove,
+  safety = worktreeSafety,
+  isLocal = isLocalWorktree,
+  removeLocal = removeLocalWorktree,
+}: {
+  dir: string
+  repo: string | null | undefined
+  siblings: number
+  remove?: (dir: string, repo?: string) => unknown
+  safety?: (dir: string, parentDir: string | null | undefined) => { removable: boolean; reason?: string | null }
+  isLocal?: (dir: string) => boolean
+  removeLocal?: (dir: string, repo: string) => void
+}): Promise<WorktreeRemoval> {
+  if (siblings > 0) return { removed: false, why: 'siblings', reason: `${siblings} other session${siblings === 1 ? '' : 's'} still use${siblings === 1 ? 's' : ''} it` }
+  // #112.4: this safety read is the last synchronous thing before the removal — callers await the
+  // session delete first, and nothing async runs between here and the removal — so a commit an
+  // agent lands after the session is stopped is measured, not destroyed. The one window the client
+  // can't close is the round-trip inside a server removal itself; the server does the actual `git
+  // worktree remove`, so a commit that lands during that call is the server's race, not this one's.
+  const checked = safety(dir, repo)
+  if (!checked.removable) return { removed: false, why: 'unsafe', reason: checked.reason ?? 'not safe to remove' }
+  const localRepo = typeof repo === 'string' && repo !== '' && isLocal(dir) ? repo : null
+  if (localRepo === null && !remove) return { removed: false, why: 'unsupported', reason: 'this server cannot remove worktrees' }
+  try {
+    if (localRepo !== null) removeLocal(dir, localRepo)
+    else await remove?.(dir, repo ?? undefined)
+  } catch (e) {
+    return { removed: false, why: 'failed', reason: `removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}` }
+  }
+  return { removed: true }
 }
 
 // #113.4: the last manual step of dispatch → isolate → complete. The guide ends with "merging back

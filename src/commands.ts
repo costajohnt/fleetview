@@ -16,7 +16,7 @@ import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isA
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
-import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree } from './worktree.ts'
+import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
 import { stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
@@ -346,14 +346,15 @@ export async function runRm(
       const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${found.worktree}`)
       if (typeof repo !== 'string') return kept('its repository is not recorded')
       const others = members.filter((m) => m.worktree === found.worktree && m.id !== found.id).length
-      if (others > 0) return kept(`${others} other session${others === 1 ? '' : 's'} still use${others === 1 ? 's' : ''} it`)
-      const safety = worktreeSafetyImpl(found.worktree, repo)
-      if (!safety.removable) return kept(safety.reason ?? 'not safe to remove')
-      try {
-        removeLocalWorktreeImpl(found.worktree, repo)
-      } catch (e) {
-        return kept(`removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}`)
-      }
+      const result = await removeSessionWorktree({
+        dir: found.worktree,
+        repo,
+        siblings: others,
+        safety: worktreeSafetyImpl,
+        isLocal: isLocalWorktreeImpl,
+        removeLocal: removeLocalWorktreeImpl,
+      })
+      if (!result.removed) return kept(result.reason)
       log(`removed ${found.id} and its worktree`)
       return
     }
@@ -375,21 +376,22 @@ export async function runRm(
   // left behind is something the user should know about.
   if (found.worktree !== found.repo) {
     const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${found.worktree}`)
-    // The TUI's guard (app.ts removeWorktreeFor): only the last session in a worktree takes it with
+    // The TUI's guard (use-stop-delete.ts removeWorktreeFor, both via removeSessionWorktree): only the last session in a worktree takes it with
     // it — a /fork sibling still runs there. Counted excluding the deleted id rather than trusting
     // the server to have dropped it already; a listing that fails is not proof of "nobody left".
     const listed = await client.listSessions(found.worktree).catch(() => null)
     if (!Array.isArray(listed)) return kept('could not list its sessions')
     const others = listed.filter((s) => isListedSession(s) && s.id !== found.id).length
-    if (others > 0) return kept(`${others} other session${others === 1 ? '' : 's'} still use${others === 1 ? 's' : ''} it`)
-    const safety = worktreeSafetyImpl(found.worktree, found.repo)
-    if (!safety.removable) return kept(safety.reason ?? 'not safe to remove')
-    if (!client.removeWorktree) return kept('this server cannot remove worktrees')
-    try {
-      await client.removeWorktree(found.worktree, found.repo)
-    } catch (e) {
-      return kept(`removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}`)
-    }
+    // An opencode worktree is the server's to remove, wherever it lives: never the local git path.
+    const result = await removeSessionWorktree({
+      dir: found.worktree,
+      repo: found.repo,
+      siblings: others,
+      remove: client.removeWorktree?.bind(client),
+      safety: worktreeSafetyImpl,
+      isLocal: () => false,
+    })
+    if (!result.removed) return kept(result.reason)
     log(`removed ${found.id} and its worktree`)
     return
   }
