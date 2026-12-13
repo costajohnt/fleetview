@@ -66,7 +66,7 @@ test('↑ from the first session lands on its header, and ⏎ collapses the grou
   await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('completed') && l.includes('▸ collapsed')))
   expect(lastFrame()).not.toContain('fix tests') // sessions folded away
   expect(lastFrame()).toContain('(1)') // header still says how many
-  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ collapsed: ['state:completed'] }))
+  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ collapsed: ['state:completed'] }), expect.any(Array))
 
   stdin.write('\r')
   await waitFor(() => lastFrame().includes('fix tests')) // and back

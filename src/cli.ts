@@ -32,7 +32,7 @@ import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { fetchPullRequests } from './pull-requests.ts'
 import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cache.ts'
 import { noteExit } from './paths.ts'
-import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
+import { loadRoster, makePersistRoster, defaultRosterFile, withRosterLockIfFree } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
@@ -81,29 +81,42 @@ import { MOUSE_OFF } from './ui/mouse.ts'
 import { DEFAULT_SERVER, runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, runAttach, runLogs, runStop, runRm } from './commands.ts'
 
 export function makePersistSeen({
-  seen,
   saveSeen,
   seenFile,
+  loadSeen: readSeen = loadSeen,
 }: {
-  seen: SeenMap
   saveSeen(file: string, data: SeenMap): unknown
   seenFile: string
+  // A seam for tests; the real one reads seen.json.
+  loadSeen?(file: string): SeenMap
 }) {
-  // merge onto the loop-iteration's read, never overwrite wholesale — a wholesale write
-  // would drop done-flags/watermarks for projects whose listSessions failed this run (offline).
+  // merge onto a fresh read of the file, never overwrite wholesale — a wholesale write would drop
+  // done-flags/watermarks for projects whose listSessions failed this run (offline).
+  // Fresh, under the lock, not the map this loop iteration read at mount: another running fleetview
+  // writes the same file, and merging onto the mount-time read wrote this instance's stale entries
+  // over that one's newer ones and dropped the keys only it had. Per key the newer `updated` wins,
+  // so a stale snapshot entry can't regress a watermark; a tie goes to this snapshot, as before.
   // liveProjectKeys: projects that successfully listSessions'd this run — only their keys are
   // eligible for pruning, so an offline project's watermarks survive untouched.
-  return (snap: SeenMap, liveProjectKeys: string[] = []) => {
+  // Skipped, not waited for, when another instance holds the lock: seen.json is disposable (watermarks
+  // fleetview rebuilds by watching) and this runs on the render thread, where waiting out a crashed
+  // holder's lock would freeze the UI for seconds. The next listing writes the same snapshot.
+  return (snap: SeenMap, liveProjectKeys: string[] = []) => void withRosterLockIfFree(seenFile, () => {
     const live = new Set(liveProjectKeys)
-    const base: SeenMap = {}
-    for (const [key, value] of Object.entries(seen)) {
+    const disk = readSeen(seenFile)
+    const out: SeenMap = {}
+    for (const [key, value] of Object.entries(disk)) {
       if (!key.startsWith('/')) continue // v1 repoId key (e.g. 'sandbox-...') — v2 keys are always abs worktree paths, drop unconditionally
       const projectKey = key.slice(0, key.lastIndexOf(':')) // session ids never contain ':'; worktrees may, so split on the last one
       if (live.has(projectKey) && !(key in snap)) continue // project listed fresh; key vanished → session gone, prune it
-      base[key] = value
+      out[key] = value
     }
-    return saveSeen(seenFile, { ...base, ...snap })
-  }
+    for (const [key, value] of Object.entries(snap)) {
+      const onDisk = out[key]
+      if (!onDisk || !(onDisk.updated > value.updated)) out[key] = value
+    }
+    return saveSeen(seenFile, out)
+  })
 }
 
 // `fleetview server status` / `server stop`. Takes no ensureServer at all, and that is the point:
@@ -432,7 +445,7 @@ async function rosterLoop(
           serverFailReason: r.reason,
           notices,
           seen,
-          persistSeen: makePersistSeen({ seen, saveSeen, seenFile: defaultSeenFile() }),
+          persistSeen: makePersistSeen({ saveSeen, seenFile: defaultSeenFile() }),
           // Shared across instances (pr-cache.ts): one gh call per repository per PR_POLL_MS, however
           // many fleetviews are open.
           fetchPullRequestsImpl: makeSharedPullRequests({ file: defaultPrCacheFile(), ttlMs: PR_POLL_MS, fetch: fetchPullRequests }),
@@ -457,9 +470,9 @@ async function rosterLoop(
           // Opt out of per-session worktree isolation (agent view's bgIsolation:"none"). Isolation
           // is the safe default; this is for a single-session flow or a build that needs the checkout.
           isolate: process.env.FLEETVIEW_NO_ISOLATE !== '1',
-          // Merge-on-write, not a wholesale rewrite: App's snapshot is this iteration's read, and
-          // a `fleetview bg` append from another terminal must survive the next pin/collapse/clean.
-          persistRoster: makePersistRoster({ roster, file: rosterFile }),
+          // Op-based, not a wholesale rewrite: each change writes only what it changed onto a fresh
+          // read, so another fleetview or a `fleetview bg` sharing the file is never clobbered.
+          persistRoster: makePersistRoster({ file: rosterFile }),
           onAction: (a: AppAction) => {
             // "Ctrl+G opens the dispatch prompt in $VISUAL or $EDITOR." Same terminal handover as
             // attach — close the render gate, let the editor own the tty, reopen and repaint —
