@@ -5,12 +5,13 @@
 // verified against claude 2.1.220.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ProcessBackend, BackendEventHandlers, EventSubscription, SessionRef } from '../../types.ts'
 import { claudeNormaliser, normaliseClaudeSessions } from '../../backend-normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
+import { atomicWrite } from '../../paths.ts'
 import { encodeProjectDir, listTranscripts, projectsDir, readTranscriptMessages, TAIL_WINDOW } from './projects.ts'
 import { emptyRunState, emptyTranscriptState, parseStreamChunk, reduceRun, type ClaudeRunState } from './stream.ts'
 import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
@@ -146,12 +147,11 @@ export function createClaudeBackend({
       // already closed, or never valid
     }
     const meta: RunMeta = { id, directory, pid: child.pid ?? null, startedAt: now() }
-    // tmp+rename, not a plain write: readMeta runs on every poll, and a concurrent read landing
-    // mid-write got torn JSON → null → the session looked never-dispatched. Rename is atomic, so a
-    // reader sees either the old meta or the new one, never half. (Mirrors registry.saveServer.)
-    const tmp = `${metaPath(id)}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(meta, null, 2), { mode: 0o600 })
-    renameSync(tmp, metaPath(id))
+    // atomicWrite, not a plain write: readMeta runs on every poll, and a concurrent read landing
+    // mid-write got torn JSON → null → the session looked never-dispatched. Its rename is atomic, so a
+    // reader sees either the old meta or the new one, never half, and its fsync means a crash can't
+    // leave a truncated one.
+    atomicWrite(metaPath(id), JSON.stringify(meta, null, 2))
     // A resume rewrites the meta with the new child's pid, so the cache entry from the first run
     // must go with it — abort() reading the old pid would signal a dead group and leave the live
     // resume running.

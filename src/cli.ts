@@ -31,8 +31,8 @@ import type { EnsureServer, ProbeState } from './backends/opencode/server-manage
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { fetchPullRequests } from './pull-requests.ts'
 import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cache.ts'
-import { noteExit } from './paths.ts'
-import { loadRoster, makePersistRoster, defaultRosterFile, withRosterLockIfFree } from './roster-store.ts'
+import { noteExit, withFileLockIfFree } from './paths.ts'
+import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
@@ -101,7 +101,7 @@ export function makePersistSeen({
   // Skipped, not waited for, when another instance holds the lock: seen.json is disposable (watermarks
   // fleetview rebuilds by watching) and this runs on the render thread, where waiting out a crashed
   // holder's lock would freeze the UI for seconds. Returns whether it wrote, so App retries a skip.
-  return (snap: SeenMap, liveProjectKeys: string[] = []) => withRosterLockIfFree(seenFile, () => {
+  return (snap: SeenMap, liveProjectKeys: string[] = []) => withFileLockIfFree(seenFile, () => {
     const live = new Set(liveProjectKeys)
     const disk = readSeen(seenFile)
     const out: SeenMap = {}
