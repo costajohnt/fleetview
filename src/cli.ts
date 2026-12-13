@@ -239,14 +239,15 @@ export async function main() {
   if (args.command === 'version') return console.log(VERSION)
 
   if (args.command === 'bg') return runBg(args, { ensureServer: ensureServerForCommands, serverFile })
-  if (args.command === 'add') return runAdd(args, { ensureServer: ensureServerForCommands, serverFile })
-  if (args.command === 'answer') return runAnswer(args, { ensureServer: ensureServerForCommands, serverFile })
-  if (args.command === 'watch') return runWatch(args, { ensureServer: ensureServerForCommands, serverFile })
   // No ensureServer passed on purpose — `server` is the one command that must never spawn one.
   if (args.command === 'server') return runServer(args, { serverFile, probeServerImpl: probeServer, opencodeService: readOpencodeService })
-  // These act on every backend: opencode through the server, claude and copilot through their
-  // adapters, so they still work for those two when opencode is missing or down.
+  // These find sessions on every backend: opencode through the server, claude and copilot through
+  // their adapters, so they still work for those two when opencode is missing or down. answer and
+  // watch then refuse a non-opencode session by name rather than reporting no match.
   const all = { ensureServer: ensureServerForCommands, serverFile, backends: createProcessBackends() }
+  if (args.command === 'add') return runAdd(args, all)
+  if (args.command === 'answer') return runAnswer(args, all)
+  if (args.command === 'watch') return runWatch(args, all)
   if (args.command === 'status') return runStatus(args, all)
   if (args.command === 'ls') return listSessions(args, ensureServerForCommands, serverFile, { backends: all.backends })
   if (args.command === 'attach') return runAttach(args, all)
