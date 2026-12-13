@@ -42,6 +42,12 @@ test('a workspace without an id or cwd is unusable rather than half-parsed', () 
   expect(parseWorkspace('id: x\n')).toBeNull()
 })
 
+test('an id outside the shared shape is rejected: a leading dash or a control byte (#274)', () => {
+  expect(parseWorkspace('id: --fork-session\ncwd: /repo\n')).toBeNull()
+  expect(parseWorkspace('id: abc\x1b[2Jdef\ncwd: /repo\n')).toBeNull()
+  expect(parseWorkspace('id: abc-123_x\ncwd: /repo\n')?.id).toBe('abc-123_x')
+})
+
 test('an id with a path separator is rejected (it becomes a path segment)', () => {
   expect(parseWorkspace('id: ../../etc\ncwd: /repo\n')).toBeNull()
   expect(parseWorkspace('id: a/b\ncwd: /repo\n')).toBeNull()

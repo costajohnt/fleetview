@@ -44,7 +44,7 @@ export const badgeLabel = () => '✻' // every glyph is one cell; callers only m
 // Drives the working animation. Off entirely when nothing is running, so an idle fleetview doesn't
 // wake the event loop every 400ms, and off under FLEETVIEW_REDUCED_MOTION for the same reason agent
 // view honours prefersReducedMotion.
-export function usePulse(active: boolean, { intervalMs = 400, reducedMotion = (process.env.FLEETVIEW_REDUCED_MOTION ?? process.env.ROOST_REDUCED_MOTION) === '1' } = {}) {
+export function usePulse(active: boolean, { intervalMs = 400, reducedMotion = process.env.FLEETVIEW_REDUCED_MOTION === '1' } = {}) {
   const [frame, setFrame] = useState(0)
   useEffect(() => {
     if (!active || reducedMotion) return

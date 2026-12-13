@@ -345,6 +345,13 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
     }
   }
   let lastStamp = stamp()
+  // The roster this instance last read from or wrote to the file: what to put back if the file goes
+  // missing or unreadable, so that damage is repaired when it is noticed rather than at this
+  // instance's next change (a CLI `add` landing in between would otherwise leave only its member).
+  let known: Roster | null = null
+  try {
+    known = readRosterStrict(file)
+  } catch {}
   // Ops whose write failed (a disk hiccup). They are retried ahead of the next change and laid over
   // every reload meanwhile, so a removal the user made is neither lost nor undone by a re-read
   // before it reaches disk — the one piece of this instance's state the file can't yet answer for.
@@ -359,6 +366,7 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
       const foreign = stamp() !== lastStamp
       writeRosterOps(file, pending, { fallback: next })
       pending = []
+      known = next
       if (!foreign) lastStamp = stamp()
     })
   }
@@ -376,8 +384,28 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
     } catch {
       return null
     }
-    if (!disk) return null
-    return pending.length ? applyRosterOps(disk, pending) : disk
+    if (!disk) {
+      restore()
+      return null
+    }
+    known = pending.length ? applyRosterOps(disk, pending) : disk
+    return known
+  }
+  // The file is missing or unusable: write back what this instance knows (plus any unwritten ops)
+  // now. Under the lock, readForWrite re-checks the file, so a valid roster another writer has
+  // just put there is left alone; unreadable content is set aside, as persist does.
+  const restore = () => {
+    const base = known
+    if (!base) return
+    try {
+      withRosterLock(file, () => {
+        const next = pending.length ? applyRosterOps(base, pending) : base
+        writeRosterOps(file, pending, { fallback: next })
+        pending = []
+        known = next
+        lastStamp = stamp()
+      })
+    } catch {}
   }
   return persist
 }

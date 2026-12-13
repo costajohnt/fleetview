@@ -1,5 +1,6 @@
 import { test, expect, vi } from 'vitest'
-import { runWatch } from '../src/cli.ts'
+import { runWatch } from '../src/commands.ts'
+import { SERVER_FILE } from './helpers.ts'
 
 // M16: an already-idle session never sends an idle frame, so `watch` has to ask once connected.
 const harness = (sessionStatus: () => Promise<any>) => {
@@ -9,7 +10,7 @@ const harness = (sessionStatus: () => Promise<any>) => {
   const status = vi.fn(sessionStatus)
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => ({
       listProjects: () => Promise.resolve([{ id: '/x/repo', worktree: '/x/repo' }]),
       listSessions: () => Promise.resolve([{ id: 'ses_abc123' }]),
@@ -70,6 +71,20 @@ test('an unreadable status map is not taken as idle', async () => {
   await h.opened()
   h.online()
   expect(await settled(done)).toBe(false)
+  expect(h.deps.error).toHaveBeenCalledWith("couldn't read ses_abc123's status; waiting on its stream")
+  h.endStream()
+  await done
+})
+
+// opencode 2.x answers null when its active map cannot be read. Same wait, and the same one line:
+// without it a watch on a session that is already idle would wait without a word.
+test('a status map that reads as null keeps waiting and says why', async () => {
+  const h = harness(() => Promise.resolve(null))
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  h.online()
+  expect(await settled(done)).toBe(false)
+  expect(h.deps.error).toHaveBeenCalledWith("couldn't read ses_abc123's status; waiting on its stream")
   h.endStream()
   await done
 })

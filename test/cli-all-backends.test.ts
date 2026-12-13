@@ -7,6 +7,7 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { noteOpencodeApi } from '../src/backends/opencode/client.ts'
+import { SERVER_FILE } from './helpers.ts'
 
 // M10: the shell commands see every backend, not only opencode. claude is the real adapter over a
 // fake ~/.claude (so discovery is the same code the roster runs); opencode is a fake client.
@@ -68,7 +69,7 @@ function setup({ opencodeUp = true, opencodeSessions = [{ id: 'ses_open1', title
 
 test('--json lists every backend, each row naming its backend', async () => {
   const h = setup()
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   const rows = JSON.parse(h.out.join('\n'))
   expect(rows.map((r: any) => [r.id, r.backend])).toEqual([
     ['ses_open1', 'opencode'],
@@ -83,7 +84,7 @@ test('ls asks a server-wide status snapshot once instead of each project\'s stat
   const h = setup()
   const statusOf = vi.fn(() => Promise.resolve({ ses_open1: { type: 'busy' } } as any))
   ;(h.client as any).statusSnapshot = vi.fn(() => Promise.resolve(statusOf))
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   expect(h.client.sessionStatus).not.toHaveBeenCalled()
   expect(statusOf).toHaveBeenCalledWith('/x/alpha', expect.arrayContaining([expect.objectContaining({ id: 'ses_open1' })]))
   expect(JSON.parse(h.out.join('\n')).find((r: any) => r.id === 'ses_open1')).toMatchObject({ state: 'working' })
@@ -91,7 +92,7 @@ test('ls asks a server-wide status snapshot once instead of each project\'s stat
 
 test('without opencode, --json still lists claude sessions and says why on stderr only', async () => {
   const h = setup({ opencodeUp: false })
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   expect(JSON.parse(h.out.join('\n')).map((r: any) => r.id)).toEqual([CLAUDE_ID])
   expect(h.errs).toEqual(['fleetview: opencode is not installed; showing claude sessions only'])
   expect(h.codes).toEqual([])
@@ -100,7 +101,7 @@ test('without opencode, --json still lists claude sessions and says why on stder
 
 test('with no other backend, opencode missing is still an error', async () => {
   const h = setup({ opencodeUp: false })
-  await listSessions({ command: 'ls', json: true }, h.ensureServer, '/tmp/s.json', { ...h.lsDeps, backends: {} })
+  await listSessions({ command: 'ls', json: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, backends: {} })
   expect(h.errs).toEqual([OPENCODE_MISSING])
   expect(h.codes).toEqual([1])
   expect(h.out).toEqual([])
@@ -120,7 +121,7 @@ test('--json names the backend of a session that only its event stream has repor
     createNormaliser: () => () => [{ type: 'session.status' as const, properties: { sessionID: 'evt-only', status: { type: 'busy' as const } } }],
     listSessions: async () => [],
   }
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', { ...h.lsDeps, backends: { claude: fake } })
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, backends: { claude: fake } })
   const row = JSON.parse(h.out.join('\n')).find((r: any) => r.id === 'evt-only')
   expect(row).toMatchObject({ backend: 'claude' })
 })
@@ -134,7 +135,7 @@ const startRun = (runDir: string) => {
 test('a running claude session reads working in ls, through the same event fold the roster uses', async () => {
   const h = setup({ opencodeUp: false })
   startRun(h.runDir)
-  await listSessions({ command: 'ls', json: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   expect(JSON.parse(h.out.join('\n'))).toMatchObject([{ id: CLAUDE_ID, backend: 'claude', state: 'working' }])
 })
 
@@ -174,7 +175,7 @@ test('stop on a running opencode session records it as stopped for ls', async ()
   h.client.sessionStatus = vi.fn(() => Promise.resolve({} as any)) // what the server says once the abort lands
   // ...and the interrupted turn's abort error bumps time.updated just after the abort returned.
   h.client.listSessions = vi.fn((dir: string) => Promise.resolve(dir === '/x/alpha' ? [{ id: 'ses_open1', title: 'opencode work', time: { created: 1, updated: Date.now() + 50 } }] : []))
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', { ...h.lsDeps, seenFile: () => seenFile, loadSeenImpl: undefined as any })
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, seenFile: () => seenFile, loadSeenImpl: undefined as any })
   expect(JSON.parse(h.out.slice(1).join('\n')).find((r: any) => r.id === 'ses_open1').state).toBe('stopped')
 })
 

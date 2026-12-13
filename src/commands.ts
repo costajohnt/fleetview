@@ -12,17 +12,17 @@ import { loadServer, childEnv } from './registry.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
 import { loadRoster, saveRoster, commitRosterOps, defaultRosterFile } from './roster-store.ts'
-import { createStore, memberTitle, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
+import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
-import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree } from './worktree.ts'
+import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
-import { stripControl } from './text-utils.ts'
+import { stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import { isListedSession, isRecord } from './types.ts'
-import { SESSION_ID_RE } from './backends/session-id.ts'
+import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
 import type { Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { RosterSession as RosterMember } from './roster-store.ts'
@@ -146,7 +146,7 @@ export async function runBg(
     createClient = newClient,
     realpath = realpathSync,
     // Evaluated only when omitted, which keeps the config-dir read as lazy as it was inline — tests
-    // (and anything with ROOST_CONFIG_DIR set after import) must not be bound to a path resolved at
+    // (and anything with FLEETVIEW_CONFIG_DIR set after import) must not be bound to a path resolved at
     // module load.
     rosterFile = defaultRosterFile(),
     loadRosterImpl = loadRoster,
@@ -191,6 +191,13 @@ export async function runBg(
     }
   }
   const session = await client.createSession({ agent: args.agent, model }, dir)
+  // The server picks this id, and it is printed raw and stored in roster.json: same shape as every
+  // id that comes back from a listing.
+  try {
+    assertSessionId(session.id)
+  } catch (e) {
+    throw new Error(`${(e as Error).message} (the session was created on the server and is not on the roster)`)
+  }
   if (args.name) await client.renameSession(session.id, args.name, dir)
   if (args.exec) await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
   else await client.promptAsync(session.id, args.prompt ?? '', dir)
@@ -329,16 +336,17 @@ export async function runRm(
       const repo = members.find((m) => m.worktree === found.worktree && m.id === found.id)?.repo
       prune()
       const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${found.worktree}`)
-      if (typeof repo !== 'string') return kept('its repository is not recorded')
+      if (typeof repo !== 'string' || repo === '') return kept('its repository is not recorded')
       const others = members.filter((m) => m.worktree === found.worktree && m.id !== found.id).length
-      if (others > 0) return kept(`${others} other session${others === 1 ? '' : 's'} still use${others === 1 ? 's' : ''} it`)
-      const safety = worktreeSafetyImpl(found.worktree, repo)
-      if (!safety.removable) return kept(safety.reason ?? 'not safe to remove')
-      try {
-        removeLocalWorktreeImpl(found.worktree, repo)
-      } catch (e) {
-        return kept(`removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}`)
-      }
+      const result = await removeSessionWorktree({
+        dir: found.worktree,
+        repo,
+        siblings: others,
+        safety: worktreeSafetyImpl,
+        isLocal: isLocalWorktreeImpl,
+        removeLocal: removeLocalWorktreeImpl,
+      })
+      if (!result.removed) return kept(result.reason)
       log(`removed ${found.id} and its worktree`)
       return
     }
@@ -360,21 +368,22 @@ export async function runRm(
   // left behind is something the user should know about.
   if (found.worktree !== found.repo) {
     const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${found.worktree}`)
-    // The TUI's guard (app.ts removeWorktreeFor): only the last session in a worktree takes it with
+    // The TUI's guard (use-stop-delete.ts removeWorktreeFor, both via removeSessionWorktree): only the last session in a worktree takes it with
     // it — a /fork sibling still runs there. Counted excluding the deleted id rather than trusting
     // the server to have dropped it already; a listing that fails is not proof of "nobody left".
     const listed = await client.listSessions(found.worktree).catch(() => null)
     if (!Array.isArray(listed)) return kept('could not list its sessions')
     const others = listed.filter((s) => isListedSession(s) && s.id !== found.id).length
-    if (others > 0) return kept(`${others} other session${others === 1 ? '' : 's'} still use${others === 1 ? 's' : ''} it`)
-    const safety = worktreeSafetyImpl(found.worktree, found.repo)
-    if (!safety.removable) return kept(safety.reason ?? 'not safe to remove')
-    if (!client.removeWorktree) return kept('this server cannot remove worktrees')
-    try {
-      await client.removeWorktree(found.worktree, found.repo)
-    } catch (e) {
-      return kept(`removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}`)
-    }
+    // An opencode worktree is the server's to remove, wherever it lives: never the local git path.
+    const result = await removeSessionWorktree({
+      dir: found.worktree,
+      repo: found.repo,
+      siblings: others,
+      remove: client.removeWorktree?.bind(client),
+      safety: worktreeSafetyImpl,
+      isLocal: () => false,
+    })
+    if (!result.removed) return kept(result.reason)
     log(`removed ${found.id} and its worktree`)
     return
   }
@@ -465,9 +474,24 @@ export async function runAnswer(
     return
   }
 
+  if (args.request !== undefined && !isPermissionReply) {
+    error('--request only applies to a permission reply: y, a or d')
+    setExitCode(1)
+    return
+  }
+
   if (isPermissionReply) {
     if (!permission) {
       error(question ? `${session.id} is waiting on a question, not a permission — answer it with an option number` : `nothing is waiting on ${session.id}`)
+      setExitCode(1)
+      return
+    }
+    // One line: a multi-line command would otherwise read as several outputs (`⏎` marks the breaks).
+    const label = oneLine(permissionLabel(permission))
+    // #253: the oldest request is answered, and it can change between the notification and this
+    // call. A caller that names the request it read gets a refusal instead of approving another.
+    if (args.request !== undefined && permission.id !== args.request) {
+      error(`${stripControl(args.request)} is not the oldest pending permission on ${session.id}; nothing was answered. Oldest is ${stripControl(permission.id)}: ${label}`)
       setExitCode(1)
       return
     }
@@ -479,7 +503,11 @@ export async function runAnswer(
       setExitCode(1)
       return
     }
-    log(`${decision} — ${session.id}`)
+    // Say what was answered, and for `always` what it saves, so the reply is tied to the request.
+    // Array.isArray: the wire field is unchecked, and throwing here would hide a reply already sent.
+    const saved = Array.isArray(permission.always) ? permission.always.map(String) : []
+    const scope = decision === 'always' && saved.length ? ` (saves ${oneLine(saved.join(', '))})` : ''
+    log(`${decision} — ${session.id} ${stripControl(permission.id)}: ${label}${scope}`)
     return
   }
 
@@ -596,14 +624,14 @@ export async function runWatch(
         // idle frame, so ask once the stream is up: absent from the status map or idle means there
         // is no output coming, which is the honest answer. Asked after connecting, not before, so a
         // turn ending in between is caught by one side or the other. An unreadable status map
-        // proves nothing, so the watch keeps waiting on the stream.
+        // proves nothing, so the watch keeps waiting on the stream — and says so, because a session
+        // that is in fact idle sends nothing more and the command would otherwise sit there mute.
         onOnline: () => {
-          void client.sessionStatus(worktree).then(
-            (statuses) => {
-              if (statuses && typeof statuses === 'object' && (statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')
-            },
-            () => {},
-          )
+          const unread = () => error(`couldn't read ${session.id}'s status; waiting on its stream`)
+          void client.sessionStatus(worktree).then((statuses) => {
+            if (!statuses || typeof statuses !== 'object') return unread()
+            if ((statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')
+          }, unread)
         },
         // No reconnect: a dropped stream mid-watch should end the command rather than silently
         // resume minutes later having missed the output the caller was waiting for.
@@ -800,7 +828,12 @@ export async function listSessions(
     for (const session of group.sessions)
       rows.push(
         sessionJson(
-          { ...session, title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)) },
+          {
+            ...session,
+            title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)),
+            // #253: the request `answer --request` names, so a script can tie its reply to it.
+            permission: store.pendingFor(group.projectKey, session.id)[0],
+          },
           { repo, worktree: group.projectKey },
         ),
       )

@@ -1,6 +1,5 @@
 import { test, expect, vi } from 'vitest'
 import { createStore, memberTitle, messageBody, errorLabel } from '../src/session-store.ts'
-import { applyProcessListing } from '../src/seeding.ts'
 
 // #185: run durations are read off Date.now(); a faked clock makes them exact instead of a
 // real-timer sleep with a slack bound that a loaded runner can still miss.
@@ -134,102 +133,6 @@ test('subscribers notified on every applied change', () => {
   expect(calls).toBe(2)
 })
 
-// A listing repeats on a timer and nearly always says nothing new. Notifying each time re-rendered the
-// roster and rewrote seen.json for no change; it now notifies only when something moved.
-const notifications = (store: any) => {
-  const counter = { n: 0 }
-  store.subscribe(() => counter.n++)
-  return counter
-}
-
-test('an unchanged listing does not notify, so a repeating poll is silent', () => {
-  const store: any = createStore()
-  const calls = notifications(store)
-  const list = [{ id: 's1', title: 'fix tests', time: { created: 1, updated: 5 } }]
-  store.setSessions('repoA', list, undefined)
-  expect(calls.n).toBe(1) // first sight
-  store.setSessions('repoA', list, undefined)
-  store.setSessions('repoA', list.map((s) => ({ ...s })), undefined) // a fresh payload with the same content
-  store.setSessions('repoA', list, undefined, { retire: false })
-  expect(calls.n).toBe(1)
-})
-
-test('a listing notifies when a record, the set of sessions, or a subagent mark changed', () => {
-  const store: any = createStore()
-  const calls = notifications(store)
-  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 1 } }], undefined)
-  expect(calls.n).toBe(1)
-  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 1 } }], undefined) // title
-  expect(calls.n).toBe(2)
-  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }], undefined) // server clock
-  expect(calls.n).toBe(3)
-  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }, { id: 's2', title: 'new' }], undefined) // new session
-  expect(calls.n).toBe(4)
-  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }, { id: 's2', title: 'new' }, { id: 'kid', parentID: 's1' }], undefined)
-  expect(calls.n).toBe(5) // a subagent mark: the row is hidden
-  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 9 } }, { id: 's2', title: 'new' }, { id: 'kid', parentID: 's1' }], undefined)
-  expect(calls.n).toBe(5) // and known now
-})
-
-test('a retiring listing notifies when it sweeps a vanished session, and not otherwise', () => {
-  const store: any = createStore()
-  store.setSessions('repoA', [{ id: 's1' }, { id: 's2' }], undefined, { retire: true })
-  const calls = notifications(store)
-  store.setSessions('repoA', [{ id: 's1' }, { id: 's2' }], undefined, { retire: true })
-  expect(calls.n).toBe(0)
-  store.setSessions('repoA', [{ id: 's1' }], undefined, { retire: true }) // s2 deleted elsewhere
-  expect(calls.n).toBe(1)
-  expect(store.get('repoA', 's2')).toBeUndefined()
-})
-
-// The ghost-row rule reads "has this project been listed" off a ref outside the store, so learning
-// that a project is empty is itself a change — once.
-test('the first listing of a project notifies even when it is empty, and only the first', () => {
-  const store: any = createStore()
-  const calls = notifications(store)
-  store.setSessions('repoA', [], undefined)
-  expect(calls.n).toBe(1)
-  store.setSessions('repoA', [], undefined)
-  expect(calls.n).toBe(1)
-  store.setSessions('repoB', [], undefined)
-  expect(calls.n).toBe(2)
-})
-
-// The claude/copilot discovery lists every directory on the 2s tick. Repeating the same listing must
-// be silent, or an idle roster re-renders and rewrites seen.json every tick.
-test('a claude/copilot discovery listing that repeats is silent, and one that changes is not', () => {
-  const store: any = createStore()
-  const listing = [{ id: 'c1', title: 'refactor', time: { created: 1, updated: 2 } }]
-  applyProcessListing(store, 'claude', '/x/alpha', listing, undefined)
-  const calls = notifications(store)
-  applyProcessListing(store, 'claude', '/x/alpha', listing, undefined)
-  applyProcessListing(store, 'claude', '/x/alpha', listing.map((s) => ({ ...s })), undefined)
-  expect(calls.n).toBe(0)
-  applyProcessListing(store, 'claude', '/x/alpha', [{ ...listing[0], time: { created: 1, updated: 3 } }], undefined)
-  expect(calls.n).toBe(1)
-})
-
-test('a quiet listing keeps what events set: status, pending requests, run span', () => {
-  const clock = fakeClock()
-  try {
-    const store: any = createStore()
-    // The server's `updated` agrees with the clock that stamped the busy event below, as a real one
-    // does once the session has run; a listing that disagreed would genuinely move updatedAt.
-    const list = [{ id: 's1', title: 'a', time: { updated: Date.now() } }]
-    store.setSessions('repoA', list, undefined)
-    store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-    store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
-    const before = store.get('repoA', 's1')
-    const calls = notifications(store)
-    store.setSessions('repoA', list, undefined)
-    expect(calls.n).toBe(0)
-    expect(store.get('repoA', 's1')).toEqual(before)
-    expect(store.get('repoA', 's1').status).toBe('waiting')
-  } finally {
-    clock.restore()
-  }
-})
-
 test('session.status for unknown session upserts placeholder; later seed enriches title, keeps status', () => {
   const store: any = createStore()
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 'sX', status: { type: 'busy' } } })
@@ -265,6 +168,33 @@ test('setSessions with no seen entry stays idle', () => {
   const store: any = createStore()
   store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 9 } }], {})
   expect(store.get('repoA', 's1').status).toBe('idle')
+})
+
+// #259 item 4: `seen` is the launch-time read. A bump after this mount already listed the session
+// (a ^r rename, say) is not a run that happened while fleetview was closed.
+test('a timestamp bump after the first listing of this mount does not infer a run', () => {
+  const store: any = createStore()
+  const seen = { 'repoA:s1': { updated: 5, hasRun: false } }
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], seen)
+  expect(store.get('repoA', 's1').status).toBe('idle')
+  store.setSessions('repoA', [{ id: 's1', title: 'renamed', time: { updated: 10 } }], seen)
+  expect(store.get('repoA', 's1').status).toBe('idle')
+})
+
+// And the inference still works where it belongs: a record created before the first listing (a
+// roster restore or a process backend's first-sight frame) keeps both the flag and the bump.
+test('the first listing still infers a run from seen, even when the record already exists', () => {
+  const store: any = createStore()
+  store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+  store.apply('repoA', { type: 'session.status', properties: { sessionID: 's2', status: { type: 'idle' } } })
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }, { id: 's2', title: 'b', time: { updated: 10 } }], {
+    'repoA:s1': { updated: 5, hasRun: true },
+    'repoA:s2': { updated: 5, hasRun: false },
+  })
+  expect(store.get('repoA', 's1').status).toBe('done')
+  expect(store.get('repoA', 's2').status).toBe('done')
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], { 'repoA:s1': { updated: 5, hasRun: true } })
+  expect(store.get('repoA', 's1').status).toBe('done')
 })
 
 test('snapshot returns updated+hasRun+stopped per key for round-tripping to seen-store', () => {
@@ -569,6 +499,23 @@ test('M4: seedStatuses busy path bumps updatedAt, matching the event path\'s rec
   seed(store) // s1 seeded with updatedAt: 0
   store.seedStatuses('repoA', { s1: { type: 'busy' } })
   expect(store.get('repoA', 's1').updatedAt).toBeGreaterThan(0)
+})
+
+// A seed is one observation, so two sessions it finds running are equally recent. With a clock read
+// per session they could land a millisecond apart, and the later one then sorted above the earlier:
+// rows swapped places under the selection until the next seed put them back.
+test('one seedStatuses pass stamps every running session with the same updatedAt, so their order holds', () => {
+  const store: any = createStore()
+  seed(store)
+  let t = 1_000_000
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => t++) // every read lands on a new millisecond
+  try {
+    store.seedStatuses('repoA', { s1: { type: 'busy' }, s2: { type: 'busy' } })
+  } finally {
+    now.mockRestore()
+  }
+  expect(store.get('repoA', 's2').updatedAt).toBe(store.get('repoA', 's1').updatedAt)
+  expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s1', 's2'])
 })
 
 test('seedStatuses busy entries mark hasRun so a later idle transition reads done', () => {
@@ -1273,6 +1220,46 @@ test('a reconnect sweep leaves an open run unmeasured rather than reporting the 
   const row = store.get('r', 's1')
   expect(row.status).toBe('done')
   expect(row.ranForMs).toBe(null) // honest unknown, not the length of the outage
+  store.seedStatuses('r', {}, Infinity, { closeRuns: true }) // the next healthy poll
+  expect(store.get('r', 's1').ranForMs).toBe(null) // still unknown: an idle record's span is not this poll's to close
+})
+
+// The sweep without closeRuns also runs on a live stream (a peek reconcile, a brief reconnect), where
+// the idle frame is still on its way. It must leave the span for that frame to close exactly.
+test('an idle frame arriving after a sweep without closeRuns still closes the run', () => {
+  const clock = fakeClock()
+  try {
+    const store: any = createStore()
+    store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    clock.advance(7_000)
+    store.seedStatuses('r', {}) // the server's map no longer lists it
+    clock.advance(50)
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+    expect(store.get('r', 's1').ranForMs).toBe(7_050)
+  } finally {
+    clock.restore()
+  }
+})
+
+// A reconnect sweep leaves the span open on an idle record. A run a later seed finds is a new one
+// and measures itself, not the outage before it.
+test('a run first seen by a seed after a reconnect sweep starts its own span', () => {
+  const clock = fakeClock()
+  try {
+    const store: any = createStore()
+    store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    clock.advance(60 * 60 * 1000)
+    store.seedStatuses('r', {}) // reconnect: absent
+    clock.advance(10_000)
+    store.seedStatuses('r', { s1: { type: 'busy' } }, Infinity, { closeRuns: true }) // running again
+    clock.advance(20_000)
+    store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+    expect(store.get('r', 's1').ranForMs).toBe(20_000) // this run, not the hour before it
+  } finally {
+    clock.restore()
+  }
 })
 
 test('a healthy-poll sweep does close the run, since it is at most an interval late', () => {
@@ -1359,11 +1346,11 @@ test('a pruned child stays pruned when the same seed and events mention it again
 // another project reads the same. Without this the row survived until the process restarted.
 test('a session absent from a fresh listing is retired', () => {
   const store: any = createStore()
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 's1', title: 'still here' },
     { id: 's2', title: 'deleted elsewhere' },
-  ], undefined, { retire: true })
-  store.setSessions('r', [{ id: 's1', title: 'still here' }], undefined, { retire: true })
+  ], undefined)
+  store.reconcileListing('r', [{ id: 's1', title: 'still here' }], undefined)
   expect(store.get('r', 's2')).toBe(undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s1'])
   expect(Object.keys(store.snapshot())).toEqual(['r:s1']) // and it stops being persisted
@@ -1372,8 +1359,8 @@ test('a session absent from a fresh listing is retired', () => {
 // #186: 2.x stops paging at a cap, so a capped listing lacks older sessions that still exist.
 test('a truncated listing upserts but retires nothing', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'old but live' }, { id: 's2', title: 'new' }], undefined, { retire: true })
-  store.setSessions('r', Object.assign([{ id: 's2', title: 'renamed' }], { truncated: true }), undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old but live' }, { id: 's2', title: 'new' }], undefined)
+  store.reconcileListing('r', Object.assign([{ id: 's2', title: 'renamed' }], { truncated: true }), undefined)
   expect(store.get('r', 's1')).toBeDefined()
   expect(store.get('r', 's2').title).toBe('renamed')
 })
@@ -1383,16 +1370,16 @@ test('a truncated listing upserts but retires nothing', () => {
 // slightly behind. Deleting it there would delete the session they are watching.
 test('a just-dispatched session never in a listing survives a listing without it', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   store.setProvisionalTitle('r', 's_new', 'fix the flaky test')
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true }) // server hasn't caught up yet
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined) // server hasn't caught up yet
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s_new', 's1'])
   // and the row it survived as is still the dispatch's: the provisional title shows through
   // opencode's own placeholder name when the session finally appears in a listing
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 's1', title: 'old' },
     { id: 's_new', title: 'New session - 2026-07-22T19:51:37.625Z' },
-  ], undefined, { retire: true })
+  ], undefined)
   expect(store.get('r', 's_new').title).toBe('fix the flaky test')
 })
 
@@ -1400,9 +1387,9 @@ test('a just-dispatched session never in a listing survives a listing without it
 // created since the last GET /session.
 test('a record minted by a live event and never listed survives a listing without it', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   store.apply('r', { type: 'session.status', properties: { sessionID: 's_live', status: { type: 'busy' } } })
-  store.setSessions('r', [{ id: 's1', title: 'old' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   expect(store.get('r', 's_live').status).toBe('running')
 })
 
@@ -1411,8 +1398,8 @@ test('a record minted by a live event and never listed survives a listing withou
 test('a record first minted by an event is retired once it has been listed and then vanishes', () => {
   const store: any = createStore()
   store.apply('r', { type: 'session.status', properties: { sessionID: 's_live', status: { type: 'busy' } } })
-  store.setSessions('r', [{ id: 's_live', title: 'now listed' }], undefined, { retire: true })
-  store.setSessions('r', [], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's_live', title: 'now listed' }], undefined)
+  store.reconcileListing('r', [], undefined)
   expect(store.get('r', 's_live')).toBe(undefined)
 })
 
@@ -1420,9 +1407,9 @@ test('a record first minted by an event is retired once it has been listed and t
 // other project's rows — including projects whose own listing is failing right now — are untouched.
 test('retiring is scoped to the listed project', () => {
   const store: any = createStore()
-  store.setSessions('repoA', [{ id: 'a1', title: 'in A' }], undefined, { retire: true })
-  store.setSessions('repoB', [{ id: 'b1', title: 'in B' }], undefined, { retire: true })
-  store.setSessions('repoB', [], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 'a1', title: 'in A' }], undefined)
+  store.reconcileListing('repoB', [{ id: 'b1', title: 'in B' }], undefined)
+  store.reconcileListing('repoB', [], undefined)
   expect(store.get('repoB', 'b1')).toBe(undefined)
   expect(store.get('repoA', 'a1').title).toBe('in A')
 })
@@ -1431,20 +1418,20 @@ test('retiring is scoped to the listed project', () => {
 // being a child, and stays deleted by way of childIds, whether or not it is in the fresh list.
 test('subagent pruning is unchanged by the retire sweep', () => {
   const store: any = createStore()
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 'ses_parent', title: 'real work' },
     { id: 'ses_child', title: 'sub', parentID: 'ses_parent' },
-  ], undefined, { retire: true })
+  ], undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   // the child drops out of the listing entirely — still not a row, and the parent is untouched
-  store.setSessions('r', [{ id: 'ses_parent', title: 'real work' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 'ses_parent', title: 'real work' }], undefined)
   expect(store.get('r', 'ses_child')).toBe(undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   // and a child that reappears in a later listing is still refused a row
-  store.setSessions('r', [
+  store.reconcileListing('r', [
     { id: 'ses_parent', title: 'real work' },
     { id: 'ses_child', title: 'sub', parentID: 'ses_parent' },
-  ], undefined, { retire: true })
+  ], undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
 })
 
@@ -1456,14 +1443,14 @@ test('subagent pruning is unchanged by the retire sweep', () => {
 test('a stale retiring listing cannot delete a session a later refresh listing introduced', () => {
   const store: any = createStore()
   const pollListing = [{ id: 's1', title: 'already there' }] // captured at T0, before the dispatch
-  store.setSessions('r', pollListing, undefined, { retire: true })
+  store.reconcileListing('r', pollListing, undefined)
 
   // the dispatch path: a provisional row, then its own (non-retiring) listing that does contain it
   store.setProvisionalTitle('r', 's_new', 'make it faster')
   store.setSessions('r', [{ id: 's1', title: 'already there' }, { id: 's_new', title: 'New session - 2026-07-25T00:00:00.000Z' }], undefined)
 
   // now the T0 response finally lands. It pre-dates s_new and must not take it with it.
-  store.setSessions('r', pollListing, undefined, { retire: true })
+  store.reconcileListing('r', pollListing, undefined)
   expect(store.get('r', 's_new')).toBeDefined()
   // and its provisional title survived, so the row does not fall back to opencode's placeholder
   expect(store.get('r', 's_new').title).toBe('make it faster')
@@ -1472,11 +1459,11 @@ test('a stale retiring listing cannot delete a session a later refresh listing i
 // The other half of the same rule: a refresh listing is not evidence of anything's absence.
 test('a non-retiring listing never retires, however complete it looks', () => {
   const store: any = createStore()
-  store.setSessions('r', [{ id: 's1', title: 'one' }, { id: 's2', title: 'two' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'one' }, { id: 's2', title: 'two' }], undefined)
   store.setSessions('r', [{ id: 's1', title: 'one' }], undefined) // a dispatch/fork refresh
   expect(store.get('r', 's2')).toBeDefined()
   // ...and the retiring caller still does its job
-  store.setSessions('r', [{ id: 's1', title: 'one' }], undefined, { retire: true })
+  store.reconcileListing('r', [{ id: 's1', title: 'one' }], undefined)
   expect(store.get('r', 's2')).toBe(undefined)
 })
 
@@ -1511,12 +1498,12 @@ test('a backend re-listing does not erase the origin tag the sweep reads', () =>
 // row unarmed. The sweep's own `!r.origin` guard (#187) is pinned by the next test.
 test("opencode's retiring listing leaves claude and copilot rows in the same directory alone", () => {
   const store: any = createStore()
-  store.setSessions('repoA', [{ id: 's1', title: 'opencode' }, { id: 's2', title: 'gone' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }, { id: 's2', title: 'gone' }], undefined)
   for (const [id, origin] of [['c1', 'claude'], ['k1', 'copilot']]) {
     store.noteOrigin('repoA', id, origin)
     store.setSessions('repoA', [{ id, title: `a ${origin} run` }], undefined) // the backend's own listing
   }
-  store.setSessions('repoA', [{ id: 's1', title: 'opencode' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
   expect(store.get('repoA', 's2')).toBe(undefined) // the sweep still runs for opencode's own rows
   expect(store.get('repoA', 'c1').origin).toBe('claude')
   expect(store.get('repoA', 'k1').origin).toBe('copilot')
@@ -1526,9 +1513,9 @@ test("opencode's retiring listing leaves claude and copilot rows in the same dir
 // is not opencode's to retire once its origin is known.
 test("opencode's retiring listing never retires a row with another backend's origin, even an armed one", () => {
   const store: any = createStore()
-  store.setSessions('repoA', [{ id: 'c1', title: 'a claude run' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 'c1', title: 'a claude run' }], undefined)
   store.noteOrigin('repoA', 'c1', 'claude')
-  store.setSessions('repoA', [{ id: 's1', title: 'opencode' }], undefined, { retire: true })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
   expect(store.get('repoA', 'c1').origin).toBe('claude')
 })
 
@@ -2153,4 +2140,28 @@ test('#45: an aborted session persists no error', () => {
   })
   expect(store.snapshot()['repoA:s1'].error).toBe(undefined)
   expect(store.snapshot()['repoA:s1'].stopped).toBe(true)
+})
+
+// A session that leaves and comes back in the same mount is a first listing again.
+test('a session deleted and listed again this mount still infers a run from seen', () => {
+  const store: any = createStore()
+  const seen = { 'repoA:s1': { updated: 5, hasRun: false } }
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 5 } }], seen)
+  store.apply('repoA', { type: 'session.deleted', properties: { info: { id: 's1' } } })
+  store.setSessions('repoA', [{ id: 's1', title: 'a', time: { updated: 10 } }], seen)
+  expect(store.get('repoA', 's1').status).toBe('done')
+})
+
+// #280: an explicit idle in a seed whose timing means nothing (closeRuns false: a reconnect, or the
+// first poll after an outage) does not know when the run ended, so it forgets the start.
+test('an explicit idle closes the span only when the seed says its timing means something', () => {
+  for (const closeRuns of [true, false]) {
+    const store: any = createStore()
+    store.setSessions('p', [{ id: 's1', title: 'a', time: { updated: 1 } }], {})
+    store.apply('p', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+    store.seedStatuses('p', { s1: { type: 'idle' } }, Infinity, { closeRuns })
+    const r = store.get('p', 's1')
+    if (closeRuns) expect(typeof r.ranForMs).toBe('number')
+    else expect(r.ranForMs ?? null).toBe(null)
+  }
 })

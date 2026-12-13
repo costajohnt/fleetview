@@ -4,7 +4,7 @@ import { closeSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerRef } from '../../types.ts'
-import { loadServer, openPrivateAppend, saveServer, withServerLock } from '../../registry.ts'
+import { forgetServer, loadServer, openPrivateAppend, saveServer, withServerLock } from '../../registry.ts'
 import { stripControl } from '../../text-utils.ts'
 import { authHeader, isV2Info, isV2Unauthorized, noteOpencodeApi } from './client.ts'
 import { serverHome } from './client-v2.ts'
@@ -14,7 +14,7 @@ import { ownershipVerified } from './request.ts'
 // case (install something, then run again) from a server that merely failed to come up.
 export const OPENCODE_MISSING = 'fleetview needs the opencode CLI. Install it from https://opencode.ai and run fleetview again.'
 
-const logDir = () => (process.env.FLEETVIEW_LOG_DIR ?? process.env.ROOST_LOG_DIR) ?? join(homedir(), '.local', 'state', 'fleetview', 'logs')
+const logDir = () => process.env.FLEETVIEW_LOG_DIR ?? join(homedir(), '.local', 'state', 'fleetview', 'logs')
 
 export function spawnServer(
   server: ServerRef,
@@ -62,8 +62,9 @@ export function readOpencodeService(env: NodeJS.ProcessEnv = process.env, identi
     const file = join(env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'opencode', 'service.json')
     const record = JSON.parse(readFileSync(file, 'utf8'))
     const url = new URL(record.url)
-    // The password goes wherever this points, so loopback http only.
-    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !url.port) return null
+    // The password goes wherever this points, so loopback http only. Literal addresses: `localhost`
+    // resolves to one family, and another local user could bind the other.
+    if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || !url.port) return null
     if (!Number.isInteger(record.pid) || typeof record.password !== 'string' || !record.password) return null
     // A record outliving its service (crash, reboot) names a pid that is gone or recycled.
     if (!identify(record.pid).ok) return null
@@ -283,7 +284,9 @@ export async function isAuthEnforced(server: ServerRef, fetchImpl = globalThis.f
 // saved-credential adoption, ensureServer's probe/spawn/fallback walk, and the pid identity check.
 
 // What makeEnsureServer returns and every command takes: resolve a server, or say why not.
-export type EnsureServer = (server: ServerRef) => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
+// `mounted`: the call comes from a roster already on screen (recovery after a failed poll). Then
+// `opencode service start` is not asked: it is a blocking spawnSync of up to 35s inside the TUI.
+export type EnsureServer = (server: ServerRef, opts?: { mounted?: boolean }) => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
 type SpawnServer = typeof spawnServer
 
 // A saved password that whatever holds the port has just rejected has also been SEEN by that
@@ -649,28 +652,65 @@ export function makeEnsureServer({
   // The adopted service's password, so a pass that finds the service gone (stopped, restarted) drops
   // it: left in env, ensure() would take it for the user's and arm or record a server with it.
   let servicePassword: string | undefined
-  const useService = async (): Promise<ServerRef | null> => {
+  // Service passwords offered to a listener that then failed the ownership check, or that answered
+  // without asking for a password at all (the real service always enforces one). opencode owns that
+  // password, so it can't be burned and rotated like fleetview's own: it is offered at most once per
+  // process, with a warning. A slow service can land here too and is then not used until the next
+  // run; a hang looks the same as a squatter. A restarted service has a new password and is tried.
+  const shownServicePasswords = new Set<string>()
+  const useService = async (mounted: boolean): Promise<ServerRef | null> => {
     if (userPassword) return null
     if (servicePassword && env.OPENCODE_SERVER_PASSWORD === servicePassword) dropPassword(env)
     let service = opencodeService()
-    // Asked once per process: a service that will not start is not worth up to 30s every pass.
-    if (!service && !startAsked) {
+    // Asked once per process: a service that will not start is not worth up to 30s every pass. Not
+    // from a mounted roster, where the wait would freeze the screen (#259).
+    if (!service && !startAsked && !mounted) {
       startAsked = true
       startService()
       service = opencodeService()
     }
-    if (!service) return null
+    if (!service?.password || shownServicePasswords.has(service.password)) return null
     env.OPENCODE_SERVER_PASSWORD = servicePassword = service.password
     delete env.OPENCODE_PASSWORD
     // Same pid-checked probe as any saved record; a no-op save, since the record is opencode's.
     const adopted = await adoptServerCredential(service, { probe: probeServer, isAuthEnforced, isOwnServer, serverFile, saveServerImpl: () => {}, env })
     if (adopted.state === 'healthy' && adopted.credential === 'kept') return service
+    if (adopted.credential === 'rejected' || adopted.credential === 'unenforced') {
+      shownServicePasswords.add(service.password)
+      warn(`opencode's service on ${service.host}:${service.port} failed fleetview's ownership check and may have seen its password; fleetview will not use it in this run. \`opencode service restart\` gives it a new one.`)
+    }
     if (env.OPENCODE_SERVER_PASSWORD === service.password) dropPassword(env)
     return null
   }
-  return async (saved: ServerRef) => {
-    const service = await useService()
-    return service ? { ok: true, server: service } : ensure(saved, false)
+  // The service the last pass used, null once a pass moved off it, undefined if none ever did. Each
+  // move between the service and another server is said once: it changes which sessions show.
+  let lastService: ServerRef | null | undefined
+  let forgetWarned = false
+  return async (saved: ServerRef, { mounted = false }: { mounted?: boolean } = {}) => {
+    const service = await useService(mounted)
+    if (service) {
+      // 0.14.0 recorded the service as fleetview's own server. Kept, a pass that finds the service gone
+      // would spawn a private server on the service's port. Matched on the address alone: the service
+      // rotates its password on restart, and a verified service holds that port, so no live
+      // fleetview server can be there.
+      if (saved.host === service.host && saved.port === service.port) {
+        try {
+          forgetServer(serverFile)
+        } catch (e) {
+          if (!forgetWarned) warn(`fleetview: could not remove ${serverFile}, which names opencode's service as fleetview's own server: ${(e as Error).message}`)
+          forgetWarned = true
+        }
+      }
+      if (lastService === null) notice(`fleetview: back on opencode's service on ${service.host}:${service.port}.`)
+      lastService = service
+      return { ok: true, server: service }
+    }
+    const r = await ensure(saved, false)
+    if (lastService && r.ok) {
+      notice(`fleetview: could not use opencode's service on ${lastService.host}:${lastService.port}, so now using the opencode server on ${r.server.host}:${r.server.port}. Sessions started outside fleetview show as idle there until fleetview is back on the service, which it tries on every pass.`)
+      lastService = null
+    }
+    return r
   }
 }
 

@@ -107,3 +107,53 @@ test('entries untouched for a day are pruned on the next write', async () => {
   await a.fetch('/here')
   expect(Object.keys(JSON.parse(readFileSync(file, 'utf8')))).toEqual(['/here'])
 })
+
+// #275: the file is written by other processes. Only known fields survive a read, a link target
+// must be http(s) with no control bytes, and strings lose their control characters.
+test('a tampered cache entry is rebuilt from known fields with a safe url and clean strings', async () => {
+  const file = tmpFile()
+  const clock = { t: 1_000_000 }
+  writeFileSync(file, JSON.stringify({
+    '/r': {
+      at: clock.t,
+      result: {
+        prs: [
+          { number: 5, url: 'javascript:alert(1)', state: 'OPEN\x1b]8;;x\x07', headRefName: 'b5', extra: 'dropped' },
+          { number: 6, url: 'https://github.com/o/r/pull/6\x1b]8;;evil\x07', headRefName: 'b6' },
+          { number: 7, url: 'https://github.com/o/r/pull/7', headRefName: 'b7', isDraft: true },
+        ],
+        reason: 'gh says\x1b[2J no',
+      },
+    },
+  }))
+  const a = instance(file, clock)
+  const got = await a.fetch('/r')
+  expect(a.gh).not.toHaveBeenCalled()
+  expect(got.reason).toBe('gh says[2J no')
+  expect(got.prs.map((p) => p.url)).toEqual([undefined, undefined, 'https://github.com/o/r/pull/7'])
+  expect(got.prs[0].state).toBe('OPEN]8;;x')
+  expect(got.prs[0]).not.toHaveProperty('extra', 'dropped')
+  expect(got.prs[2].isDraft).toBe(true)
+})
+
+// #268: the re-check under the lock is the only thing that stops two instances that both read a
+// stale entry from both calling gh. The clock is read between the unlocked read and the lock, so
+// that is where the other instance's fresh claim lands.
+test('a claim another instance makes between the unlocked read and the lock wins: no second gh call', async () => {
+  const file = tmpFile()
+  writeFileSync(file, JSON.stringify({ '/r': { at: 0, result: { prs: [pr(1)], reason: null } } })) // stale
+  const theirs = { prs: [pr(9)], reason: null }
+  let calls = 0
+  const gh = vi.fn(async () => ({ prs: [pr(2)], reason: null }))
+  const fetch = makeSharedPullRequests({
+    file,
+    ttlMs: 30_000,
+    fetch: gh,
+    now: () => {
+      if (calls++ === 0) writeFileSync(file, JSON.stringify({ '/r': { at: 1_000_000, result: theirs } }))
+      return 1_000_000
+    },
+  })
+  expect(await fetch('/r')).toEqual(theirs)
+  expect(gh).not.toHaveBeenCalled()
+})

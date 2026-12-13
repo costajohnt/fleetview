@@ -192,31 +192,53 @@ test('makePersistRoster removes a member synced in by reload when this instance 
 
 // A roster.json that is gone, torn or not a roster says nothing about who is in the fleet. reload is
 // authoritative for a readable file, so it must answer "no news" here: answering an empty roster
-// would drop every member the running instance holds, and the next change would then have nothing to
-// rebuild the file from but the one member it adds.
+// would drop every member the running instance holds. It also writes the running roster back right
+// away, so a CLI writer that lands before this instance's next change finds the roster, not nothing.
 const damages: Array<[string, (file: string) => void]> = [
   ['invalid JSON', (file) => writeFileSync(file, '{"groupBy": "state", "sessions": [')],
   ['a deleted file', (file) => rmSync(file)],
   ['a file that is not a roster', (file) => writeFileSync(file, '{"sessions": {}}')],
 ]
 for (const [what, damage] of damages) {
-  test(`a running roster survives ${what}: reload is no news, and the next change restores the file`, () => {
+  test(`a running roster survives ${what}: reload is no news and restores the file at once`, () => {
     const file = tmpFile()
     saveRoster(file, rosterOf(member('s1'), member('s2'), member('s3')))
     const tui = instance(file)
     damage(file)
-    const before = existsSync(file) ? readdirSync(join(file, '..')).sort() : null
     expect(tui.persist.reload()).toBeNull()
+    expect(ids(file)).toEqual(['s1', 's2', 's3']) // repaired without waiting for a change
     tui.sync()
     expect(tui.state.sessions.map((m) => m.id)).toEqual(['s1', 's2', 's3'])
-    // reload itself touches nothing on disk: no file set aside, none created
-    expect(existsSync(file) ? readdirSync(join(file, '..')).sort() : null).toEqual(before)
     tui.change((r) => withMember(r, '/x', 's4'))
     expect(ids(file)).toEqual(['s1', 's2', 's3', 's4'])
     tui.sync()
     expect(tui.state.sessions.map((m) => m.id)).toEqual(['s1', 's2', 's3', 's4'])
   })
+
+  // Reviewer's case: the damage is noticed (a poll tick) before a `fleetview add` from another
+  // terminal, so the add lands on a restored roster instead of replacing the fleet with one member.
+  test(`a CLI add after ${what} keeps the running roster`, () => {
+    const file = tmpFile()
+    saveRoster(file, rosterOf(member('s1'), member('s2'), member('s3')))
+    const tui = instance(file)
+    damage(file)
+    tui.sync() // the next poll tick
+    commitRosterOps(file, [{ op: 'add', member: member('s4') }])
+    expect(ids(file)).toEqual(['s1', 's2', 's3', 's4'])
+    tui.sync()
+    expect(tui.state.sessions.map((m) => m.id)).toEqual(['s1', 's2', 's3', 's4'])
+  })
 }
+
+// A valid roster another writer put in place between the damage and the restore is left alone.
+test('the restore does not overwrite a roster another writer has already put back', () => {
+  const file = tmpFile()
+  saveRoster(file, rosterOf(member('s1'), member('s2')))
+  const tui = instance(file)
+  rmSync(file)
+  commitRosterOps(file, [{ op: 'add', member: member('other') }]) // a CLI add creates a fresh file first
+  expect(tui.persist.reload()?.sessions.map((m) => m.id)).toEqual(['other'])
+})
 
 test('a change that adds nothing still restores a deleted roster.json from the running roster', () => {
   const file = tmpFile()

@@ -44,7 +44,9 @@ diff. The previews are byte-deterministic (fixed clock, `FORCE_COLOR`,
   `claude agents`; a deliberate difference gets a one-line rationale in the code
   and, if user-facing, the README.
 - **Types come from opencode's OpenAPI, not guesses.** Wire shapes live in
-  `src/types.ts`, grounded in `curl http://127.0.0.1:4900/doc`. Prefer a real
+  `src/types.ts`, grounded in an opencode 1.x server's `curl http://127.0.0.1:4900/doc`;
+  2.x shapes are translated in `src/backends/opencode/client-v2.ts`, from opencode
+  2.3.2's source (packages/schema, packages/protocol). Prefer a real
   type over `any`; where a shape is genuinely dynamic or a dependency is
   untyped, use `any`/`unknown` with a `// TODO(types)` note saying why.
 - **Small PRs, one concern each.** Branch, open a PR, squash-merge. A hook

@@ -59,3 +59,22 @@ test('sameRun accepts only a live process whose argv carries the id, or an unver
   expect(sameRun(null, 'abc-123')).toBe(false) // the run already finished
   expect(sameRun('unavailable', 'abc-123')).toBe(true) // unverifiable is not verified-stale
 })
+
+// #281: BSD ps cuts the command to $COLUMNS without -ww, and the session id sits at the end of a
+// long argv, so a live run read as "not this run".
+test('psInfo reads the whole argv even when COLUMNS is narrow', async () => {
+  const { spawn } = await import('node:child_process')
+  const marker = `session-${'x'.repeat(200)}-end`
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)', marker], { stdio: 'ignore' })
+  const before = process.env.COLUMNS
+  process.env.COLUMNS = '40'
+  try {
+    await new Promise((r) => setTimeout(r, 200))
+    const info = psInfo(child.pid!)
+    expect((info as { command: string }).command).toContain(marker)
+  } finally {
+    if (before === undefined) delete process.env.COLUMNS
+    else process.env.COLUMNS = before
+    child.kill()
+  }
+})

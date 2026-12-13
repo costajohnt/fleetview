@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { atomicWrite, stateDir } from './paths.ts'
 import { withRosterLock } from './roster-store.ts'
 import { isRecord } from './types.ts'
+import { stripControl } from './text-utils.ts'
 import type { PullRequest } from './types.ts'
 
 // How often each instance asks, and how long a shared result stays fresh: one number, so an
@@ -27,12 +28,27 @@ type PrResult = { prs: PullRequest[]; reason: string | null }
 type Entry = { at: number; result?: PrResult }
 
 // The file is shared and written by other processes, so nothing is trusted on read: a malformed
-// entry is dropped (and so refetched), never handed to the label code.
+// entry is dropped (and so refetched), never handed to the label code. A well-formed one is rebuilt
+// from the fields fleetview reads, because `url` becomes an OSC 8 link target in peek and the
+// strings reach Ink, which passes OSC 8 through.
+const str = (v: unknown) => (typeof v === 'string' ? stripControl(v) : undefined)
+const SAFE_URL = /^https?:\/\/[^\s\x00-\x1f\x7f-\x9f]+$/
+function asPr(p: Record<string, unknown>): PullRequest {
+  return {
+    number: p.number as number,
+    url: typeof p.url === 'string' && SAFE_URL.test(p.url) ? p.url : undefined,
+    state: str(p.state),
+    isDraft: p.isDraft === true ? true : undefined,
+    headRefName: str(p.headRefName),
+    statusCheckRollup: Array.isArray(p.statusCheckRollup) ? p.statusCheckRollup.filter(isRecord).map((c) => ({ conclusion: str(c.conclusion), status: str(c.status), state: str(c.state) })) : undefined,
+    reviewDecision: str(p.reviewDecision),
+  }
+}
 function asResult(v: unknown): PrResult | undefined {
   if (!isRecord(v) || !Array.isArray(v.prs)) return undefined
-  if (!v.prs.every((p) => isRecord(p) && typeof p.number === 'number')) return undefined
+  if (!v.prs.every((p) => isRecord(p) && Number.isSafeInteger(p.number))) return undefined
   if (v.reason !== null && typeof v.reason !== 'string') return undefined
-  return { prs: v.prs as PullRequest[], reason: v.reason }
+  return { prs: (v.prs as Record<string, unknown>[]).map(asPr), reason: v.reason === null ? null : stripControl(v.reason) }
 }
 function load(file: string): Record<string, Entry> {
   let parsed: unknown

@@ -79,6 +79,8 @@ export type PeekPermission = {
   id?: string
   permission?: string
   patterns?: string[]
+  // What `a` (always) saves as allow rules, when the backend reports it (#253).
+  always?: string[]
   [key: string]: unknown
 }
 

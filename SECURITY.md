@@ -18,7 +18,8 @@ public disclosure.
 fleetview is a local terminal UI. It **opens no network listener of its own.**
 What it does touch:
 
-- **It spawns a detached `opencode serve` bound to loopback** (`127.0.0.1`,
+- **On opencode 1.x, and as the fallback on 2.x, it spawns a detached
+  `opencode serve` bound to loopback** (`127.0.0.1`,
   port 4900 or the next free port up to 4910). That server exposes a route that
   runs arbitrary shell commands, so an unauthenticated one would let anything
   able to reach `127.0.0.1` as your user (including a web page in your browser,
@@ -37,10 +38,24 @@ What it does touch:
   plaintext, so any process running as you, including a dispatched agent, can
   read the file and reach the server. Details:
   [the server fleetview spawns is password-protected](docs/reference.md#the-server-fleetview-spawns-is-password-protected).
+- **On opencode 2.x it uses opencode's own background service instead**, and
+  runs `opencode service start` when the service isn't running. It reads the
+  service's URL, pid and password from opencode's record,
+  `$XDG_STATE_HOME/opencode/service.json` (default `~/.local/state/opencode`),
+  and uses it only when the URL is loopback `http` and the recorded pid is still
+  a running opencode server. fleetview never writes that file and never copies
+  the service password into `server.json`, and keeps the password out of dispatched
+  agents' environments the same way. The same caveat applies: any process
+  running as you can read `service.json`. With `OPENCODE_SERVER_PASSWORD` (or
+  `OPENCODE_PASSWORD`) set, or when the service can't be started or doesn't
+  answer, fleetview spawns its own server as above. Details:
+  [on opencode 2.x fleetview uses opencode's background service](docs/reference.md#on-opencode-2x-fleetview-uses-opencodes-background-service).
 - **Process-backed backends spawn local CLIs** (`claude`, `copilot`) as headless
   runs, as your user. All spawns use argv arrays (no shell, no string
   concatenation), and `--resume`/`-C` carry ids and directories as discrete
-  arguments.
+  arguments. A `copilot` dispatch runs with `--allow-all-tools`, so it
+  auto-approves every tool call, shell commands and file writes included;
+  worktree isolation is not a sandbox. `claude` runs without skip-permissions.
 - **Untrusted text is sanitized before it reaches your terminal.** Session
   titles, snippets, and model/tool output can contain terminal escape sequences;
   fleetview strips control bytes (`stripControl`) on the output paths so a
@@ -59,13 +74,22 @@ What it does touch:
 
 ### Known limits of the server-ownership check
 
-Before fleetview sends the server password to a port, it checks that the
-listener is the server it recorded: an opencode 2.x server must report the pid
-fleetview spawned, and after a lost connection fleetview withholds the password
-until that check passes again. Some gaps remain by design:
+Before fleetview sends the server password to a port, it makes an
+unauthenticated request and presents the password only to a listener that asks
+for one. An opencode 2.x server reports its pid only in the authenticated
+answer, so the pid check comes after the password has been shown: a listener
+that fails it has seen the password. fleetview's own password is then burned
+and a new one generated, and after a lost connection fleetview withholds the
+password until the check passes again. Some gaps remain by design:
 
 - The pid is self-reported by the server, so a squatter that reads `ps` can
   copy it. Asking the OS which process owns the port would be the upgrade.
+- opencode's 2.x service password belongs to opencode and cannot be rotated
+  by fleetview. A stale `service.json` (after a crash or reboot) whose recorded
+  pid now belongs to another process that looks like `opencode serve`, with
+  another local user's listener on its port, receives the password once per
+  fleetview process. fleetview then warns, stops offering it for that process,
+  and `opencode service restart` rotates it.
 - opencode 1.x reports no pid, so a 1.x server cannot be pid-verified, and
   neither can a server running under a password you set yourself.
 - An `opencode` TUI that is already attached reads the password from its own

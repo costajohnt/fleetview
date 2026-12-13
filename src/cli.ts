@@ -79,8 +79,6 @@ const VERSION = createRequire(import.meta.url)('../package.json').version
 import { gatedStdout } from './gated-stdout.ts'
 import { MOUSE_OFF } from './ui/mouse.ts'
 import { DEFAULT_SERVER, runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, runAttach, runLogs, runStop, runRm } from './commands.ts'
-// Re-exported so existing importers (tests, scripts) keep resolving the shell commands from here.
-export { runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, matchSessions, runRm } from './commands.ts'
 
 export function makePersistSeen({
   saveSeen,
@@ -303,9 +301,28 @@ export const RESET_INPUT_MODES = '\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[>4;0m\x1b[<
 // reporting, DECCKM and the kitty stack on in the shell fleetview hands back.
 export const RESTORE_SCREEN = `${MOUSE_OFF}${RESET_INPUT_MODES}\x1b[?25h\x1b[?1049l`
 
+// ensureServer's warn/notice lines for the roster. Until start(), the screen is the normal one and
+// they print. After it, a line on stderr lands under the alternate screen (or in an attached
+// session) and is lost, so each goes to the roster's notice line, held in `queued` until a roster is
+// mounted, and to exit.log, which keeps the whole text through a cut notice line or a crash.
+export function makeRosterNotices({ log = noteExit }: { log?: (line: string) => void } = {}) {
+  const notices: { show: ((message: string) => void) | null; queued: string[] } = { show: null, queued: [] }
+  let toRoster = false
+  const sink = (print: (...args: unknown[]) => void) => (...args: unknown[]) => {
+    if (!toRoster) return print(...args)
+    const message = args.join(' ')
+    log(message)
+    if (notices.show) notices.show(message)
+    else notices.queued.push(message)
+  }
+  return { notices, sink, start: () => { toRoster = true }, leftovers: () => notices.queued.splice(0) }
+}
+
 async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = {}) {
   const rosterFile = defaultRosterFile()
-  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService })
+  const routed = makeRosterNotices()
+  const { notices, sink } = routed
+  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService, warn: sink(console.warn), notice: sink(console.error) })
   // The first connect runs on the normal screen, before the alternate one goes up: a cold opencode
   // boot or a fallback-port walk can take many seconds, which used to be a blank alternate screen,
   // and any warning ensureServer prints stays readable instead of vanishing with that screen. The
@@ -337,6 +354,10 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
         // the exit status say "killed by <sig>" to a parent's wait(). That skips `exit` handlers, so
         // the screen is restored here, once. Only this handler comes off — other subsystems' stay.
         restoreScreen()
+        // Ink's own signal-exit handler still runs on the re-raise and unmounts with a final frame,
+        // which would land on the normal screen just restored, in the user's shell. Nothing written
+        // after the restore is wanted, so stdout goes quiet for the last moments of the process.
+        process.stdout.write = (() => true) as typeof process.stdout.write
         process.removeListener('exit', restoreScreen)
         process.removeListener(sig, handler)
         process.kill(process.pid, sig)
@@ -358,13 +379,16 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
       })
   }
 
+  routed.start()
   try {
-    await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first })
+    await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first, notices })
   } finally {
     if (tty) {
       restoreScreen()
       process.removeListener('exit', restoreScreen)
     }
+    // Lines no roster got to show (a quit straight after a remount) still reach the user.
+    for (const message of routed.leftovers()) console.error(message)
   }
 }
 
@@ -376,7 +400,8 @@ async function rosterLoop(
     serverFile,
     launch = {},
     first,
-  }: { rosterFile: string; ensureServer: EnsureServer; serverFile: string; launch?: Launch; first?: Awaited<ReturnType<EnsureServer>> },
+    notices,
+  }: { rosterFile: string; ensureServer: EnsureServer; serverFile: string; launch?: Launch; first?: Awaited<ReturnType<EnsureServer>>; notices?: { show: ((message: string) => void) | null; queued: string[] } },
 ) {
   // `first` is runRoster's pre-alt-screen connect; every later iteration connects again here.
   let pending = first
@@ -400,7 +425,7 @@ async function rosterLoop(
     // Mouse mode breaks native terminal text selection (hold Shift to select), so FLEETVIEW_NO_MOUSE=1
     // opts out entirely.
     const out = gatedStdout(process.stdout, {
-      mouse: process.stdout.isTTY && (process.env.FLEETVIEW_NO_MOUSE ?? process.env.ROOST_NO_MOUSE) !== '1',
+      mouse: process.stdout.isTTY && process.env.FLEETVIEW_NO_MOUSE !== '1',
       cursor: process.stdout.isTTY,
       // Extended key reporting, so ⇧⏎ reaches the dispatch input as its own key (gated-stdout.ts).
       keys: process.stdout.isTTY,
@@ -415,9 +440,10 @@ async function rosterLoop(
         React.createElement(App, {
           server: r.server,
           client,
-          ensureServerImpl: ensureServer,
+          ensureServerImpl: () => ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER, { mounted: true }),
           serverReady: r.ok || local !== null,
           serverFailReason: r.reason,
+          notices,
           seen,
           persistSeen: makePersistSeen({ saveSeen, seenFile: defaultSeenFile() }),
           // Shared across instances (pr-cache.ts): one gh call per repository per PR_POLL_MS, however
@@ -443,7 +469,7 @@ async function rosterLoop(
           initialBackend: local ?? launch.launchBackend ?? DEFAULT_BACKEND,
           // Opt out of per-session worktree isolation (agent view's bgIsolation:"none"). Isolation
           // is the safe default; this is for a single-session flow or a build that needs the checkout.
-          isolate: (process.env.FLEETVIEW_NO_ISOLATE ?? process.env.ROOST_NO_ISOLATE) !== '1',
+          isolate: process.env.FLEETVIEW_NO_ISOLATE !== '1',
           // Op-based, not a wholesale rewrite: each change writes only what it changed onto a fresh
           // read, so another fleetview or a `fleetview bg` sharing the file is never clobbered.
           persistRoster: makePersistRoster({ file: rosterFile }),

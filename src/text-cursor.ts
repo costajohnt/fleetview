@@ -53,11 +53,13 @@ export const wordRight = (text: string, cursor: number): number => {
 // on the last line ↓ to the end — the usual textarea fallback, so the key always visibly does
 // something. No remembered "goal column" across presses; the column is re-read from the caret.
 const lineMove = (text: string, cursor: number, dir: -1 | 1): number => {
-  const lineStart = text.lastIndexOf('\n', cursor - 1) + 1
+  // slice().lastIndexOf, not lastIndexOf('\n', i): a negative start index clamps to 0 and finds a
+  // leading newline, which put the first line's start (and the line above an empty first line) at 1.
+  const lineStart = text.slice(0, cursor).lastIndexOf('\n') + 1
   const column = graphemes(text.slice(lineStart, cursor)).length
   if (dir < 0) {
     if (lineStart === 0) return 0
-    const prevStart = text.lastIndexOf('\n', lineStart - 2) + 1
+    const prevStart = text.slice(0, lineStart - 1).lastIndexOf('\n') + 1
     return prevStart + truncateGraphemes(text.slice(prevStart, lineStart - 1), column).length
   }
   const lineEnd = text.indexOf('\n', cursor)
