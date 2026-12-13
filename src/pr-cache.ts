@@ -8,10 +8,8 @@
 // Its own file, not seen.json: seen.json holds per-session watermarks, is rewritten every couple of
 // seconds, and has merge rules of its own. A cache is disposable, so every failure here (missing,
 // corrupt, unwritable, foreign shape) falls back to fetching directly, exactly as before.
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { atomicWrite, stateDir } from './paths.ts'
-import { withRosterLock } from './roster-store.ts'
+import { atomicWrite, plainObject, readJsonState, stateDir, withFileLock } from './paths.ts'
 import { isRecord } from './types.ts'
 import { stripControl } from './text-utils.ts'
 import type { PullRequest } from './types.ts'
@@ -51,15 +49,12 @@ function asResult(v: unknown): PrResult | undefined {
   return { prs: (v.prs as Record<string, unknown>[]).map(asPr), reason: v.reason === null ? null : stripControl(v.reason) }
 }
 function load(file: string): Record<string, Entry> {
-  let parsed: unknown
+  let parsed: Record<string, unknown> | null = null
   try {
-    parsed = JSON.parse(readFileSync(file, 'utf8'))
-  } catch {
-    return {}
-  }
-  if (!isRecord(parsed)) return {}
+    parsed = readJsonState(file, plainObject) // a damaged cache is set aside, as every state file is
+  } catch {} // unreadable: refetch, the same as an empty cache
   const out: Record<string, Entry> = {}
-  for (const [dir, e] of Object.entries(parsed)) {
+  for (const [dir, e] of Object.entries(parsed ?? {})) {
     if (!isRecord(e) || typeof e.at !== 'number') continue
     out[dir] = { at: e.at, result: asResult(e.result) }
   }
@@ -81,7 +76,7 @@ export function makeSharedPullRequests({
   // repositories never drop each other's entry.
   const update = (fn: (cache: Record<string, Entry>) => void) => {
     try {
-      withRosterLock(file, () => {
+      withFileLock(file, () => {
         const cache = load(file)
         fn(cache)
         // Entries nobody has refreshed in a day are repositories no instance shows any more.

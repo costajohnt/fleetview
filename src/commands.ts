@@ -10,6 +10,7 @@ import { OpencodeClient } from "./backends/opencode/client.ts";
 import { createOpencodeBackend } from "./backends/opencode/index.ts";
 import { DEFAULT_BACKEND } from "./backends/index.ts";
 import { childEnv, loadServer } from "./registry.ts";
+import { withFileLock } from "./paths.ts";
 import type { EnsureServer } from "./backends/opencode/server-manager.ts";
 import { OPENCODE_MISSING } from "./backends/opencode/server-manager.ts";
 import type { SeenMap } from "./seen-store.ts";
@@ -1013,18 +1014,20 @@ export async function runStop(args: ParsedArgs, deps: SessionCommandDeps) {
   if (statusUnread) return d.error(`couldn't read ${found.id}'s status before stopping it, so the stop isn't recorded; ls may show it as done`)
   // #176: the server reports an aborted session as plain idle, so `ls` and the roster read it as
   // completed unless the stop is remembered in seen.json, which is what the TUI's ^x does through
-  // the store. Ceiling: a TUI running at the same moment rewrites seen.json from its own store; on
-  // opencode 1.x it sees the abort frame live and records the stop itself.
+  // the store. Under seen.json's lock, which the TUI's merge takes too, so neither drops the other's
+  // write; per key the newer `updated` wins there, and this one is stamped ahead.
   if (abortStopped(wasRunning, result)) {
     const file = d.seenFile()
     try {
-      const seen = d.loadSeenImpl(file)
-      const k = `${found.worktree}:${found.id}`
-      // A persisted stop is retired by any server `time.updated` newer than this, and the interrupted
-      // turn writes its abort error (bumping it) after the abort call returns.
-      // ponytail: stamped STOP_SETTLE_MS ahead to outlast that bump, so a new run inside that window
-      // still reads stopped until it does something more; wait for idle and read time.updated if not.
-      d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true } })
+      withFileLock(file, () => {
+        const seen = d.loadSeenImpl(file)
+        const k = `${found.worktree}:${found.id}`
+        // A persisted stop is retired by any server `time.updated` newer than this, and the interrupted
+        // turn writes its abort error (bumping it) after the abort call returns.
+        // ponytail: stamped STOP_SETTLE_MS ahead to outlast that bump, so a new run inside that window
+        // still reads stopped until it does something more; wait for idle and read time.updated if not.
+        d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true } })
+      })
     } catch (e) {
       d.error(`couldn't record the stop in ${file}, so ls may show ${found.id} as done: ${reason(e)}`)
       d.setExitCode(1)
