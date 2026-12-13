@@ -1,9 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, unlinkSync, utimesSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import type { ServerRef } from './types.ts'
-import { atomicWrite } from './paths.ts'
+import { atomicWrite, breakStaleLock, lockAge, readJsonState } from './paths.ts'
 
 // Exported so a second consumer of the config dir doesn't become a second copy of the env-override
 // logic (roster-store.ts is one), and because the config dir is no longer only server.json's
@@ -64,52 +63,25 @@ export const childEnv = (env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
 // Moved to paths.ts so paths.ts's own logs can use it without an import cycle; re-exported for its callers.
 export { openPrivateAppend } from './paths.ts'
 
-// Local rather than shared with seen-store: a five-line best-effort rename is cheaper than either
-// a cross-import between two unrelated stores or a new module to hold one function.
-function setAside(file: string) {
-  try {
-    renameSync(file, `${file}.corrupt`)
-  } catch {
-    // nothing to do; the caller falls back to discovery either way
-  }
-}
+export const loadServer = (file: string): ServerRef | null => readJsonState(file, validServer)
 
-export function loadServer(file: string): ServerRef | null {
-  let raw: string
-  try {
-    raw = readFileSync(file, 'utf8')
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
-    return null // no server yet
-  }
+function validServer(value: unknown): ServerRef | null {
+  const parsed = value as { host?: unknown; port?: unknown } | null
   // server.json is a pointer fleetview writes and can always rebuild: cli.ts falls back to the default
   // host/port and re-spawns or re-discovers a server. Refusing to start over a damaged pointer made
-  // the user hand-delete a file to recover something fleetview fixes itself. The bad file is set aside
-  // rather than discarded, so nothing is lost silently.
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    setAside(file)
-    return null
-  }
+  // the user hand-delete a file to recover something fleetview fixes itself. Whatever this rejects is
+  // set aside rather than discarded (readJsonState), so nothing is lost silently.
   // A port no server can listen on can never come healthy, and the fallback walk from it is nonsense
   // (port 0 walks 1..10), so it is as damaged as a missing one.
-  if (typeof parsed?.host !== 'string' || !Number.isInteger(parsed?.port) || parsed.port < 1 || parsed.port > 65535) {
-    setAside(file)
-    return null
-  }
+  if (typeof parsed?.host !== 'string' || typeof parsed.port !== 'number' || !Number.isInteger(parsed.port) || parsed.port < 1 || parsed.port > 65535) return null
   // The host drives `opencode serve --hostname` and every request URL. A planted or stale server.json
   // with a non-loopback host would bind the RCE-capable
   // server to the network, silently turning the localhost-only threat model into a LAN one. Reject
   // anything that isn't loopback and fall back to the default, which fleetview rebuilds.
   // #273: `localhost` is not accepted either. It resolves to one address family, and another local
   // user could bind the other; reading it as 127.0.0.1 would show the password to that listener.
-  if (!LOOPBACK_HOSTS.has(parsed.host)) {
-    setAside(file)
-    return null
-  }
-  return parsed
+  if (!LOOPBACK_HOSTS.has(parsed.host)) return null
+  return value as ServerRef
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1'])
@@ -135,7 +107,8 @@ export function saveServer(file: string, server: ServerRef) {
 // the holder touches the lock while it works and a lock untouched for SERVER_LOCK_STALE_MS is a dead
 // holder's (crash, SIGKILL, reboot) and is broken. A lock that cannot be made at all (no dir, a
 // filesystem error) leaves the caller going ahead unlocked, the pre-#213 behaviour.
-// ponytail: like roster-store's lock, three waiters racing one stale lock can briefly both hold it.
+// The async sibling of paths.ts's withFileLock (its holder spans awaits), sharing its stale-lock break.
+// ponytail: like withFileLock, three waiters racing one stale lock can briefly both hold it.
 const SERVER_LOCK_STALE_MS = 15_000
 export async function withServerLock<T>(file: string, fn: (waited: boolean) => Promise<T>, onWait?: () => void): Promise<T> {
   const lock = `${file}.lock`
@@ -152,7 +125,8 @@ export async function withServerLock<T>(file: string, fn: (waited: boolean) => P
       }
       if (!waited) onWait?.()
       waited = true
-      if (lockAge(lock) > SERVER_LOCK_STALE_MS) breakStaleLock(lock)
+      const age = lockAge(lock)
+      if (age !== null && age > SERVER_LOCK_STALE_MS) breakStaleLock(lock, SERVER_LOCK_STALE_MS)
       else await new Promise((r) => setTimeout(r, 100))
     }
   } catch {
@@ -169,23 +143,4 @@ export async function withServerLock<T>(file: string, fn: (waited: boolean) => P
       try { unlinkSync(lock) } catch {}
     }
   }
-}
-
-function lockAge(lock: string) {
-  try {
-    return Date.now() - statSync(lock).mtimeMs
-  } catch {
-    return 0 // gone or moved since the open failed: not stale, just retry
-  }
-}
-
-// Renamed aside rather than unlinked: two waiters that both saw it stale could otherwise each
-// unlink, the second deleting the fresh lock the first had just taken (same as roster-store).
-function breakStaleLock(lock: string) {
-  const aside = `${lock}.stale.${randomUUID()}`
-  try {
-    renameSync(lock, aside)
-    if (lockAge(aside) <= SERVER_LOCK_STALE_MS) try { linkSync(aside, lock) } catch {}
-    unlinkSync(aside)
-  } catch {}
 }

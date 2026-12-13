@@ -1,8 +1,8 @@
 import { test, expect } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, chmodSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, chmodSync, symlinkSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, noteExit } from '../src/paths.ts'
+import { atomicWrite, noteExit, plainObject, readJsonState, withFileLock, withFileLockIfFree } from '../src/paths.ts'
 
 test('atomicWrite creates the dir 0700, the file 0600, and leaves no tmp behind', () => {
   const dir = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state')
@@ -61,4 +61,44 @@ test('noteExit does not append through a planted symlink, and re-tightens an exi
   writeFileSync(loose, '', { mode: 0o644 })
   noteExit('exited on SIGHUP', loose)
   expect(statSync(loose).mode & 0o777).toBe(0o600)
+})
+
+// #264: one corrupt-file policy for every state file.
+test('readJsonState: missing is null and nothing is set aside', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  expect(readJsonState(file, plainObject)).toBeNull()
+  expect(existsSync(`${file}.corrupt`)).toBe(false)
+})
+
+test.each([
+  ['bad JSON', '{"half": '],
+  ['JSON the validator rejects', '[]'],
+])('readJsonState: %s is set aside and null', (_label, contents) => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  writeFileSync(file, contents)
+  expect(readJsonState(file, plainObject)).toBeNull()
+  expect(readFileSync(`${file}.corrupt`, 'utf8')).toBe(contents)
+  expect(existsSync(file)).toBe(false)
+})
+
+test('readJsonState: valid content is returned and left in place', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  writeFileSync(file, '{"a":1}')
+  expect(readJsonState(file, plainObject)).toEqual({ a: 1 })
+  expect(existsSync(file)).toBe(true)
+})
+
+test('readJsonState throws a read error that is not ENOENT rather than setting the file aside', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleetview-paths-'))
+  expect(() => readJsonState(dir, plainObject)).toThrow() // EISDIR
+  expect(existsSync(`${dir}.corrupt`)).toBe(false)
+})
+
+test('withFileLockIfFree skips while another holder has the lock, and withFileLock releases it', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  expect(withFileLock(file, () => withFileLockIfFree(file, () => {}))).toBe(false)
+  expect(existsSync(`${file}.lock`)).toBe(false)
+  let ran = false
+  expect(withFileLockIfFree(file, () => { ran = true })).toBe(true)
+  expect(ran).toBe(true)
 })

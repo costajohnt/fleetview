@@ -1,5 +1,5 @@
 import { test, expect, vi } from 'vitest'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { makeSharedPullRequests } from '../src/pr-cache.ts'
@@ -83,6 +83,7 @@ test('a corrupt or foreign-shaped cache is ignored, refetched and repaired', asy
   const a = instance(file, clock, [pr(5)])
   writeFileSync(file, '{not json')
   expect(await a.fetch('/r')).toEqual({ prs: [pr(5)], reason: null })
+  expect(existsSync(`${file}.corrupt`)).toBe(true) // set aside like every damaged state file (#264)
   // A fresh-looking entry whose result isn't PR-shaped is never handed to the label code.
   writeFileSync(file, JSON.stringify({ '/r': { at: clock.t, result: { prs: [{ title: 'no number' }], reason: null } } }))
   expect(await a.fetch('/r')).toEqual({ prs: [pr(5)], reason: null })
