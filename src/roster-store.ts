@@ -1,6 +1,6 @@
-import { readFileSync, renameSync, statSync, openSync, closeSync, unlinkSync, linkSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { atomicWrite } from './paths.ts'
+import { atomicWrite, readJsonState, setAside, withFileLock } from './paths.ts'
 import { configDir } from './registry.ts'
 
 export const defaultRosterFile = () => join(configDir(), 'roster.json')
@@ -10,24 +10,20 @@ export type Roster = { groupBy: 'state' | 'project'; sessions: RosterSession[]; 
 
 const defaultRoster = (): Roster => ({ groupBy: 'state', sessions: [], collapsed: [] })
 
-// The parse half of loadRoster, without the side effect: null means the content is unreadable (bad
-// JSON), which the callers answer differently — loadRoster sets it aside and starts empty, and
-// a persist writes the caller's whole roster back over it rather than applying its op to nothing.
-// A parseable file of the wrong shape is tolerated as an empty roster (a torn or foreign write).
+// The roster in `raw`, or null when it is unreadable: bad JSON, or not a roster at all. Pure, so
+// each caller chooses its answer — loadRoster and a persist set the file aside, reload never does.
 function parseRoster(raw: string): Roster | null {
-  let parsed
   try {
-    parsed = JSON.parse(raw)
+    return strictRoster(JSON.parse(raw))
   } catch {
     return null
   }
-  return strictRoster(parsed) ?? defaultRoster()
 }
 
-// The same normalisation, but a file that is not a roster at all (not an object, `sessions` missing
-// or not an array) is null rather than an empty roster. A running TUI cannot tell "this file says
-// nobody is in the roster" from "this file says nothing", and treating the second as the first
-// replaces every member it holds. Takes parsed JSON.
+// The normalisation: a file that is not a roster at all (not an object, `sessions` missing or not an
+// array) is null rather than an empty roster, and is set aside like bad JSON. A running TUI cannot
+// tell "this file says nobody is in the roster" from "this file says nothing", and treating the
+// second as the first replaces every member it holds. Takes parsed JSON.
 function strictRoster(value: unknown): Roster | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const parsed = value as Record<string, unknown>
@@ -54,37 +50,12 @@ function readRosterStrict(file: string): Roster | null {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
     return null
   }
-  try {
-    return strictRoster(JSON.parse(raw))
-  } catch {
-    return null
-  }
+  return parseRoster(raw)
 }
 
-// Unreadable content is set aside rather than discarded so nothing is silently lost and the
-// evidence survives for anyone who wants to look. A corrupt roster no longer stops fleetview
-// starting; it recovers the same way seen.json does.
-function setAside(file: string) {
-  try {
-    renameSync(file, `${file}.corrupt`)
-  } catch {
-    // nothing to do; the caller falls back to empty state either way
-  }
-}
-
-export function loadRoster(file: string): Roster {
-  let raw: string
-  try {
-    raw = readFileSync(file, 'utf8')
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
-    return defaultRoster()
-  }
-  const parsed = parseRoster(raw)
-  if (parsed) return parsed
-  setAside(file)
-  return defaultRoster()
-}
+// A corrupt roster no longer stops fleetview starting; it is set aside and starts empty, as every
+// state file does (readJsonState).
+export const loadRoster = (file: string): Roster => readJsonState(file, strictRoster) ?? defaultRoster()
 
 export function saveRoster(file: string, roster: Roster) {
   atomicWrite(file, JSON.stringify(roster, null, 2))
@@ -188,78 +159,6 @@ export function applyRosterOps<R extends { sessions: RosterSession[] }>(roster: 
   return { ...roster, ...top, sessions }
 }
 
-// #106: a read-modify-write is not atomic — two processes (a TUI and a `fleetview bg`) that both
-// read before either saves each write back a file missing the other's change, so one is lost. An
-// exclusive lockfile serialises the read-modify-write across processes: whoever creates
-// `${file}.lock` (open 'wx' — fails if it exists) holds it for one write. A lock older than
-// STALE_LOCK_MS is a crashed holder's leftover and is broken.
-// ponytail: a blocking wait (Atomics.wait, so waiters yield the CPU instead of spinning), since
-// persist is fully synchronous anyway; best-effort — if locking can't be had (foreign error, or the
-// wait outlives a stale holder) the write falls through unlocked rather than throwing, keeping the
-// pre-#106 behaviour as the floor.
-// Exported because seen.json's writer (makePersistSeen in cli.ts) does the same read-modify-write of
-// its own file and takes the same kind of lock on it.
-const STALE_LOCK_MS = 5000
-const sleepCell = new Int32Array(new SharedArrayBuffer(4))
-const sleepMs = (ms: number) => Atomics.wait(sleepCell, 0, 0, ms)
-export function withRosterLock<T>(file: string, fn: () => T): T {
-  return lockedRun(file, fn, true) as T
-}
-
-// For a writer whose data is disposable (seen.json) and which runs on the render thread: when the
-// lock is held by a live holder, skip rather than wait. The wait above is synchronous and can last
-// until a crashed holder's lock goes stale — a frozen UI, to protect a file that is rebuilt by
-// watching. Returns whether `fn` ran.
-export function withRosterLockIfFree(file: string, fn: () => void): boolean {
-  return lockedRun(file, fn, false) !== LOCK_BUSY
-}
-
-const LOCK_BUSY = Symbol('lock busy')
-function lockedRun<T>(file: string, fn: () => T, wait: boolean): T | typeof LOCK_BUSY {
-  const lock = `${file}.lock`
-  let fd: number | null = null
-  // Waited out until a live holder would have gone stale (plus a margin to notice it), not a fixed
-  // count: a holder starved past the old ~1s budget is still a live holder, and writing unlocked
-  // under it loses an append (M5).
-  const deadline = Date.now() + STALE_LOCK_MS + 1000
-  while (Date.now() < deadline) {
-    try {
-      fd = openSync(lock, 'wx')
-      break
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') break // undirectory/permission — give up, write unlocked
-      let held = false // a live holder, as far as the stat could tell
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) {
-          // Crashed holder. Broken by renaming it aside rather than check-then-unlink: two waiters
-          // that both saw it stale could otherwise each unlink — the second one deleting the fresh
-          // lock the first had just created. rename is atomic, so only one waiter moves any given
-          // lock; and the one that moved it re-checks what it actually took, putting back a fresh
-          // lock it raced onto (link fails rather than clobbering if the path is taken again).
-          const aside = `${lock}.stale.${process.pid}.${Date.now()}`
-          renameSync(lock, aside)
-          if (Date.now() - statSync(aside).mtimeMs <= STALE_LOCK_MS) {
-            try { linkSync(aside, lock) } catch {}
-          }
-          unlinkSync(aside)
-          continue
-        }
-        held = true
-      } catch {} // lock vanished (or was moved by another waiter) between open and stat — retry
-      if (held && !wait) return LOCK_BUSY
-      sleepMs(10)
-    }
-  }
-  try {
-    return fn()
-  } finally {
-    if (fd !== null) {
-      try { closeSync(fd) } catch {}
-      try { unlinkSync(lock) } catch {}
-    }
-  }
-}
-
 // The one write path for roster.json: lock, read the file as it is now, apply `ops`, write. Used by
 // the TUI's persist and by the CLI writers alike, so neither can clobber the other. `fallback` is
 // what to write when the file is unreadable (bad JSON): the caller's whole roster, which restores a
@@ -274,7 +173,7 @@ type RosterIO = {
   save?(file: string, roster: { sessions: RosterSession[] }): unknown
 }
 export function commitRosterOps(file: string, ops: RosterOp[], io: RosterIO = {}): boolean {
-  return withRosterLock(file, () => writeRosterOps(file, ops, io))
+  return withFileLock(file, () => writeRosterOps(file, ops, io))
 }
 
 // commitRosterOps without the lock, for a caller already holding it (the lock is not reentrant).
@@ -300,21 +199,12 @@ function readForWrite(file: string, fallback?: Roster): { roster: Roster; repair
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
     return fallback ? { roster: fallback, repaired: true } : { roster: defaultRoster(), repaired: false }
   }
-  if (fallback) {
-    let strict: Roster | null = null
-    try {
-      strict = strictRoster(JSON.parse(raw))
-    } catch {}
-    if (strict) return { roster: strict, repaired: false }
-    setAside(file)
-    // The ops are already in `fallback` (it is the state they produced), and re-applying them is a
-    // no-op: an add finds its member, a remove finds it gone, a patch sets what is already set.
-    return { roster: fallback, repaired: true }
-  }
   const parsed = parseRoster(raw)
   if (parsed) return { roster: parsed, repaired: false }
   setAside(file)
-  return { roster: defaultRoster(), repaired: true }
+  // The ops are already in `fallback` (it is the state they produced), and re-applying them is a
+  // no-op: an add finds its member, a remove finds it gone, a patch sets what is already set.
+  return { roster: fallback ?? defaultRoster(), repaired: true }
 }
 
 // The running TUI's side of roster.json. `persist(next, ops)` writes `ops` (what one updateRoster
@@ -359,7 +249,7 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
   const persist = (next: Roster, ops: RosterOp[]) => {
     pending = [...pending, ...ops]
     if (pending.length === 0) return
-    withRosterLock(file, () => {
+    withFileLock(file, () => {
       // Someone else wrote since we last read: their change reaches the file through this write, but
       // not this instance's state — so the write is left unstamped and the next reload re-reads it
       // (M12). Stamping it as seen would make that reload answer "unchanged" and lose their change.
@@ -398,7 +288,7 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
     const base = known
     if (!base) return
     try {
-      withRosterLock(file, () => {
+      withFileLock(file, () => {
         const next = pending.length ? applyRosterOps(base, pending) : base
         // Still the damaged file reload stamped: what lands now is this instance's own write, so it
         // is stamped as seen. Otherwise a deleted file leaves lastStamp at '' and a second deletion

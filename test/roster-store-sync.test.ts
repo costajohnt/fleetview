@@ -2,7 +2,8 @@ import { test, expect, vi } from 'vitest'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { loadRoster, saveRoster, withRosterLock } from '../src/roster-store.ts'
+import { loadRoster, saveRoster } from '../src/roster-store.ts'
+import { withFileLock } from '../src/paths.ts'
 
 const tmpFile = () => join(mkdtempSync(join(tmpdir(), 'fleetview-roster-sync-')), 'roster.json')
 
@@ -16,7 +17,7 @@ test('a stale lock is broken and leaves no lock or aside file', () => {
   // #185: broken on sight, not waited out — pinned as "never slept" rather than a wall-clock bound.
   const sleep = vi.spyOn(Atomics, 'wait')
   try {
-    expect(withRosterLock(file, () => 'ran')).toBe('ran')
+    expect(withFileLock(file, () => 'ran')).toBe('ran')
     expect(sleep).not.toHaveBeenCalled()
   } finally {
     sleep.mockRestore()
@@ -44,7 +45,7 @@ test('a lock held past the deadline falls through to an unlocked write, leaving 
   })
   const sleep = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
   try {
-    expect(withRosterLock(file, () => readFileSync(lock, 'utf8'))).toBe('holder')
+    expect(withFileLock(file, () => readFileSync(lock, 'utf8'))).toBe('holder')
     expect(sleep).toHaveBeenCalled()
   } finally {
     now.mockRestore()

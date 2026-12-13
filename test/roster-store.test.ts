@@ -83,10 +83,26 @@ test.each([
   expect(loadRoster(file)).toEqual({ groupBy: 'state', sessions: [], collapsed: [] })
 })
 
+// #264: one corrupt-file policy for every state file. Parseable JSON that is not a roster is set
+// aside like bad JSON, not kept in place and read as empty.
+test.each([
+  ['null', 'null'],
+  ['an array', '[]'],
+  ['{}', '{}'],
+  ['sessions not an array', '{"sessions":{}}'],
+])('loadRoster sets aside %s, the same as bad JSON (#264)', (_label, contents) => {
+  const file = tmpFile()
+  writeFileSync(file, contents)
+  loadRoster(file)
+  expect(existsSync(`${file}.corrupt`)).toBe(true)
+  expect(existsSync(file)).toBe(false)
+})
+
 test('loadRoster falls back to groupBy "state" on an invalid groupBy value (M1)', () => {
   const file = tmpFile()
   writeFileSync(file, '{"groupBy":"bogus","sessions":[]}')
   expect(loadRoster(file)).toEqual({ groupBy: 'state', sessions: [], collapsed: [] })
+  expect(existsSync(`${file}.corrupt`)).toBe(false) // a roster with a bad field is normalised, not set aside
 })
 
 
