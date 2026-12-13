@@ -3,6 +3,11 @@ import { asNumber, asString, isRecord } from './types.ts'
 import type { ListedSession, OpencodeEvent, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, QuestionAsked, PendingMeta } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 
+// #261: the one rule every authoritative sweep and seed follows. A listing, status map or pending
+// list from one backend is the whole truth for that backend's rows in a directory and for nobody
+// else's: claude and copilot rows share opencode's project key. An opencode row carries no origin.
+const ownedBy = (r: { origin?: string }, owner: string) => (r.origin ?? 'opencode') === owner
+
 // The listing's `time` stamps, pulled off a `ListedSession`'s index signature under a type check
 // apiece. Every backend's rows arrive here (opencode's Sessions, a normalised claude/copilot row),
 // so "the field is there and it is the right kind" is a question that has to be asked rather than
@@ -602,14 +607,14 @@ export function createStore() {
     // Residual gap: a session created and deleted between two reconciles is never retired.
     // The sweep runs after the upsert, so a payload that isn't a list throws having deleted nothing;
     // an empty array is a real answer. A truncated listing (2.x stops paging at a cap) retires
-    // nothing. `!r.origin`: claude/copilot rows in the same directory are never swept (#187).
-    reconcileListing(projectKey: string, list: ListedSession[] & { truncated?: boolean }, seen: SeenMap | undefined) {
+    // nothing. `ownedBy`: another backend's rows in the same directory are never swept (#187, #261).
+    reconcileListing(projectKey: string, list: ListedSession[] & { truncated?: boolean }, seen: SeenMap | undefined, { owner = 'opencode' }: { owner?: string } = {}) {
       upsertListing(projectKey, list, seen, true)
       if (!list.truncated) {
         const listedIds = new Set(list.map((s) => s.id))
         for (const [k, r] of sessions) {
           // listedKeys too: a session that leaves and is listed again this mount gets the inference.
-          if (!r.origin && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) {
+          if (ownedBy(r, owner) && r.projectKey === projectKey && r.listed && !listedIds.has(r.id)) {
             sessions.delete(k)
             listedKeys.delete(k)
           }
@@ -894,7 +899,7 @@ export function createStore() {
     // Reporting null and falling back to an age is the honest answer when the gap is unknown.
     // `statusPayload` is opencode GET /session/status: a partial map of session id → status (idle
     // sessions absent). null/undefined and unrecognised shapes are guarded below before use.
-    seedStatuses(projectKey: string, statusPayload: Record<string, OpencodeSessionStatus> | null | undefined, mark = Infinity, { closeRuns = false }: { closeRuns?: boolean } = {}) {
+    seedStatuses(projectKey: string, statusPayload: Record<string, OpencodeSessionStatus> | null | undefined, mark = Infinity, { closeRuns = false, owner = 'opencode' }: { closeRuns?: boolean; owner?: string } = {}) {
       // A successful-but-empty response is not the same claim as "nobody is running". client.#req
       // returns null for any 2xx with an empty body, and treating that as an authoritative empty
       // map marked every session in the project idle — so two busy sessions would both render as
@@ -931,9 +936,9 @@ export function createStore() {
         // session with an outstanding request is contradictory and the server wins. Deliberately
         // NOT done in the absence sweep below — absence is the low-confidence signal that code
         // already hedges, and it is not trustworthy enough to destroy pending state.
-        // `!r.origin`: same rule the sweep and the seeds follow — a claude/copilot row's synthetic
+        // `ownedBy`: same rule the sweep and the seeds follow — a claude/copilot row's synthetic
         // "needs input" permission is not opencode's to clear.
-        if (r.lastStatus === 'idle' && !r.origin) {
+        if (r.lastStatus === 'idle' && ownedBy(r, owner)) {
           // Closes the span ranForMs reports, when this seed's timing means anything (closeRuns);
           // otherwise the run ended at some unknown point before now, so its start is forgotten.
           if (isRunOpen(r)) {
@@ -971,10 +976,10 @@ export function createStore() {
         }
       }
       for (const r of sessions.values()) {
-        // `!r.origin`: a claude/copilot row shares the projectKey but is never in opencode's status
+        // `ownedBy`: a claude/copilot row shares the projectKey but is never in opencode's status
         // payload, and its statusSeq was stamped when it went busy — long before this seed's mark —
         // so without the tag the sweep marks a running run idle and closeRuns ends its span.
-        if (!r.origin && r.projectKey === projectKey && !(r.id in map) && !(r.statusSeq >= mark)) {
+        if (ownedBy(r, owner) && r.projectKey === projectKey && !(r.id in map) && !(r.statusSeq >= mark)) {
           if (closeRuns && isRunOpen(r)) {
             if (r.lastStatus !== 'idle') {
               // Not idle going into a healthy poll: the run ended within the last interval.
@@ -1009,15 +1014,15 @@ export function createStore() {
     // there rendering "working" with the run blocked behind it. The additive pass closes that,
     // while the authoritative replace stays exclusively on the mount/reconnect path, which is the
     // only place fleetview has actually missed the answers as well as the asks.
-    seedPermissions(projectKey: string, permissionList: Array<PermissionAsked & PendingMeta>, mark = Infinity, { additive = false }: { additive?: boolean } = {}) {
+    seedPermissions(projectKey: string, permissionList: Array<PermissionAsked & PendingMeta>, mark = Infinity, { additive = false, owner = 'opencode' }: { additive?: boolean; owner?: string } = {}) {
       const fresh = permissionList ?? []
       const freshIds = new Set(fresh.map((perm) => perm.id))
       if (!additive) {
         for (const r of sessions.values()) {
-          // `r.origin`: opencode's GET /permission never carries the synthetic `<id>:denied` entry a
+          // `ownedBy`: opencode's GET /permission never carries the synthetic `<id>:denied` entry a
           // process backend's "needs input" row rests on, so an authoritative delete here would drop
           // the one thing saying a human still has to unblock that run.
-          if (r.projectKey !== projectKey || r.origin) continue
+          if (r.projectKey !== projectKey || !ownedBy(r, owner)) continue
           for (const [id, entry] of r.pendingPermissions) {
             if (!freshIds.has(id) && entry.__seq < mark) r.pendingPermissions.delete(id)
           }
@@ -1027,7 +1032,7 @@ export function createStore() {
         if (!perm.sessionID) return
         const r = upsert(projectKey, perm.sessionID)
         if (!r) return
-        // Additive adds only what is missing, and only where it has the right to. `r.origin`: the
+        // Additive adds only what is missing, and only where it has the right to. `ownedBy`: the
         // same rule the sweep above follows — a claude/copilot row is not opencode's to write.
         // `pendingClearedSeq >= mark`: see the field's comment — the snapshot in hand predates an
         // answer, so anything it still lists may already be answered. Skipping the record entirely
@@ -1035,7 +1040,7 @@ export function createStore() {
         // Not touching an entry already present is the third rule: it carries live `__seq`/
         // `__askedAt` stamps that order the queue and drive the "waiting Nm" clock, and a seed
         // overwrite would reset them to the moment fleetview happened to re-read the list.
-        if (additive && (r.origin || r.pendingClearedSeq >= mark || r.pendingPermissions.has(perm.id))) return
+        if (additive && (!ownedBy(r, owner) || r.pendingClearedSeq >= mark || r.pendingPermissions.has(perm.id))) return
         // #178: the answered-race is not additive-only. A mount/onOnline/reconcile seed whose GET was
         // in flight when a reply landed lists the answered request too, and re-adding it left a
         // phantom `waiting` (bell, tab count, needs-input hook) the additive pass never deletes.
@@ -1064,12 +1069,12 @@ export function createStore() {
 
     // I1/I2: same authoritative-replace + watermark contract as seedPermissions, and the same
     // `additive` mode for the periodic pass — see there for both, including the answered-race.
-    seedQuestions(projectKey: string, questionList: Array<QuestionAsked & PendingMeta>, mark = Infinity, { additive = false }: { additive?: boolean } = {}) {
+    seedQuestions(projectKey: string, questionList: Array<QuestionAsked & PendingMeta>, mark = Infinity, { additive = false, owner = 'opencode' }: { additive?: boolean; owner?: string } = {}) {
       const fresh = questionList ?? []
       const freshIds = new Set(fresh.map((q) => q.id))
       if (!additive) {
         for (const r of sessions.values()) {
-          if (r.projectKey !== projectKey || r.origin) continue // same as seedPermissions: not opencode's to sweep
+          if (r.projectKey !== projectKey || !ownedBy(r, owner)) continue // same as seedPermissions: not this owner's to sweep
           for (const [id, entry] of r.pendingQuestions) {
             if (!freshIds.has(id) && entry.__seq < mark) r.pendingQuestions.delete(id)
           }
@@ -1079,7 +1084,7 @@ export function createStore() {
         if (!q.sessionID) return
         const r = upsert(projectKey, q.sessionID)
         if (!r) return
-        if (additive && (r.origin || r.pendingClearedSeq >= mark || r.pendingQuestions.has(q.id))) return
+        if (additive && (!ownedBy(r, owner) || r.pendingClearedSeq >= mark || r.pendingQuestions.has(q.id))) return
         if (r.pendingClearedSeq >= mark && !r.pendingQuestions.has(q.id)) return // #178: see seedPermissions
         const existing = r.pendingQuestions.get(q.id)
         const seedSeq = mark - 1 + (i + 1) / (fresh.length + 1) // #55: see seedPermissions
