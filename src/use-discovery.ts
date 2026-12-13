@@ -3,7 +3,7 @@ import { hasSession } from './roster-store.ts'
 import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
 import { sandboxParents, allProjectDirectories } from './worktree.ts'
 import { byBranch } from './pull-requests.ts'
-import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
+import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import { asNumber, asString, isRecord } from './types.ts'
 import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -225,15 +225,14 @@ export function useDiscovery({
         }
       }
       // A shared status answer was fetched after its own watermark, which is the one that holds it.
-      const mark = shared?.mark ?? store.seedMark()
-      await (shared ? shared.statusOf(worktree, listed) : client.sessionStatus(worktree))
-        .then((s) => store.seedStatuses(worktree, s, mark, { closeRuns: closeRuns && tickFailedAt < startedAt }))
-        .catch(() => {})
-      if (!pending) return { permissions: true, questions: true }
-      // M4: a half that fails here silently no-ops, so a session whose status just seeded idle can
-      // still show "waiting" off a stale pending entry until the next reconnect's seedLiveState run.
-      // Self-healing; accepted rather than adding retry/backoff to a best-effort catch-up path.
-      return seedPending(store, client, worktree, mark, additive)
+      return seedDirectory(store, client, worktree, {
+        mark: shared?.mark,
+        statusOf: shared?.statusOf,
+        listed,
+        pending,
+        additive,
+        closeRuns: closeRuns && tickFailedAt < startedAt,
+      })
     }
 
     // M2: per-worktree promise chain — mount/onOnline/repoll/reconcile all route seedLiveState
