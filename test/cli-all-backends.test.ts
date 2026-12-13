@@ -1,13 +1,13 @@
-import { test, expect, vi } from 'vitest'
-import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { listSessions, runAttach, runLogs, runRm, runStatus, runStop } from '../src/commands.ts'
-import { createClaudeBackend } from '../src/backends/claude/index.ts'
-import { encodeProjectDir } from '../src/backends/claude/projects.ts'
-import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
-import { noteOpencodeApi } from '../src/backends/opencode/client.ts'
-import { SERVER_FILE } from './helpers.ts'
+import { expect, test, vi } from "vitest";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { listSessions, runAdd, runAnswer, runAttach, runLogs, runRm, runStatus, runStop, runWatch } from "../src/commands.ts";
+import { createClaudeBackend } from "../src/backends/claude/index.ts";
+import { encodeProjectDir } from "../src/backends/claude/projects.ts";
+import { OPENCODE_MISSING } from "../src/backends/opencode/server-manager.ts";
+import { noteOpencodeApi } from "../src/backends/opencode/client.ts";
+import { SERVER_FILE } from "./helpers.ts";
 
 // M10: the shell commands see every backend, not only opencode. claude is the real adapter over a
 // fake ~/.claude (so discovery is the same code the roster runs); opencode is a fake client.
@@ -379,4 +379,45 @@ test('logs shows a user abort as stopped rather than an error', async () => {
   )
   await runLogs({ command: 'logs', id: 'ses_open1' }, h.deps)
   expect(h.out).toEqual(['stopped', 'stopped', 'error: APIError: overloaded'])
+})
+
+// #263: add, answer and watch resolve ids through the same all-backend lookup as attach/logs/stop/rm.
+test('add adopts a claude session, recording its backend', async () => {
+  const h = setup({ opencodeUp: false })
+  writeFileSync(h.rosterFile, JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [] }))
+  await runAdd({ command: 'add', id: CLAUDE_ID.slice(0, 8), cwd: '/x/beta' }, h.deps)
+  expect(h.out).toEqual([`added ${CLAUDE_ID}`])
+  expect(JSON.parse(readFileSync(h.rosterFile, 'utf8')).sessions).toEqual([
+    expect.objectContaining({ worktree: '/x/beta', id: CLAUDE_ID, backend: 'claude' }),
+  ])
+})
+
+test('add of an opencode session with claude in the mix records no backend', async () => {
+  const h = setup()
+  await runAdd({ command: 'add', id: 'ses_open1' }, h.deps)
+  expect(h.out).toEqual(['added ses_open1'])
+  const added = JSON.parse(readFileSync(h.rosterFile, 'utf8')).sessions.find((m: any) => m.id === 'ses_open1')
+  expect(added).toEqual(expect.objectContaining({ worktree: '/x/alpha' }))
+  expect(added.backend).toBe(undefined)
+})
+
+test('answer and watch name the backend they cannot act on instead of reporting no match', async () => {
+  for (const [what, run] of [
+    ['answered', (deps: any) => runAnswer({ command: 'answer', id: CLAUDE_ID, reply: 'y' }, deps)],
+    ['watched', (deps: any) => runWatch({ command: 'watch', id: CLAUDE_ID }, deps)],
+  ] as const) {
+    const h = setup()
+    await run(h.deps)
+    expect(h.errs).toEqual([`claude sessions can't be ${what} from the shell; fleetview attach ${CLAUDE_ID} to reach it`])
+    expect(h.codes).toEqual([1])
+  }
+})
+
+test('the same id prefix is ambiguous to add as it is to stop', async () => {
+  const h = setup({ opencodeSessions: [{ id: 'c1a0de00-other', title: 'x', time: { created: 1, updated: 1 } }] })
+  const before = readFileSync(h.rosterFile, 'utf8')
+  await runAdd({ command: 'add', id: 'c1a0de00' }, h.deps)
+  expect(h.errs[0]).toMatch(/^c1a0de00 matches 2 sessions/)
+  expect(h.codes).toEqual([1])
+  expect(readFileSync(h.rosterFile, 'utf8')).toBe(before)
 })
