@@ -659,6 +659,37 @@ test('an idle roster writes seen.json once, not on every tick', async () => {
   expect(persistSeen).toHaveBeenCalledTimes(1)
 })
 
+// #315: a save skipped on a busy lock (persistSeen answers false) is not recorded as written, so the
+// identical payload is retried on the next tick, and again on the way out if it is still unsaved.
+test('a seen.json save skipped on a busy lock is retried with the same payload', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 1_000 } }]))
+  let busy = true
+  const persistSeen = vi.fn(() => !busy)
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => persistSeen.mock.calls.length >= 2) // retried though nothing changed
+  busy = false
+  const calls = persistSeen.mock.calls.length
+  await waitFor(() => persistSeen.mock.calls.length > calls)
+  await new Promise((r) => setTimeout(r, 1_500)) // written now: the idle ticks stop saving
+  const settled = persistSeen.mock.calls.length
+  unmount()
+  expect(persistSeen).toHaveBeenCalledTimes(settled)
+  expect(JSON.stringify(persistSeen.mock.calls.at(-1))).toBe(JSON.stringify(persistSeen.mock.calls[0]))
+})
+
+test('the exit flush retries a save the busy lock skipped', async () => {
+  const deps = makeDeps()
+  const persistSeen = vi.fn(() => false)
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => persistSeen.mock.calls.length > 0)
+  const calls = persistSeen.mock.calls.length
+  unmount()
+  expect(persistSeen.mock.calls.length).toBe(calls + 1)
+})
+
 // The save runs on a timer, where a throw is an uncaught exception and cli.ts exits on those.
 test('a seen.json save that fails shows a notice and leaves the roster up', async () => {
   const deps = makeDeps()

@@ -75,7 +75,8 @@ type AppProps = {
   notices?: { show: ((message: string) => void) | null; queued: string[] }
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
-  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
+  // false: the save was skipped (another instance held the lock) and must be retried.
+  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
   roster?: RosterState
   // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
   // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
@@ -353,6 +354,8 @@ export function App({
     // What the last successful save wrote. A listing notifies on every tick even when nothing moved
     // (#252), and each save is an fsync and a rename: an identical payload is skipped.
     let written = ''
+    // The last flush was skipped on a busy lock: the exit flush must try again even with no timer due.
+    let skipped = false
     const flush = (leaving = false) => {
       timer = null
       try {
@@ -360,7 +363,8 @@ export function App({
         const keys = [...seededProjectKeys.current]
         const payload = JSON.stringify([snapshot, keys])
         if (payload === written) return
-        persistSeen(snapshot, keys)
+        skipped = persistSeen(snapshot, keys) === false
+        if (skipped) return
         written = payload
         failing = false
       } catch (err) {
@@ -375,10 +379,8 @@ export function App({
     })
     return () => {
       unsubscribe()
-      if (timer) {
-        clearTimeout(timer)
-        flush(true)
-      }
+      if (timer) clearTimeout(timer)
+      if (timer || skipped) flush(true)
     }
   }, [store, persistSeen])
 
