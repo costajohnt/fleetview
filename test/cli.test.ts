@@ -2660,9 +2660,11 @@ test('status exits 0 when a session awaits input and 1 when none does', async ()
   await runStatus({ command: 'status' }, quiet.deps as any)
   expect(quiet.codes).toEqual([1])
 
+  // busy, as opencode reports a permission-blocked session: an explicit idle clears pending (#48),
+  // in `status` as in the roster since they share seedDirectory (#263).
   const waiting = statusHarness({
     sessions: [{ id: 'ses_1', createdAt: 1 }],
-    statuses: { ses_1: { type: 'idle' } },
+    statuses: { ses_1: { type: 'busy' } },
     permissions: [{ id: 'per_1', sessionID: 'ses_1', permission: 'bash' }],
   })
   await runStatus({ command: 'status' }, waiting.deps as any)
