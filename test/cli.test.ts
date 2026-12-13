@@ -1,12 +1,13 @@
 import { test, expect, vi } from 'vitest'
 import { execFile, execFileSync } from 'node:child_process'
-import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync, utimesSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
 import { makePersistSeen, editPrompt, runServer, main, RESTORE_SCREEN, RESET_INPUT_MODES, makeRosterNotices } from '../src/cli.ts'
 import { listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runRm } from '../src/commands.ts'
+import { loadSeen, saveSeen } from '../src/seen-store.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
@@ -1863,28 +1864,82 @@ test('#33: a usable prefix still matches, and a whole id still resolves exactly'
   ])
 })
 
-test('persistSeen merges onto the loop-iteration seen read, never overwrites wholesale', () => {
+// A private dir per test: persistSeen locks next to the file it writes.
+const seenFile = () => join(mkdtempSync(join(tmpdir(), 'fleetview-seen-')), 'seen.json')
+
+test('persistSeen merges onto a fresh read of seen.json, never overwrites wholesale', () => {
   // projectB's session is absent from this snapshot (e.g. its listSessions failed this run,
   // so the store never learned about it) — the persisted file must still keep it.
   const seen = { '/repo/b:sX': { updated: 5, hasRun: true } }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({ '/repo/a:s1': { updated: 10, hasRun: false } })
   expect(saved).toEqual([[
-    '/tmp/seen.json',
+    expect.stringMatching(/seen\.json$/),
     { '/repo/b:sX': { updated: 5, hasRun: true }, '/repo/a:s1': { updated: 10, hasRun: false } },
   ]])
+})
+
+// Two running instances share seen.json. Each used to merge onto the map it read at mount, so the
+// second writer put its stale entry over the first one's newer watermark and dropped the keys only
+// the first one had. Real files, real loadSeen: the merge base is the file as it is at write time.
+test('persistSeen from two instances keeps the other one\'s newer and unknown entries', () => {
+  const file = seenFile()
+  saveSeen(file, { '/x:s1': { updated: 1, hasRun: false } })
+  const a = makePersistSeen({ saveSeen, seenFile: file })
+  const b = makePersistSeen({ saveSeen, seenFile: file })
+  a({ '/x:s1': { updated: 9, hasRun: true }, '/y:sA': { updated: 5, hasRun: true } })
+  b({ '/x:s1': { updated: 1, hasRun: false }, '/z:sB': { updated: 3, hasRun: false } }) // b's s1 is stale
+  expect(loadSeen(file)).toEqual({
+    '/x:s1': { updated: 9, hasRun: true },
+    '/y:sA': { updated: 5, hasRun: true },
+    '/z:sB': { updated: 3, hasRun: false },
+  })
+})
+
+// seen.json is disposable and its save runs on the render thread: a lock another instance holds is
+// skipped, never waited out (a crashed holder's lock takes seconds to go stale).
+test('persistSeen skips the save instead of waiting while another instance holds the lock', () => {
+  const file = seenFile()
+  saveSeen(file, { '/x:s1': { updated: 1, hasRun: false } })
+  writeFileSync(`${file}.lock`, '') // a live holder: fresh mtime
+  const sleep = vi.spyOn(Atomics, 'wait')
+  try {
+    makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })
+    expect(sleep).not.toHaveBeenCalled()
+  } finally {
+    sleep.mockRestore()
+  }
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 1, hasRun: false } })
+  expect(existsSync(`${file}.lock`)).toBe(true) // the holder's lock is not ours to remove
+})
+
+test('persistSeen breaks a stale lock, saves, and leaves no lock behind', () => {
+  const file = seenFile()
+  writeFileSync(`${file}.lock`, '')
+  const old = (Date.now() - 60_000) / 1000
+  utimesSync(`${file}.lock`, old, old)
+  makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 9, hasRun: true } })
+  expect(existsSync(`${file}.lock`)).toBe(false)
+})
+
+test('persistSeen lets an equal-or-newer snapshot entry win over the file', () => {
+  const file = seenFile()
+  saveSeen(file, { '/x:s1': { updated: 4, hasRun: true } })
+  makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 4, hasRun: false } })
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 4, hasRun: false } })
 })
 
 test('persistSeen prunes keys for projects that listed this run but no longer have the key', () => {
   const seen = { '/repo/a:sOld': { updated: 1, hasRun: true }, '/repo/b:sB': { updated: 2, hasRun: true } }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({ '/repo/a:sNew': { updated: 10, hasRun: false } }, ['/repo/a'])
   expect(saved).toEqual([[
-    '/tmp/seen.json',
+    expect.stringMatching(/seen\.json$/),
     { '/repo/a:sNew': { updated: 10, hasRun: false }, '/repo/b:sB': { updated: 2, hasRun: true } },
   ]])
 })
@@ -1930,9 +1985,9 @@ test('persistSeen drops v1 repoId keys (never start with "/") unconditionally (F
   }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({})
-  expect(saved).toEqual([['/tmp/seen.json', { '/x:s2': { updated: 2, hasRun: true } }]])
+  expect(saved).toEqual([[expect.stringMatching(/seen\.json$/), { '/x:s2': { updated: 2, hasRun: true } }]])
 })
 
 test('persistSeen extracts projectKey via lastIndexOf, so a colon-bearing worktree still prunes correctly (Minor 4)', () => {
@@ -1940,9 +1995,9 @@ test('persistSeen extracts projectKey via lastIndexOf, so a colon-bearing worktr
   const seen = { '/repo:staging:sOld': { updated: 1, hasRun: true } }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({}, ['/repo:staging']) // project listed fresh this run, key vanished → prune
-  expect(saved).toEqual([['/tmp/seen.json', {}]])
+  expect(saved).toEqual([[expect.stringMatching(/seen\.json$/), {}]])
 })
 
 test('--version prints the package.json version, not a hardcoded literal', () => {
@@ -2579,7 +2634,7 @@ const statusHarness = ({ sessions = [] as any[], statuses = {} as any, permissio
       listQuestions: () => Promise.resolve([]),
     })),
     loadSeenImpl: () => ({}),
-    seenFile: () => '/tmp/seen.json',
+    seenFile: () => expect.stringMatching(/seen\.json$/),
     log: (m: any) => out.push(m),
     error: (m: any) => errs.push(m),
     setExitCode: (c: any) => codes.push(c),
