@@ -1,13 +1,13 @@
-import { expect, test, vi } from "vitest";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { listSessions, runAdd, runAnswer, runAttach, runLogs, runRm, runStatus, runStop, runWatch } from "../src/commands.ts";
-import { createClaudeBackend } from "../src/backends/claude/index.ts";
-import { encodeProjectDir } from "../src/backends/claude/projects.ts";
-import { OPENCODE_MISSING } from "../src/backends/opencode/server-manager.ts";
-import { noteOpencodeApi } from "../src/backends/opencode/client.ts";
-import { SERVER_FILE } from "./helpers.ts";
+import { test, expect, vi } from 'vitest'
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { listSessions, runAdd, runAnswer, runAttach, runLogs, runRm, runStatus, runStop, runWatch } from '../src/commands.ts'
+import { createClaudeBackend } from '../src/backends/claude/index.ts'
+import { encodeProjectDir } from '../src/backends/claude/projects.ts'
+import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
+import { noteOpencodeApi } from '../src/backends/opencode/client.ts'
+import { SERVER_FILE } from './helpers.ts'
 
 // M10: the shell commands see every backend, not only opencode. claude is the real adapter over a
 // fake ~/.claude (so discovery is the same code the roster runs); opencode is a fake client.

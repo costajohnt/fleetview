@@ -2,33 +2,33 @@
 // `status`, `bg`), lifted out of cli.ts so that file keeps argument handling, the roster
 // loop and the attach loop. Every command takes its collaborators as an options object with real
 // defaults: main() passes what it holds, tests pass fakes.
-import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
-import type { RosterClient } from "./backends/opencode/client.ts";
-import { OpencodeClient } from "./backends/opencode/client.ts";
-import { createOpencodeBackend } from "./backends/opencode/index.ts";
-import { DEFAULT_BACKEND } from "./backends/index.ts";
-import { childEnv, loadServer } from "./registry.ts";
-import { withFileLock } from "./paths.ts";
-import type { EnsureServer } from "./backends/opencode/server-manager.ts";
-import { OPENCODE_MISSING } from "./backends/opencode/server-manager.ts";
-import type { SeenMap } from "./seen-store.ts";
-import { defaultSeenFile, loadSeen, saveSeen } from "./seen-store.ts";
-import type { RosterSession as RosterMember } from "./roster-store.ts";
-import { commitRosterOps, defaultRosterFile, loadRoster, saveRoster } from "./roster-store.ts";
-import type { SessionStore } from "./session-store.ts";
-import { abortStopped, createStore, errorLabel, isAbortError, isRunningStatus, memberTitle, messageBody, permissionLabel } from "./session-store.ts";
-import { connectEvents } from "./backends/opencode/event-mux.ts";
-import { summarise } from "./ui/header.ts";
-import { allProjectDirectories, displayProject, isLocalWorktree, removeLocalWorktree, removeSessionWorktree, sandboxParents, worktreeSafety } from "./worktree.ts";
-import type { ParsedArgs } from "./cli-args.ts";
-import { filterForList, formatRow, parseModel, sessionIdProblem, sessionJson, underCwd } from "./cli-args.ts";
-import { oneLine, stripControl } from "./text-utils.ts";
-import { applyProcessListing, seedDirectory, streamProcessBackend } from "./seeding.ts";
-import type { Backend, ListedSession, ProcessBackend, Project, ServerRef } from "./types.ts";
-import { isListedSession, isRecord } from "./types.ts";
-import { SESSION_ID_RE, assertSessionId } from "./backends/session-id.ts";
+import { spawnSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { OpencodeClient } from './backends/opencode/client.ts'
+import { createOpencodeBackend } from './backends/opencode/index.ts'
+import { DEFAULT_BACKEND } from './backends/index.ts'
+import { loadServer, childEnv } from './registry.ts'
+import { withFileLock } from './paths.ts'
+import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
+import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
+import { loadRoster, saveRoster, commitRosterOps, defaultRosterFile } from './roster-store.ts'
+import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
+import type { SessionStore } from './session-store.ts'
+import { connectEvents } from './backends/opencode/event-mux.ts'
+import { summarise } from './ui/header.ts'
+import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
+import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
+import { stripControl, oneLine } from './text-utils.ts'
+import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
+import type { ParsedArgs } from './cli-args.ts'
+import { isListedSession, isRecord } from './types.ts'
+import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
+import type { Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
+import type { SeenMap } from './seen-store.ts'
+import type { RosterSession as RosterMember } from './roster-store.ts'
+import type { RosterClient } from './backends/opencode/client.ts'
+import type { EnsureServer } from './backends/opencode/server-manager.ts'
 
 export const DEFAULT_SERVER: ServerRef = { host: '127.0.0.1', port: 4900, pid: null }
 const RECENT_MESSAGES = 10

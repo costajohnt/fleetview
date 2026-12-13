@@ -1,18 +1,18 @@
-import { useEffect, useRef } from "react";
-import type { Roster, RosterOp } from "./roster-store.ts";
-import { hasSession } from "./roster-store.ts";
-import { DEFAULT_BACKEND, isProcessBackend } from "./backends/index.ts";
-import { allProjectDirectories, sandboxParents } from "./worktree.ts";
-import { byBranch } from "./pull-requests.ts";
-import { applyProcessListing, seedDirectory, streamProcessBackend } from "./seeding.ts";
-import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from "./types.ts";
-import { asNumber, asString, isRecord } from "./types.ts";
-import type { SeenMap } from "./seen-store.ts";
-import type { SessionStore } from "./session-store.ts";
-import type { RosterClient } from "./backends/opencode/client.ts";
-import { ownershipKnown } from "./backends/opencode/request.ts";
-import type { connectEvents } from "./backends/opencode/event-mux.ts";
-import { noteExit } from "./paths.ts";
+import { useEffect, useRef } from 'react'
+import { hasSession } from './roster-store.ts'
+import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
+import { sandboxParents, allProjectDirectories } from './worktree.ts'
+import { byBranch } from './pull-requests.ts'
+import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
+import { asNumber, asString, isRecord } from './types.ts'
+import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from './types.ts'
+import type { SeenMap } from './seen-store.ts'
+import type { SessionStore } from './session-store.ts'
+import type { RosterClient } from './backends/opencode/client.ts'
+import { ownershipKnown } from './backends/opencode/request.ts'
+import type { Roster, RosterOp } from './roster-store.ts'
+import type { connectEvents } from './backends/opencode/event-mux.ts'
+import { noteExit } from './paths.ts'
 
 // undici's "fetch failed" keeps the useful part (ECONNREFUSED, ENOTFOUND) on `cause`.
 export const errorText = (e: unknown) => {

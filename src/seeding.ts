@@ -2,10 +2,10 @@
 // commands.ts) both run, kept out of React so the two cannot drift apart (#187): how a
 // process-backed backend's events and listings reach the store, and opencode's pending
 // permission/question round.
-import type { EventSubscription, ListedSession, ProcessBackend, SeedOutcome, StatusSnapshot } from "./types.ts";
-import type { SeenMap } from "./seen-store.ts";
-import type { SessionStore } from "./session-store.ts";
-import type { RosterClient } from "./backends/opencode/client.ts";
+import type { EventSubscription, ListedSession, ProcessBackend, SeedOutcome, StatusSnapshot } from './types.ts'
+import type { SeenMap } from './seen-store.ts'
+import type { SessionStore } from './session-store.ts'
+import type { RosterClient } from './backends/opencode/client.ts'
 
 // A process backend's events in one directory, normalised and tagged with the backend's name before
 // they reach the store. One normaliser per subscription, because it folds per-session state across

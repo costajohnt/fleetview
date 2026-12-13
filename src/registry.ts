@@ -65,14 +65,15 @@ export { openPrivateAppend } from './paths.ts'
 
 export const loadServer = (file: string): ServerRef | null => readJsonState(file, validServer)
 
-function validServer(parsed: any): ServerRef | null {
+function validServer(value: unknown): ServerRef | null {
+  const parsed = value as { host?: unknown; port?: unknown } | null
   // server.json is a pointer fleetview writes and can always rebuild: cli.ts falls back to the default
   // host/port and re-spawns or re-discovers a server. Refusing to start over a damaged pointer made
   // the user hand-delete a file to recover something fleetview fixes itself. Whatever this rejects is
   // set aside rather than discarded (readJsonState), so nothing is lost silently.
   // A port no server can listen on can never come healthy, and the fallback walk from it is nonsense
   // (port 0 walks 1..10), so it is as damaged as a missing one.
-  if (typeof parsed?.host !== 'string' || !Number.isInteger(parsed?.port) || parsed.port < 1 || parsed.port > 65535) return null
+  if (typeof parsed?.host !== 'string' || typeof parsed.port !== 'number' || !Number.isInteger(parsed.port) || parsed.port < 1 || parsed.port > 65535) return null
   // The host drives `opencode serve --hostname` and every request URL. A planted or stale server.json
   // with a non-loopback host would bind the RCE-capable
   // server to the network, silently turning the localhost-only threat model into a LAN one. Reject
@@ -80,7 +81,7 @@ function validServer(parsed: any): ServerRef | null {
   // #273: `localhost` is not accepted either. It resolves to one address family, and another local
   // user could bind the other; reading it as 127.0.0.1 would show the password to that listener.
   if (!LOOPBACK_HOSTS.has(parsed.host)) return null
-  return parsed
+  return value as ServerRef
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1'])
