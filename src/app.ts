@@ -75,7 +75,8 @@ type AppProps = {
   notices?: { show: ((message: string) => void) | null; queued: string[] }
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
-  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
+  // Returns false when it chose not to write; anything else counts as written.
+  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
   roster?: RosterState
   // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
   // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
@@ -360,8 +361,9 @@ export function App({
         const keys = [...seededProjectKeys.current]
         const payload = JSON.stringify([snapshot, keys])
         if (payload === written) return
-        persistSeen(snapshot, keys)
-        written = payload
+        // false is a save the writer skipped (another instance held the lock): nothing reached
+        // disk, so the payload is not recorded and the next flush offers it again (#315).
+        if (persistSeen(snapshot, keys) !== false) written = payload
         failing = false
       } catch (err) {
         const why = (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.message : String(err))

@@ -659,6 +659,21 @@ test('an idle roster writes seen.json once, not on every tick', async () => {
   expect(persistSeen).toHaveBeenCalledTimes(1)
 })
 
+// #315: the writer skips a save when another instance holds the lock and answers false. That
+// snapshot never reached disk, so it must not count as the last one written: the next flush offers
+// the identical payload again instead of skipping it.
+test('a seen.json save the writer skipped is offered again, then not rewritten', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 1_000 } }]))
+  const persistSeen = vi.fn<(snapshot: unknown, keys: string[]) => boolean | void>().mockReturnValueOnce(false)
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => persistSeen.mock.calls.length === 2)
+  expect(persistSeen.mock.calls[1]).toEqual(persistSeen.mock.calls[0]) // the same snapshot, retried
+  await new Promise((r) => setTimeout(r, 2_500)) // two more flush windows: written now, so no third save
+  expect(persistSeen).toHaveBeenCalledTimes(2)
+})
+
 // The save runs on a timer, where a throw is an uncaught exception and cli.ts exits on those.
 test('a seen.json save that fails shows a notice and leaves the roster up', async () => {
   const deps = makeDeps()

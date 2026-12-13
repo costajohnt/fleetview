@@ -307,14 +307,14 @@ function readForWrite(file: string, fallback?: Roster): { roster: Roster; repair
     } catch {}
     if (strict) return { roster: strict, repaired: false }
     setAside(file)
+    // The ops are already in `fallback` (it is the state they produced), and re-applying them is a
+    // no-op: an add finds its member, a remove finds it gone, a patch sets what is already set.
     return { roster: fallback, repaired: true }
   }
   const parsed = parseRoster(raw)
   if (parsed) return { roster: parsed, repaired: false }
   setAside(file)
-  // The ops are already in `fallback` (it is the state they produced), and re-applying them is a
-  // no-op: an add finds its member, a remove finds it gone, a patch sets what is already set.
-  return { roster: fallback ?? defaultRoster(), repaired: true }
+  return { roster: defaultRoster(), repaired: true }
 }
 
 // The running TUI's side of roster.json. `persist(next, ops)` writes `ops` (what one updateRoster
@@ -394,6 +394,9 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
   // The file is missing or unusable: write back what this instance knows (plus any unwritten ops)
   // now. Under the lock, readForWrite re-checks the file, so a valid roster another writer has
   // just put there is left alone; unreadable content is set aside, as persist does.
+  // Not stamped as seen: the file may now be that other writer's roster, which this instance has
+  // not adopted. Left unstamped, the next reload reads the file once and takes what is there: our
+  // own restore reads back equal, theirs replaces `known` and the caller's members (#315).
   const restore = () => {
     const base = known
     if (!base) return
@@ -403,7 +406,6 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
         writeRosterOps(file, pending, { fallback: next })
         pending = []
         known = next
-        lastStamp = stamp()
       })
     } catch {}
   }

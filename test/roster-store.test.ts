@@ -240,6 +240,57 @@ test('the restore does not overwrite a roster another writer has already put bac
   expect(tui.persist.reload()?.sessions.map((m) => m.id)).toEqual(['other'])
 })
 
+// #315: the same, but the other writer lands between this instance's read (file gone) and its
+// restore taking the lock. The restore leaves that roster alone, and it must not mark the file as
+// seen either: this instance has not adopted it, so the next sync has to. A real second process
+// holds the lock, because a single JS thread runs reload to completion.
+test('a roster another writer puts back while the restore waits for the lock is adopted on the next sync', async () => {
+  const file = tmpFile()
+  const dir = join(file, '..')
+  saveRoster(file, rosterOf(member('s1'), member('s2')))
+  const tui = instance(file)
+  const holder = join(dir, 'holder.mjs')
+  writeFileSync(
+    holder,
+    `import { existsSync, writeFileSync, openSync, closeSync, unlinkSync } from 'node:fs'
+import { saveRoster } from ${JSON.stringify(STORE)}
+const [file, ready, go] = process.argv.slice(2)
+const lock = file + '.lock'
+closeSync(openSync(lock, 'wx'))
+writeFileSync(ready, '')
+const cell = new Int32Array(new SharedArrayBuffer(4))
+const deadline = Date.now() + 30000 // a test that died before opening the barrier must not orphan us
+while (!existsSync(go)) {
+  if (Date.now() > deadline) process.exit(2)
+  Atomics.wait(cell, 0, 0, 1)
+}
+Atomics.wait(cell, 0, 0, 300) // the reader is past its read by now and blocked on our lock
+saveRoster(file, { groupBy: 'state', sessions: [{ worktree: '/x', id: 'other', addedAt: 1 }], collapsed: [] })
+unlinkSync(lock)
+`,
+  )
+  const ready = join(dir, 'ready')
+  const go = join(dir, 'go')
+  const run = runWorker(holder, [file, ready, go])
+  let failure: unknown
+  run.exited.catch((e) => (failure = e))
+  try {
+    await waitFor(() => failure || existsSync(ready))
+    if (failure) throw failure
+    rmSync(file)
+    const now = Date.now() / 1000
+    utimesSync(`${file}.lock`, now, now) // a live holder, however slow the worker was to start
+    writeFileSync(go, '')
+    expect(tui.persist.reload()).toBeNull() // read the file as gone, then waited for the lock
+  } finally {
+    writeFileSync(go, '') // never leave the holder spinning on a barrier that won't open
+  }
+  await run.exited
+  expect(ids(file)).toEqual(['other']) // left alone
+  tui.sync()
+  expect(tui.state.sessions.map((m) => m.id)).toEqual(['other'])
+})
+
 test('a change that adds nothing still restores a deleted roster.json from the running roster', () => {
   const file = tmpFile()
   saveRoster(file, rosterOf(member('s1'), member('s2')))
