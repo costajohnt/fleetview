@@ -21,11 +21,11 @@ import { assertSessionId } from '../session-id.ts'
 
 // Every flag is a "fleetview can't", stated rather than inherited. No fork() or shell() either:
 // `claude --resume --fork-session` exists but nothing here drives it yet, and there is no shell
-// surface.
+// surface. No respondPermission()/respondQuestion(): a headless run can't be answered mid-flight;
+// denials are reported after the fact.
 const CAPABILITIES = {
   rename: false, // no CLI surface for renaming a stored session (-n only names one at start)
   delete: false, // would mean unlinking a transcript out of ~/.claude/projects, which is Claude Code state
-  questions: false, // a headless run can't be answered mid-flight; denials are reported after the fact
 } as const
 
 // How long between reads of a run log. There is no stream to block on, so this is the whole of the
@@ -383,7 +383,9 @@ export function createClaudeBackend({
     attach: ({ id }: SessionRef) => {
       assertSessionId(id)
       if (isLiveRun(freshMeta(id)?.pid, id, psImpl)) throw new Error(STILL_WORKING)
-      return ['claude', '--resume', id]
+      // childEnv: no server password, no Claude Code session markers (see childEnv). Detaching
+      // kills the interactive child, so it does not survive a detach.
+      return { argv: ['claude', '--resume', id], env: childEnv(), survivesDetach: false }
     },
 
     // Negative signal, so the whole process group goes: `detached: true` made the child a group

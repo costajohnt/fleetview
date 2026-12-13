@@ -1519,6 +1519,34 @@ test("opencode's retiring listing never retires a row with another backend's ori
   expect(store.get('repoA', 'c1').origin).toBe('claude')
 })
 
+// #261: the owner is a parameter, not "opencode or not": a seed from another backend sweeps that
+// backend's rows and leaves opencode's (and a third backend's) alone, through the same helper.
+test('authoritative seeds and sweeps touch only the rows of the backend that owns them', () => {
+  const store: any = createStore()
+  for (const [id, origin] of [['c1', 'claude'], ['c2', 'claude'], ['k1', 'copilot']]) store.noteOrigin('repoA', id, origin)
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
+  store.reconcileListing('repoA', [{ id: 'c1', title: 'a claude run' }, { id: 'c2', title: 'another' }], undefined, { owner: 'claude' })
+  store.reconcileListing('repoA', [{ id: 'k1', title: 'a copilot run' }], undefined, { owner: 'copilot' })
+  expect(['s1', 'c1', 'c2', 'k1'].map((id) => Boolean(store.get('repoA', id)))).toEqual([true, true, true, true])
+  for (const id of ['s1', 'c1', 'k1']) store.apply('repoA', { type: 'session.status', properties: { sessionID: id, status: { type: 'busy' } } })
+  // claude's status map omits c1: only claude rows may be swept idle by it
+  store.seedStatuses('repoA', {}, store.seedMark(), { owner: 'claude' })
+  expect(store.get('repoA', 'c1').status).not.toBe('running')
+  expect(store.get('repoA', 's1').status).toBe('running')
+  expect(store.get('repoA', 'k1').status).toBe('running')
+  // claude's retiring listing drops c2, which it armed, and nobody else's row
+  store.reconcileListing('repoA', [{ id: 'c1', title: 'a claude run' }], undefined, { owner: 'claude' })
+  expect(store.get('repoA', 'c2')).toBe(undefined)
+  expect(store.get('repoA', 's1')).toBeDefined()
+  expect(store.get('repoA', 'k1')).toBeDefined()
+  // an authoritative pending seed for claude clears claude's stale entry, not opencode's
+  store.apply('repoA', { type: 'permission.asked', properties: { id: 'p-s', sessionID: 's1', permission: 'edit' } })
+  store.apply('repoA', { type: 'permission.asked', properties: { id: 'p-c', sessionID: 'c1', permission: 'edit' } })
+  store.seedPermissions('repoA', [], store.seedMark(), { owner: 'claude' })
+  expect(store.pendingFor('repoA', 'c1')).toEqual([])
+  expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['p-s'])
+})
+
 // M10: the store's origin tag is the single source of session→backend identity — App's
 // backendNameOf reads it back through get(), so it has to surface on the row, notify when it
 // lands, and stay absent (no key at all) on an opencode row.

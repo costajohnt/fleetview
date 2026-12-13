@@ -811,11 +811,10 @@ export function App({
   } = usePeek({
     client,
     store,
-    // Peek answers permissions and questions and sends replies, so it needs both the row's adapter
-    // (to send a reply to the right CLI) and its flags (to stop offering an answer that can't be
-    // delivered). Handed over as functions of a row, because peek's target changes under ↑/↓.
+    // Peek answers permissions and questions and sends replies through the row's own adapter, which
+    // also says (by lacking respondPermission/respondQuestion) when an answer can't be delivered.
+    // Handed over as a function of a row, because peek's target changes under ↑/↓.
     backendFor,
-    capabilitiesOf,
     navRows,
     selectedKey,
     setSelectedKey,
@@ -1204,7 +1203,7 @@ export function App({
           mergeBack: peekMergeBack,
           // Drives the answer hints only — the banners still render, because "this session is
           // blocked on a permission" is true whether or not fleetview can answer it from here.
-          canAnswer: capabilitiesOf(peekTarget).questions,
+          canAnswer: Boolean(backendFor(peekTarget).respondPermission),
           backend: peekTarget.backend ?? backendNameOf(peekTarget),
           permissionFit,
         })
