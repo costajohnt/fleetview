@@ -240,6 +240,25 @@ test('the restore does not overwrite a roster another writer has already put bac
   expect(tui.persist.reload()?.sessions.map((m) => m.id)).toEqual(['other'])
 })
 
+// A restore of a deleted file must leave the file stamped as seen. Unstamped, lastStamp stays at the
+// missing file's '' and a second deletion before the next poll has read the restored file looks
+// unchanged: nothing is restored, and a CLI add then leaves only its own member.
+test('a roster.json deleted twice in a row is restored both times', () => {
+  const file = tmpFile()
+  saveRoster(file, rosterOf(member('s1'), member('s2'), member('s3')))
+  const tui = instance(file)
+  rmSync(file)
+  tui.sync()
+  expect(ids(file)).toEqual(['s1', 's2', 's3'])
+  rmSync(file)
+  tui.sync()
+  expect(existsSync(file)).toBe(true)
+  expect(ids(file)).toEqual(['s1', 's2', 's3'])
+  commitRosterOps(file, [{ op: 'add', member: member('s4') }])
+  tui.sync()
+  expect(tui.state.sessions.map((m) => m.id)).toEqual(['s1', 's2', 's3', 's4'])
+})
+
 test('a change that adds nothing still restores a deleted roster.json from the running roster', () => {
   const file = tmpFile()
   saveRoster(file, rosterOf(member('s1'), member('s2')))

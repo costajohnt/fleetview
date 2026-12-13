@@ -400,10 +400,16 @@ export function makePersistRoster({ file }: { file: string }): PersistRoster {
     try {
       withRosterLock(file, () => {
         const next = pending.length ? applyRosterOps(base, pending) : base
-        // false: another writer put a valid roster back first and it was left alone. lastStamp is
-        // not advanced either way, so the next reload reads the file once and adopts what is there.
+        // Still the damaged file reload stamped: what lands now is this instance's own write, so it
+        // is stamped as seen. Otherwise a deleted file leaves lastStamp at '' and a second deletion
+        // before the next poll reads as unchanged and is never restored.
+        // Changed since: another writer got here first. Left unstamped, so the next reload reads
+        // the file once and adopts what is there.
+        const untouched = stamp() === lastStamp
+        // false: that writer's valid roster was left alone.
         if (writeRosterOps(file, pending, { fallback: next })) known = next
         pending = []
+        if (untouched) lastStamp = stamp()
       })
     } catch {}
   }
