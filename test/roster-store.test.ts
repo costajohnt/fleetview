@@ -490,6 +490,38 @@ test('#106: a persist waits out a live lock holder, then writes', async () => {
   expect(loadRoster(file).sessions.map((s) => s.id)).toEqual(['seed', 'late'])
 })
 
+// #315: a valid roster another writer puts in place after reload saw the damage but before restore()
+// gets the lock is left alone, and this instance must not take it as in sync with what it holds: the
+// next reload adopts the file. A child holds the lock across that window, then writes and lets go.
+test('a roster another writer puts back while the restore waits for the lock is adopted on the next reload', async () => {
+  const file = tmpFile()
+  const dir = join(file, '..')
+  saveRoster(file, rosterOf(member('s1'), member('s2')))
+  const tui = instance(file)
+  rmSync(file)
+  writeFileSync(`${file}.lock`, '') // held, as the other writer would
+  const worker = join(dir, 'putback.mjs')
+  writeFileSync(
+    worker,
+    `import { writeFileSync, unlinkSync } from 'node:fs'
+import { saveRoster } from ${JSON.stringify(STORE)}
+const [file, ready] = process.argv.slice(2)
+writeFileSync(ready, '')
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500) // the parent reads, then blocks on the lock
+saveRoster(file, { groupBy: 'state', sessions: [{ worktree: '/x', id: 'other', addedAt: 1 }], collapsed: [] })
+unlinkSync(file + '.lock')
+`,
+  )
+  const ready = join(dir, 'ready')
+  const run = runWorker(worker, [file, ready])
+  await waitFor(() => existsSync(ready))
+  expect(tui.persist.reload()).toBeNull() // file missing at the read; restore waits out the child
+  await run.exited
+  expect(ids(file)).toEqual(['other']) // left alone
+  tui.sync()
+  expect(tui.state.sessions.map((m) => m.id)).toEqual(['other'])
+})
+
 // A file corrupted mid-run must not take the running instance down on its next keystroke; writing
 // this instance's whole roster back restores something loadable, rather than just the one op.
 test('makePersistRoster writes through a corrupt file rather than throwing', () => {
