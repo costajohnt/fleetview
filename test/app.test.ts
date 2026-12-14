@@ -3970,6 +3970,55 @@ test('peek answers a permission through the owning backend, never the opencode c
   expect(deps.client.respondPermission).not.toHaveBeenCalled()
 })
 
+// #322: opencode's GET /permission and /question cannot know another backend's requests, so a
+// failed answer on such a row re-applies the request instead of reconciling it away.
+test('a failed answer on a non-opencode row brings the permission back, without an opencode reconcile', async () => {
+  const deps = makeDeps()
+  const fourth: any = { ...fakeBackend('fourth', {}, [claudeRow('f1', 'fourth work')]), respondPermission: vi.fn(async () => { throw new Error('down') }) }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), fourth },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'f1', addedAt: 1, backend: 'fourth' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('fourth work'))
+  fourth.captured.handlers.onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 'f1', id: 'pf', permission: 'bash' } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  stdin.write('d')
+  await waitFor(() => lastFrame().includes("couldn't answer permission"))
+  // opencode's (empty) GET /permission "succeeding" used to leave it cleared.
+  await waitFor(() => lastFrame().includes('⚠ permission: bash'))
+})
+
+test('a failed answer on a non-opencode row brings the question back', async () => {
+  const deps = makeDeps()
+  const fourth: any = { ...fakeBackend('fourth', {}, [claudeRow('f1', 'fourth work')]), respondQuestion: vi.fn(async () => { throw new Error('down') }) }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), fourth },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'f1', addedAt: 1, backend: 'fourth' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('fourth work'))
+  fourth.captured.handlers.onEvent('/x/alpha', {
+    type: 'question.asked',
+    properties: { sessionID: 'f1', id: 'qf', questions: [{ question: 'go on?', header: 'go', options: [{ label: 'yes', description: '' }] }] },
+  })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('1. yes'))
+  stdin.write('1')
+  await waitFor(() => lastFrame().includes("couldn't answer question"))
+  await waitFor(() => lastFrame().includes('1. yes'))
+  expect(fourth.respondQuestion).toHaveBeenCalledWith('qf', [['yes']], '/x/alpha')
+})
+
 test('rows carry a backend tag only once a second backend has sessions', async () => {
   const deps = makeDeps()
   // Titled so the tag is the only place the word 'claude' can come from.
