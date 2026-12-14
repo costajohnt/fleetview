@@ -25,7 +25,7 @@ import { App } from './app.ts'
 import { launchDirectory } from './dispatch-target.ts'
 import { OpencodeClient } from './backends/opencode/client.ts'
 import { BACKEND_NAMES, DEFAULT_BACKEND, createBackends, createProcessBackends, defaultBackendName, fallbackBackend, isBackendName, resolveBackend } from './backends/index.ts'
-import { loadServer, saveServer, defaultServerFile, childEnv } from './registry.ts'
+import { loadServer, saveServer, defaultServerFile } from './registry.ts'
 import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, OPENCODE_MISSING, adoptServerCredential, makeEnsureServer, looksLikeOpencodeServer, readOpencodeService, startOpencodeService } from './backends/opencode/server-manager.ts'
 import type { EnsureServer, ProbeState } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
@@ -36,7 +36,7 @@ import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store
 import { attachPty } from './pty-host.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
-import type { AppAction, AttachOutcome, AttachSibling, Backend, ServerRef } from './types.ts'
+import type { AppAction, AttachOutcome, AttachSibling, AttachSpec, Backend, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { AttachEnd } from './pty-host.ts'
 
@@ -612,18 +612,13 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
   // The cwd the pty host uses is the session's directory either way, which is what `claude --resume`
   // needs to find the session at all — copilot names it a second time with its own `-C`.
   const backendFor = (target: AttachRequest): Backend => resolveBackend(backends, target.backend)
-  // A process-backed child gets the scoped env the dispatch path already uses: it must not inherit
-  // the opencode server password (an attached `claude --resume` runs the same attacker-influenced
-  // history with the same tool access as a dispatch) nor this process's Claude Code session
-  // markers, which silently turn transcript saving off in the child. opencode's attach is excluded:
-  // it authenticates with that password. Both the pty and the no-pty paths spawn through this.
-  const envFor = (target: AttachRequest) => ((target.backend ?? DEFAULT_BACKEND) === DEFAULT_BACKEND ? process.env : childEnv())
   // Without a working PTY there is no way to sit between the terminal and opencode, so fleetview hands
   // the terminal over wholesale and waits. Streams stop for the duration, exactly as they did
   // before the resident host existed; detaching means exiting opencode.
   // A refusal from the backend (STILL_WORKING while its headless run is alive, a malformed id) is
-  // reported on the roster rather than spawned.
-  const argvFor = (target: AttachRequest): string[] | { message: string } => {
+  // reported on the roster rather than spawned. The env comes from the backend too (#261): a
+  // process-backed child must not inherit the opencode server password, opencode's attach needs it.
+  const specFor = (target: AttachRequest): AttachSpec | { message: string } => {
     try {
       return backendFor(target).attach({ id: target.sessionId, directory: target.worktree })
     } catch (error) {
@@ -631,30 +626,30 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
     }
   }
   if (!pty) {
-    const spelled = argvFor(action)
-    if (!Array.isArray(spelled)) return spelled
+    const spelled = specFor(action)
+    if ('message' in spelled) return spelled
     out.close()
-    const [command, ...argv] = spelled
+    const [command, ...argv] = spelled.argv
     // cwd matches the pty path below: a process-backed resume is cwd-scoped, so without it
     // `claude --resume` fails "No conversation found" from fleetview's directory.
-    const result = spawnSync(command, argv, { stdio: 'inherit', cwd: action.worktree, env: envFor(action) })
+    const result = spawnSync(command, argv, { stdio: 'inherit', cwd: action.worktree, env: spelled.env })
     reclaimTerminal(out, instance)
     return result.error ? { message: `couldn't launch ${action.backend ?? DEFAULT_BACKEND}: ${result.error.message}` } : undefined
   }
   let target = action
   for (;;) {
-    const spelled = argvFor(target)
-    if (!Array.isArray(spelled)) return spelled
-    const [command, ...argv] = spelled
+    const spelled = specFor(target)
+    if ('message' in spelled) return spelled
+    const [command, ...argv] = spelled.argv
     const reason: AttachEnd = await attachPty({
       command,
       args: argv,
       cwd: target.worktree,
       spawn: pty.spawn,
-      env: envFor(target),
-      // Detaching mid-turn kills a process-backed child's in-flight work, so claude/copilot get the
-      // double-press guard. opencode sessions live on the server — detach loses nothing there.
-      busyDetachGuard: (target.backend ?? DEFAULT_BACKEND) !== DEFAULT_BACKEND,
+      env: spelled.env,
+      // Detaching mid-turn kills a child's in-flight work unless the session outlives its client,
+      // so only those that don't get the double-press guard.
+      busyDetachGuard: !spelled.survivesDetach,
       onSuspend: () => out.close(),
       // Every end of an attachment lands here, including an Alt+1..9 switch on its way to the next
       // child: reclaiming and re-clearing between two children costs one wipe the next child paints
@@ -666,13 +661,13 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
     })
     // A detach is reported back to App with which session was left behind: the roster shows the
     // "moved to the background" notice on that row, and Esc can re-open it later. A CLEAN exit of
-    // an opencode attach counts too: the recommended `app_exit: left` keybind ends the attach
-    // client (fleetview sees 'exit', not a chord), yet the session keeps running on the server —
-    // exactly "moved to the background". A dirty or instant exit stays an exit, so real attach
-    // failures still surface through describeExit.
+    // a session that survives detach counts too: opencode's recommended `app_exit: left` keybind
+    // ends the attach client (fleetview sees 'exit', not a chord), yet the session keeps running
+    // on the server — exactly "moved to the background". A dirty or instant exit stays an exit, so
+    // real attach failures still surface through describeExit.
     const backgroundedCleanly =
       reason.type === 'detach' ||
-      (reason.type === 'exit' && (target.backend ?? DEFAULT_BACKEND) === DEFAULT_BACKEND && reason.exitCode === 0 && !reason.drewNothing)
+      (reason.type === 'exit' && spelled.survivesDetach && reason.exitCode === 0 && !reason.drewNothing)
     if (backgroundedCleanly)
       return { detached: true, sessionId: target.sessionId, worktree: target.worktree, ...(target.backend ? { backend: target.backend } : {}) }
     if (reason.type !== 'switch') return describeExit(reason, target)
