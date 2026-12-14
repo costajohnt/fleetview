@@ -445,7 +445,7 @@ test('attach on a 2.x server opens its TUI with --server and the directory', asy
   const c = new OpencodeClient(`http://127.0.0.1:${p}`, fetchImpl as any)
   await c.listSessions('/repo') // the roster has always listed before anything can be attached
   const backend = createOpencodeBackend({ server: { host: '127.0.0.1', port: p }, client: c })
-  expect(backend.attach({ id: 'ses_1', directory: '/repo' } as any)).toEqual(['opencode', '--server', `http://127.0.0.1:${p}`, '-s', 'ses_1', '/repo'])
+  expect(backend.attach({ id: 'ses_1', directory: '/repo' } as any).argv).toEqual(['opencode', '--server', `http://127.0.0.1:${p}`, '-s', 'ses_1', '/repo'])
 })
 
 // Review findings on the first cut.
