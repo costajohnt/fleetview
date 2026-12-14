@@ -133,6 +133,22 @@ test('subscribers notified on every applied change', () => {
   expect(calls).toBe(2)
 })
 
+test('a listing identical to the last one notifies nobody; a changed one does (#252)', () => {
+  const store: any = createStore()
+  let calls = 0
+  store.subscribe(() => calls++)
+  const list = [{ id: 's1', title: 'one', time: { created: 1, updated: 2 } }]
+  store.setSessions('repoA', list)
+  expect(calls).toBe(1)
+  store.setSessions('repoA', [{ ...list[0], time: { ...list[0].time } }])
+  store.setSessions('repoA', [])
+  expect(calls).toBe(1)
+  store.setSessions('repoA', [{ ...list[0], title: 'renamed' }])
+  expect(calls).toBe(2)
+  store.setSessions('repoA', [{ id: 's1', parentID: 'p' }]) // pruned as a child: a change
+  expect(calls).toBe(3)
+})
+
 test('session.status for unknown session upserts placeholder; later seed enriches title, keeps status', () => {
   const store: any = createStore()
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 'sX', status: { type: 'busy' } } })
