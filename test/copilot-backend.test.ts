@@ -156,9 +156,17 @@ test('prompt resumes the session in place', async () => {
 // -C is applied as a chdir before anything else; the pty host's cwd is fleetview's, not the
 // session's, so without it a resume lands in the wrong repository.
 test('attach argv resumes the session in its own directory', () => {
-  const spec = harness().backend.attach({ id: 'abc-123', directory: '/repo/alpha' })
-  expect(spec.argv).toEqual(['copilot', '-C', '/repo/alpha', '--resume=abc-123'])
-  expect(spec.survivesDetach).toBe(false)
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', 'secret')
+  try {
+    const spec = harness().backend.attach({ id: 'abc-123', directory: '/repo/alpha' })
+    expect(spec.argv).toEqual(['copilot', '-C', '/repo/alpha', '--resume=abc-123'])
+    // #50: the attached copilot never sees the opencode server password.
+    expect(spec.env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
+    expect(spec.env.PATH).toBe(process.env.PATH)
+    expect(spec.survivesDetach).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 test("listSessions reads the directory's sessions off disk", async () => {
