@@ -17,14 +17,15 @@ import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
 import { assertSessionId } from '../session-id.ts'
 
 // Measured, not aspirational — each `false` is a thing the CLI cannot do, not a thing left unbuilt.
-// No respondPermission()/respondQuestion() is the load-bearing absence: a headless run that lacks a
-// permission fails the tool with `code: "denied"`, tells nobody, and still exits 0. There is no
-// request to surface and no channel to answer it on, so a roster offering to approve something
-// would be lying. No fork() (no fork/branch/clone anywhere in `copilot --help`), listMessages() (the
-// transcript is a file in copilot's state dir, not a wire API peek can fetch) or shell() either.
+// `questions` is the load-bearing one: a headless run that lacks a permission fails the tool with
+// `code: "denied"`, tells nobody, and still exits 0. There is no request to surface and no channel
+// to answer it on, so a roster offering to approve something would be lying. No fork() (no
+// fork/branch/clone anywhere in `copilot --help`), listMessages() (the transcript is a file in
+// copilot's state dir, not a wire API peek can fetch) or shell() either.
 const CAPABILITIES = {
   rename: false, // -n/--name titles a session at creation; nothing renames one after
   delete: false, // the CLI has no surface for removing a stored session
+  questions: false, // headless denial is silent and unanswerable
 } as const
 
 // How often events() re-reads the sessions in a directory. Every tick is a directory listing and a
@@ -300,7 +301,7 @@ export function createCopilotBackend({
     attach: ({ id, directory }) => {
       assertSessionId(id)
       if (busy(id)) throw new Error(STILL_WORKING)
-      return { argv: ['copilot', '-C', directory, `--resume=${id}`], env: childEnv(), survivesDetach: false }
+      return ['copilot', '-C', directory, `--resume=${id}`]
     },
 
     async abort(id) {

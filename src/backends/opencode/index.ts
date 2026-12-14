@@ -2,7 +2,7 @@
 // OpencodeClient and `opencode attach` argv, and nothing more. Listing, dispatch and live events are
 // not here (#187): the roster runs those over the client and the shared event stream directly
 // (use-discovery, use-dispatch), so adapter copies of them only ever ran in tests and drifted.
-import type { Backend, ServerRef, SessionRef } from '../../types.ts'
+import type { Backend, ServerRef } from '../../types.ts'
 import { authHeader, knownOpencodeApi, type RosterClient } from './client.ts'
 import { ownershipKnown } from './request.ts'
 import { assertSessionId } from '../session-id.ts'
@@ -10,10 +10,12 @@ import { isAbsolute } from 'node:path'
 
 // opencode is the server-backed family, so every flag is true — which is exactly why the flags could
 // not be inferred from it. It is the parity baseline the process-backed backends are measured
-// against, not the default.
-const OPENCODE_CAPABILITIES = {
+// against, not the default. Exported because it doubles as the fallback capability set where a
+// row's backend cannot be resolved (use-peek.ts's `capabilitiesOf` default).
+export const OPENCODE_CAPABILITIES = {
   rename: true, // PATCH /session/:id
   delete: true, // DELETE /session/:id
+  questions: true, // GET /question + /permission, answerable from the roster
 } as const
 
 // The client is passed in rather than built here: fleetview already holds one per server for the
@@ -37,20 +39,9 @@ export function createOpencodeBackend({ server, client }: { server: ServerRef; c
     fork: (id, directory) => client.forkSession(id, directory),
     listMessages: (id, directory) => client.listMessages(id, directory),
     shell: (id, command, directory) => client.runShell(id, command, directory),
-    // GET /question + /permission ids, answered on the same server that listed them.
-    respondPermission: (requestID, reply, directory) => client.respondPermission(requestID, reply, directory),
-    respondQuestion: (requestID, answers, directory) => client.respondQuestion(requestID, answers, directory),
-    // The attach client authenticates with the server password, so it gets the full env; the
-    // session lives on the server, so leaving the client loses nothing.
-    attach: (session) => ({ argv: attachArgv(session), env: process.env, survivesDetach: true }),
-    abort: (id, directory) => client.abortSession(id, directory),
-    rename: (id, title, directory) => client.renameSession(id, title, directory),
-    delete: (id, directory) => client.deleteSession(id, directory),
-  }
-  // 2.x has no `attach`: its TUI takes the server as a flag and the directory as an argument, and
-  // reads the password from the environment (OPENCODE_PASSWORD, else OPENCODE_SERVER_PASSWORD).
-  function attachArgv({ id, directory }: SessionRef) {
-    return serverApi() === 2
+    // 2.x has no `attach`: its TUI takes the server as a flag and the directory as an argument, and
+    // reads the password from the environment (OPENCODE_PASSWORD, else OPENCODE_SERVER_PASSWORD).
+    attach: ({ id, directory }) => serverApi() === 2
       ? ['opencode', '--server', url, '-s', assertSessionId(id), absoluteDirectory(directory)]
       : [
       'opencode',
@@ -65,7 +56,10 @@ export function createOpencodeBackend({ server, client }: { server: ServerRef; c
       // held to the same absolute-path check as 2.x's bare argument.
       '--dir',
       absoluteDirectory(directory),
-    ]
+    ],
+    abort: (id, directory) => client.abortSession(id, directory),
+    rename: (id, title, directory) => client.renameSession(id, title, directory),
+    delete: (id, directory) => client.deleteSession(id, directory),
   }
 }
 

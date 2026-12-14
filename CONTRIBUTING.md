@@ -58,11 +58,10 @@ diff. The previews are byte-deterministic (fixed clock, `FORCE_COLOR`,
 ## Adding a backend
 
 fleetview drives more than opencode through a `Backend` adapter
-(`src/backends/`). A backend implements `prompt` / `attach` (returns
-`{argv, env, survivesDetach}`) / `abort` / `rename` / `delete`, a
-`capabilities` object so the UI degrades honestly where a backend can't do
-something (rename, delete), and optionally `fork` / `listMessages` / `shell` /
-`respondPermission` / `respondQuestion`, whose absence the UI reports. A
+(`src/backends/`). A backend implements `prompt` / `attach` (returns argv) /
+`abort` / `rename` / `delete`, a `capabilities` object so the UI degrades
+honestly where a backend can't do something (rename, questions, delete), and
+optionally `fork` / `listMessages` / `shell`, whose absence the UI reports. A
 process-backed one (claude/copilot: headless CLI runs whose state is inferred
 from a parsed stream) also implements `listSessions` / `dispatch` / `events` and
 its normalisers; opencode, the server-backed one, does those over its own client

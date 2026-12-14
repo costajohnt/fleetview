@@ -3,9 +3,10 @@ import { useInput } from 'ink'
 import { EMPTY, atEnd, backspaceAt, deleteForwardAt, insertAt, motionOf, move, type TextCursor } from './text-cursor.ts'
 import { parseMouseEvents } from './ui/mouse.ts'
 import { questionOptions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
+import { OPENCODE_CAPABILITIES } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { STILL_WORKING } from './backends/ps.ts'
-import type { AttachTarget, Backend, OpencodeMessage, SeedChain } from './types.ts'
+import type { AttachTarget, Backend, BackendCapabilities, OpencodeMessage, SeedChain } from './types.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 import type { RosterLine, RosterSession } from './ui/view-types.ts'
@@ -31,9 +32,12 @@ export function usePeek({
   serverReady,
   attached,
   // Per-row backend wiring from App. `backendFor` resolves a row's adapter — opencode's included
-  // (H2): the transcript, `!` and answer paths below ask whether it has listMessages/shell/
-  // respondPermission/respondQuestion (#261), and only the saved-reply queue branches on its name.
+  // (H2): the transcript and `!` paths below ask whether it has listMessages/shell, and only the
+  // saved-reply queue branches on its name;
+  // `capabilitiesOf` is the only thing allowed to decide whether an answer key does anything, and
+  // falls back to opencode's flags for a row whose backend cannot be resolved.
   backendFor,
+  capabilitiesOf = () => OPENCODE_CAPABILITIES,
   // #253: written by Peek on each render. Until it names this request as fully shown, y/a refuse.
   permissionFit = { current: { fits: false, always: false } },
 }: {
@@ -50,6 +54,7 @@ export function usePeek({
   serverReady: boolean
   attached: boolean
   backendFor: (row: RosterSession) => Backend
+  capabilitiesOf?: (row: RosterSession) => BackendCapabilities
   permissionFit?: { current: PermissionFit }
 }) {
   // "Undeliverable replies are saved and sent when the session's process starts again." Keyed by
@@ -203,10 +208,9 @@ export function usePeek({
   // Picks option N of the oldest pending question. The reply body is one answer array per
   // question, each holding the chosen labels, so a single choice is [[label]].
   const answerQuestion = async (index: number, row: RosterSession) => {
-    // No respondQuestion: there is no channel to deliver the answer on, so clearing the banner
-    // locally would be a lie the next poll would immediately contradict.
-    const respond = backendFor(row).respondQuestion
-    if (!respond) {
+    // Capability gate: there is no channel to deliver the answer on, so clearing the banner locally
+    // would be a lie the next poll would immediately contradict.
+    if (!capabilitiesOf(row).questions) {
       return setPeekError({ id: row.id, message: 'this backend has no way to take an answer — → to attach' })
     }
     const request = peekPendingQuestions[0]
@@ -216,7 +220,7 @@ export function usePeek({
     // Optimistic, matching the permission path: clear locally so the banner goes immediately.
     store.apply(row.projectKey, { type: 'question.replied', properties: { sessionID: row.id, requestID: request.id } })
     try {
-      await respond(request.id, [[option.label]], row.projectKey)
+      await client.respondQuestion(request.id, [[option.label]], row.projectKey)
     } catch {
       setPeekError({ id: row.id, message: "couldn't answer question" })
       const reconcile = reconcileRef.current?.(row.projectKey) ?? Promise.resolve({ questions: false })
@@ -308,8 +312,7 @@ export function usePeek({
         const payload = peekPending[0] // oldest first
         // Same gate as answerQuestion: a backend whose denials are reported after the fact has
         // nothing listening for y/a/d, so the key says why instead of pretending.
-        const respond = backendFor(peekTarget).respondPermission
-        if (!respond) {
+        if (!capabilitiesOf(peekTarget).questions) {
           return setPeekError({ id: peekTarget.id, message: 'this backend has no way to take an answer — → to attach' })
         }
         // #253: peek could not show the whole request (or, for `a`, what it saves), so it only takes
@@ -325,7 +328,8 @@ export function usePeek({
           type: 'permission.replied',
           properties: { sessionID: peekTarget.id, requestID: payload.id, reply },
         })
-        respond(payload.id, reply, peekTarget.projectKey)
+        client
+          .respondPermission(payload.id, reply, peekTarget.projectKey)
           .catch(() => {
             setPeekError({ id: peekTarget.id, message: "couldn't answer permission" })
             // I1: a failed respond can mean the request never landed (server unreachable — the

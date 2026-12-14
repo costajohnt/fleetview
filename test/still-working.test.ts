@@ -67,7 +67,7 @@ test('claude refuses to attach while the recorded run is alive, and allows it on
   const { id } = await b.dispatch({ prompt: 'go', directory: '/repo/alpha' })
   expect(() => b.attach({ id, directory: '/repo/alpha' })).toThrow(STILL_WORKING)
   alive = false
-  expect(b.attach({ id, directory: '/repo/alpha' }).argv).toEqual(['claude', '--resume', id])
+  expect(b.attach({ id, directory: '/repo/alpha' })).toEqual(['claude', '--resume', id])
 })
 
 test('copilot refuses to attach while its own run or another lock holder is alive', async () => {
@@ -83,7 +83,7 @@ test('copilot refuses to attach while its own run or another lock holder is aliv
   await b.dispatch({ prompt: 'go', directory: '/repo/alpha' })
   expect(() => b.attach({ id: 'session-1', directory: '/repo/alpha' })).toThrow(STILL_WORKING)
   alive = false
-  expect(b.attach({ id: 'session-1', directory: '/repo/alpha' }).argv).toEqual(['copilot', '-C', '/repo/alpha', '--resume=session-1'])
+  expect(b.attach({ id: 'session-1', directory: '/repo/alpha' })).toEqual(['copilot', '-C', '/repo/alpha', '--resume=session-1'])
   mkdirSync(join(stateDir, 'other-1'), { recursive: true })
   writeFileSync(join(stateDir, 'other-1', 'inuse.777.lock'), '777')
   expect(() => b.attach({ id: 'other-1', directory: '/repo/alpha' })).toThrow(STILL_WORKING)

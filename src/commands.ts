@@ -8,7 +8,7 @@ import { resolve } from 'node:path'
 import { OpencodeClient } from './backends/opencode/client.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
-import { loadServer } from './registry.ts'
+import { loadServer, childEnv } from './registry.ts'
 import { withFileLock } from './paths.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
@@ -24,7 +24,7 @@ import { applyProcessListing, seedDirectory, streamProcessBackend } from './seed
 import type { ParsedArgs } from './cli-args.ts'
 import { isListedSession, isRecord } from './types.ts'
 import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
-import type { AttachSpec, Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
+import type { Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { RosterSession as RosterMember } from './roster-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
@@ -900,7 +900,7 @@ export async function runAttach(args: ParsedArgs, deps: SessionCommandDeps) {
   const d = withDefaults(deps)
   const found = await findSession(args.id, { ...d, cwd: args.cwd })
   if (!found) return
-  let spelled: AttachSpec
+  let spelled: string[]
   try {
     spelled = adapterFor(found, d.backends).attach({ id: found.id, directory: found.worktree })
   } catch (e) {
@@ -909,12 +909,12 @@ export async function runAttach(args: ParsedArgs, deps: SessionCommandDeps) {
     d.setExitCode(1)
     return
   }
-  const [command, ...argv] = spelled.argv
+  const [command, ...argv] = spelled
   // cwd is the session's worktree: a process-backed resume (`claude --resume <id>`) is cwd-scoped
   // and fails "No conversation found" from fleetview's own directory. Harmless for opencode, which
-  // carries the directory in its argv. The env is the backend's (#261): only opencode's attach gets
-  // the server password (it authenticates with it).
-  const result = d.spawnSyncImpl(command, argv, { stdio: 'inherit', cwd: found.worktree, env: spelled.env })
+  // carries the directory in its argv. The env follows attachLoop's rule: only opencode's attach
+  // gets the server password (it authenticates with it); a process-backed child gets childEnv().
+  const result = d.spawnSyncImpl(command, argv, { stdio: 'inherit', cwd: found.worktree, env: found.opencode ? process.env : childEnv() })
   if (result.error) {
     d.error(`couldn't launch ${found.backend}: ${result.error.message}`)
     d.setExitCode(1)

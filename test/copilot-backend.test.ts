@@ -56,8 +56,8 @@ function writeSession(stateDir: string, id: string, cwd: string, { pid, events }
 test("copilot declares what it cannot do rather than inheriting opencode's answers", () => {
   const { backend } = harness()
   expect(backend.name).toBe('copilot')
-  expect(backend.capabilities).toEqual({ rename: false, delete: false })
-  expect([backend.fork, backend.listMessages, backend.shell, backend.respondPermission, backend.respondQuestion]).toEqual([undefined, undefined, undefined, undefined, undefined])
+  expect(backend.capabilities).toEqual({ rename: false, delete: false, questions: false })
+  expect([backend.fork, backend.listMessages, backend.shell]).toEqual([undefined, undefined, undefined])
 })
 
 // The id is minted, not read back: in JSON mode copilot only announces it on the final `result`
@@ -156,9 +156,7 @@ test('prompt resumes the session in place', async () => {
 // -C is applied as a chdir before anything else; the pty host's cwd is fleetview's, not the
 // session's, so without it a resume lands in the wrong repository.
 test('attach argv resumes the session in its own directory', () => {
-  const spec = harness().backend.attach({ id: 'abc-123', directory: '/repo/alpha' })
-  expect(spec.argv).toEqual(['copilot', '-C', '/repo/alpha', '--resume=abc-123'])
-  expect(spec.survivesDetach).toBe(false)
+  expect(harness().backend.attach({ id: 'abc-123', directory: '/repo/alpha' })).toEqual(['copilot', '-C', '/repo/alpha', '--resume=abc-123'])
 })
 
 test("listSessions reads the directory's sessions off disk", async () => {

@@ -232,21 +232,12 @@ export type ServerRef = {
 
 // What a backend can actually do, so the UI can degrade honestly instead of offering a key that
 // silently does nothing. Every flag is required — a new backend has to state its answer rather than
-// inherit opencode's by omission. Fork, a readable transcript, shell and answering are optional
-// Backend methods instead of flags (#187, #261).
+// inherit opencode's by omission. Fork, a readable transcript and shell are optional Backend methods
+// instead of flags (#187).
 export type BackendCapabilities = {
   rename: boolean
   delete: boolean // the CLI can remove a stored session; false means ^x^x can only stop, not delete
-}
-
-// How to hand the terminal to a session (#261). `env` is the child's whole environment: opencode's
-// attach authenticates with the server password, a process-backed resume must not inherit it.
-// `survivesDetach`: the session keeps running when the attached client goes away (opencode's lives
-// on the server), so a detach mid-turn loses nothing and a clean exit counts as backgrounding.
-export type AttachSpec = {
-  argv: string[]
-  env: NodeJS.ProcessEnv
-  survivesDetach: boolean
+  questions: boolean // server-side questions/permissions fleetview can answer from the roster
 }
 
 // Where a session lives. `directory` is the project/worktree every opencode call is scoped by
@@ -296,7 +287,7 @@ export type Backend = {
   prompt(id: string, text: string, directory: string): Promise<unknown>
   // argv, command included — `opencode attach …` and `claude --resume …` don't share a program, so
   // handing back only the arguments would leave the caller deciding what to run.
-  attach(session: SessionRef): AttachSpec
+  attach(session: SessionRef): string[]
   abort(id: string, directory: string): Promise<unknown>
   rename(id: string, title: string, directory: string): Promise<unknown>
   delete(id: string, directory: string): Promise<unknown>
@@ -306,10 +297,6 @@ export type Backend = {
   fork?(id: string, directory: string): Promise<{ id: string }>
   listMessages?(id: string, directory: string): Promise<OpencodeMessage[]>
   shell?(id: string, command: string, directory: string): Promise<unknown>
-  // Answering a pending permission or question, by the backend's own request id. Absent means the
-  // backend has no channel to deliver an answer on (a headless run's denials are after the fact).
-  respondPermission?(requestID: string, reply: 'once' | 'always' | 'reject', directory: string): Promise<unknown>
-  respondQuestion?(requestID: string, answers: unknown, directory: string): Promise<unknown>
 }
 
 // The process-backed family (claude, copilot): no server, so the roster lists, dispatches and

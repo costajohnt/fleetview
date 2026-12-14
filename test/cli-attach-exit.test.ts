@@ -10,10 +10,7 @@ vi.mock('../src/pty-host.ts', async (orig) => ({ ...(await (orig() as Promise<ob
 const { attachLoop } = await import('../src/cli.ts')
 
 const out = () => ({ close: vi.fn(), open: vi.fn(), write: vi.fn() })
-const opencodeEnv = { OPENCODE_SERVER_PASSWORD: 'secret' }
-const claudeEnv = { PATH: '/usr/bin' }
-const backends = { opencode: { attach: ({ id }: any) => ({ argv: ['opencode', 'attach', 'url', '-s', id], env: opencodeEnv, survivesDetach: true }) } } as any
-const claudeBackends = { claude: { attach: ({ id }: any) => ({ argv: ['claude', '--resume', id], env: claudeEnv, survivesDetach: false }) } } as any
+const backends = { opencode: { attach: ({ id }: any) => ['opencode', 'attach', 'url', '-s', id] } } as any
 
 // The recommended `app_exit: left` opencode keybind ends the attach CLIENT — fleetview sees a
 // clean 'exit', not a detach chord — while the session keeps running on the server. That is
@@ -35,6 +32,7 @@ test('a failing opencode attach exit is not reported as backgrounded', async () 
 // background" would be a false claim there, so only the chord detach reports it for them.
 test('a clean claude attach exit is not reported as backgrounded', async () => {
   attachPty.mockResolvedValueOnce({ type: 'exit', exitCode: 0, drewNothing: false, ms: 60_000 })
+  const claudeBackends = { claude: { attach: ({ id }: any) => ['claude', '--resume', id] } } as any
   const result = await attachLoop({ backend: 'claude', sessionId: 'c1', worktree: '/repo/alpha' }, out(), null, claudeBackends)
   expect((result as any)?.detached).toBeUndefined()
 })
@@ -63,23 +61,37 @@ test('resuming from an attachment reopens the gate, drops Ink’s frame memory, 
   expect(order).toEqual(['open', 'clear', 'write'])
 })
 
-// #50/#261: the env and the busy-detach guard come from the backend's attach spec, not from the
-// backend's name, so a fourth backend states them rather than inheriting opencode's or claude's.
-// (Which env each real backend hands back is pinned in its own adapter test.)
+// #50: an attached `claude --resume` runs the same session on the same attacker-influenced history
+// with the same tool access as a dispatch, so it gets the same scoped env — no opencode server
+// password, and none of this process's Claude Code session markers, which silently turn transcript
+// saving off in the child (the very transcript fleetview's claude backend reads).
 test('a process-backed attach gets the scoped child env, and opencode keeps the password', async () => {
-  attachPty.mockResolvedValueOnce({ type: 'exit', exitCode: 0, drewNothing: false, ms: 100 })
-  await attachLoop({ backend: 'claude', sessionId: 'c1', worktree: '/repo/alpha' }, out(), null, claudeBackends)
-  expect(attachPty.mock.calls.at(-1)![0]).toMatchObject({ env: claudeEnv, busyDetachGuard: true })
+  // Save-and-restore, not delete: on a machine where any of these is genuinely set, deleting them
+  // in cleanup would leak into every later test in this worker.
+  const saved = ['OPENCODE_SERVER_PASSWORD', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CONFIG_DIR'].map(
+    (key) => [key, process.env[key]] as const,
+  )
+  process.env.OPENCODE_SERVER_PASSWORD = 'secret'
+  process.env.CLAUDE_CODE_CHILD_SESSION = '1'
+  process.env.CLAUDE_CONFIG_DIR = '/home/u/.config/claude'
+  try {
+    attachPty.mockResolvedValueOnce({ type: 'exit', exitCode: 0, drewNothing: false, ms: 100 })
+    const claudeBackends = { claude: { attach: ({ id }: any) => ['claude', '--resume', id] } } as any
+    await attachLoop({ backend: 'claude', sessionId: 'c1', worktree: '/repo/alpha' }, out(), null, claudeBackends)
+    const scoped = attachPty.mock.calls.at(-1)![0].env
+    expect(scoped.OPENCODE_SERVER_PASSWORD).toBeUndefined()
+    expect(scoped.CLAUDE_CODE_CHILD_SESSION).toBeUndefined()
+    expect(scoped.CLAUDE_CONFIG_DIR).toBe('/home/u/.config/claude') // legitimate config, not a marker
 
-  attachPty.mockResolvedValueOnce({ type: 'exit', exitCode: 0, drewNothing: false, ms: 100 })
-  await attachLoop({ backend: 'opencode', sessionId: 's1', worktree: '/repo/alpha' }, out(), null, backends)
-  expect(attachPty.mock.calls.at(-1)![0]).toMatchObject({ env: opencodeEnv, busyDetachGuard: false })
-})
-
-// The clean-exit-is-backgrounding rule follows survivesDetach, whatever the backend is called.
-test('a clean exit of any backend whose session survives detach is reported as backgrounded', async () => {
-  attachPty.mockResolvedValueOnce({ type: 'exit', exitCode: 0, drewNothing: false, ms: 60_000 })
-  const fourth = { fourth: { attach: ({ id }: any) => ({ argv: ['fourth', id], env: {}, survivesDetach: true }) } } as any
-  const result = await attachLoop({ backend: 'fourth', sessionId: 'f1', worktree: '/repo/alpha' }, out(), null, fourth)
-  expect(result).toEqual({ detached: true, sessionId: 'f1', worktree: '/repo/alpha', backend: 'fourth' })
+    // `opencode attach` authenticates with that password: stripping it there would break the attach
+    // this is meant to protect.
+    attachPty.mockResolvedValueOnce({ type: 'exit', exitCode: 0, drewNothing: false, ms: 100 })
+    await attachLoop({ backend: 'opencode', sessionId: 's1', worktree: '/repo/alpha' }, out(), null, backends)
+    expect(attachPty.mock.calls.at(-1)![0].env.OPENCODE_SERVER_PASSWORD).toBe('secret')
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })

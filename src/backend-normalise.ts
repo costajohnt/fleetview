@@ -84,7 +84,7 @@ function statusEvents(sessionID: string, status: string, error: string | undefin
       idle,
       // A synthetic permission, not a real one: the run is over and there is nothing on the wire to
       // answer. It exists so the row lands in `needs input` — which is the truth, a person has to
-      // attach and approve — and the backend having no respondPermission is what stops
+      // attach and approve — and the capability gate (capabilities.questions false) is what stops
       // the roster offering to answer it from here. Keyed per session so a second denied run
       // replaces the entry rather than stacking a second identical banner.
       {

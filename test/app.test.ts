@@ -3749,7 +3749,7 @@ function fakeBackend(name: string, capabilities: any = {}, sessions: any[] = [])
   const captured: any = { handlers: null, stop: vi.fn() }
   return {
     name,
-    capabilities: { rename: false, delete: false, ...capabilities },
+    capabilities: { rename: false, delete: false, questions: false, ...capabilities },
     captured,
     listSessions: vi.fn(async () => sessions),
     dispatch: vi.fn(async ({ directory }: any) => ({ id: `${name}-9`, directory })),
@@ -3758,7 +3758,7 @@ function fakeBackend(name: string, capabilities: any = {}, sessions: any[] = [])
       captured.handlers = handlers
       return { done: Promise.resolve(), stop: captured.stop }
     }),
-    attach: ({ id }: any) => ({ argv: [name, '--resume', id], env: {}, survivesDetach: false }),
+    attach: ({ id }: any) => [name, '--resume', id],
     abort: vi.fn(async () => ({ aborted: true })),
     rename: vi.fn(async () => {
       throw new Error(`${name} cannot rename`)
@@ -3944,30 +3944,6 @@ test('a claude row restored from the roster survives the opencode status sweep',
   await waitFor(() => lastFrame().includes('1 working')) // the header count, not the group legend
   await new Promise((r) => setTimeout(r, 120)) // several poll ticks, each sweeping /x/alpha
   expect(lastFrame()).toContain('1 working')
-})
-
-// #261: answering goes through the row's own adapter, so a backend that implements
-// respondPermission gets the answer by its own request id, and the opencode client never sees it.
-test('peek answers a permission through the owning backend, never the opencode client', async () => {
-  const deps = makeDeps()
-  const fourth: any = { ...fakeBackend('fourth', {}, [claudeRow('f1', 'fourth work')]), respondPermission: vi.fn(async () => ({})) }
-  const { stdin, lastFrame } = render(
-    React.createElement(App, {
-      ...deps,
-      onAction: vi.fn(),
-      backends: { opencode: opencodeStub(deps), fourth },
-      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'f1', addedAt: 1, backend: 'fourth' }], collapsed: [] },
-    }),
-  )
-  await waitFor(() => lastFrame().includes('fourth work'))
-  fourth.captured.handlers.onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 'f1', id: 'pf', permission: 'bash' } })
-  await tick()
-  stdin.write(' ')
-  await waitFor(() => lastFrame().includes('⚠ permission'))
-  stdin.write('d')
-  await waitFor(() => fourth.respondPermission.mock.calls.length > 0)
-  expect(fourth.respondPermission).toHaveBeenCalledWith('pf', 'reject', '/x/alpha')
-  expect(deps.client.respondPermission).not.toHaveBeenCalled()
 })
 
 test('rows carry a backend tag only once a second backend has sessions', async () => {
