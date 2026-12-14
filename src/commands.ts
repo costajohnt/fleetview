@@ -366,6 +366,11 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
   if (!found) return
   if (!found.opencode) return opencodeOnly(found, 'answered', d)
   const { client } = found.opencode
+  // Answers go through the session's adapter (#322), the route peek takes; the pending lists below
+  // are still opencode's GETs, which is why a session without a connection was refused above.
+  // Cast: the deps narrow the client to what this command reads, and the adapter only forwards the
+  // respond calls to it.
+  const backend = adapterFor(found as Parameters<typeof adapterFor>[0], d.backends)
   const session = { id: found.id }
   const { worktree } = found
   const reply = args.reply!
@@ -423,7 +428,8 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
     }
     const decision = reply === 'y' ? 'once' : reply === 'a' ? 'always' : 'reject'
     try {
-      await client.respondPermission(permission.id, decision, worktree)
+      if (!backend.respondPermission) throw new Error(`${backend.name} has no way to take an answer`)
+      await backend.respondPermission(permission.id, decision, worktree)
     } catch (e) {
       error(`couldn't answer permission on ${session.id}: ${stripControl(e instanceof Error ? e.message : String(e))}`)
       setExitCode(1)
@@ -454,7 +460,8 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
     }
     try {
       // One answer array per question, each holding the chosen labels — a single choice is [[label]].
-      await client.respondQuestion(question.id, [[option.label]], worktree)
+      if (!backend.respondQuestion) throw new Error(`${backend.name} has no way to take an answer`)
+      await backend.respondQuestion(question.id, [[option.label]], worktree)
     } catch (e) {
       error(`couldn't answer question on ${session.id}: ${stripControl(e instanceof Error ? e.message : String(e))}`)
       setExitCode(1)
