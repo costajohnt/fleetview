@@ -686,9 +686,13 @@ export function makeEnsureServer({
   // move between the service and another server is said once: it changes which sessions show.
   let lastService: ServerRef | null | undefined
   let forgetWarned = false
+  // The private server the last pass landed on. A pass that finds server.json gone recovers that
+  // one rather than the caller's default port, where it could spawn a second server (#279).
+  let lastOwn: ServerRef | undefined
   return async (saved: ServerRef, { mounted = false }: { mounted?: boolean } = {}) => {
     const service = await useService(mounted)
     if (service) {
+      lastOwn = undefined
       // 0.14.0 recorded the service as fleetview's own server. Kept, a pass that finds the service gone
       // would spawn a private server on the service's port. Matched on the address alone: the service
       // rotates its password on restart, and a verified service holds that port, so no live
@@ -705,7 +709,8 @@ export function makeEnsureServer({
       lastService = service
       return { ok: true, server: service }
     }
-    const r = await ensure(saved, false)
+    const r = await ensure(lastOwn && !loadServerImpl(serverFile) ? lastOwn : saved, false)
+    if (r.ok) lastOwn = r.server
     if (lastService && r.ok) {
       notice(`fleetview: could not use opencode's service on ${lastService.host}:${lastService.port}, so now using the opencode server on ${r.server.host}:${r.server.port}. Sessions started outside fleetview show as idle there until fleetview is back on the service, which it tries on every pass.`)
       lastService = null

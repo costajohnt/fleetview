@@ -1026,6 +1026,35 @@ test('a server-manager line that arrives while attached is shown on detach', asy
   }
 })
 
+// #279 item 5: recovery found a server on another port while attached; the remount waits for the
+// detach, and the roster seen in between must not call the server unreachable.
+test('a remount deferred by an attach runs after detach without an unreachable banner', async () => {
+  const deps = makeDeps()
+  let failing = false
+  deps.client.listProjects = vi.fn(() => (failing ? Promise.reject(new Error('down')) : Promise.resolve([project])))
+  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: true, server: { ...server, port: 4901 } }))
+  let detach: any
+  const onAction = vi.fn((a: any) => (a.type === 'enter' ? new Promise((r) => { detach = r }) : undefined))
+  const { lastFrame, stdin, unmount } = render(React.createElement(App, { ...deps, onAction, projectPollMs: 10 }))
+  let shown = false
+  const watch = setInterval(() => (shown ||= lastFrame().includes('unreachable')), 2)
+  try {
+    await waitFor(() => lastFrame().includes('fix tests'))
+    stdin.write('\r')
+    await waitFor(() => lastFrame() === '' && detach)
+    failing = true
+    await waitFor(() => deps.ensureServerImpl.mock.calls.length > 0)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(onAction).not.toHaveBeenCalledWith({ type: 'reconnect' }) // not while the pty owns the terminal
+    detach({ detached: true, sessionId: 's1', worktree: '/x/alpha' })
+    await waitFor(() => onAction.mock.calls.some((c: any) => c[0].type === 'reconnect'))
+    expect(shown).toBe(false)
+  } finally {
+    clearInterval(watch)
+    unmount()
+  }
+})
+
 test('errorText names the cause undici hides behind "fetch failed"', () => {
   expect(errorText(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))).toBe('fetch failed (ECONNREFUSED)')
   expect(errorText(new Error('plain'))).toBe('plain')
