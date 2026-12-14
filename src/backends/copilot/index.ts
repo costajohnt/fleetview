@@ -10,7 +10,7 @@ import type { ProcessBackend } from '../../types.ts'
 import { copilotNormaliser, normaliseCopilotSessions } from '../../backend-normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { foldEvents, initialRun, parseJsonlChunk, type CopilotStatus, type RunState } from './events.ts'
-import { listSessions, lockInfo, runningPid, sessionStateDir } from './sessions.ts'
+import { listSessions, listSessionsIn, lockInfo, runningPid, sessionStateDir } from './sessions.ts'
 import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
@@ -136,6 +136,7 @@ export function createCopilotBackend({
     name: 'copilot',
     capabilities: CAPABILITIES,
     listSessions: async (directory) => listSessions(directory, stateDir),
+    listSessionsIn: async (directories) => listSessionsIn(directories, stateDir),
 
     // fleetview mints the id rather than reading it back. In JSON mode copilot only announces the
     // session id on the run's final `result` line, so a dispatch that waited to learn it would block

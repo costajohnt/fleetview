@@ -2,7 +2,7 @@ import { test, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listSessions, parseWorkspace, runningPid } from '../src/backends/copilot/sessions.ts'
+import { listSessions, listSessionsIn, parseWorkspace, runningPid } from '../src/backends/copilot/sessions.ts'
 
 const workspaceFixture = readFileSync(join(import.meta.dirname, 'fixtures', 'copilot-workspace.yaml'), 'utf8')
 
@@ -20,6 +20,23 @@ function writeSession(stateDir: string, id: string, yaml: string, pid?: number) 
 
 const yaml = ({ id, cwd, name = 'a session', created = '2026-07-25T20:00:00.000Z', updated = '2026-07-25T20:01:00.000Z' }: { id: string; cwd: string; name?: string; created?: string; updated?: string }) =>
   `id: ${id}\ncwd: ${cwd}\nclient_name: github/cli\nname: '${name}'\nuser_named: false\nsummary_count: 0\ncreated_at: ${created}\nupdated_at: ${updated}\n`
+
+test('one scan fans the sessions out to every asked directory, keyed as asked (#252)', () => {
+  const stateDir = tmp()
+  const a = tmp()
+  const b = tmp()
+  writeSession(stateDir, 's-a1', yaml({ id: 's-a1', cwd: realpathSync(a), updated: '2026-07-25T20:01:00.000Z' }))
+  writeSession(stateDir, 's-a2', yaml({ id: 's-a2', cwd: a, updated: '2026-07-25T20:02:00.000Z' }))
+  writeSession(stateDir, 's-b', yaml({ id: 's-b', cwd: b }))
+  writeSession(stateDir, 's-x', yaml({ id: 's-x', cwd: '/elsewhere' }))
+  const byDir = listSessionsIn([a, b, '/nowhere'], stateDir)
+  expect(byDir.get(a)?.map((s) => s.id)).toEqual(['s-a2', 's-a1'])
+  expect(byDir.get(a)?.every((s) => s.directory === a)).toBe(true)
+  expect(byDir.get(b)?.map((s) => s.id)).toEqual(['s-b'])
+  expect(byDir.get('/nowhere')).toEqual([])
+  expect(listSessions(a, stateDir)).toEqual(byDir.get(a))
+  expect(listSessionsIn([a], join(stateDir, 'missing')).get(a)).toEqual([])
+})
 
 test('the recorded workspace.yaml parses to the fields the roster needs', () => {
   expect(parseWorkspace(workspaceFixture)).toEqual({
