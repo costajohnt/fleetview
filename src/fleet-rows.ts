@@ -28,11 +28,11 @@ export function fleetRows({
   rosterState: Roster
   projects: Project[]
   pullRequests: { byBranch: Map<string, PullRequest[]>; branches: Map<string, string> }
-  offlineProjects: Set<string>
+  offlineProjects: ReadonlySet<string>
   hasOpencode: boolean
   knownSandboxes: Map<string, string>
-  seededProjectKeys: Set<string>
-  knownWorktrees: Set<string>
+  seededProjectKeys: ReadonlySet<string>
+  knownWorktrees: ReadonlySet<string>
   projectsListed: boolean
 }) {
   const isMember = (worktree: string, id: string) => hasSession(rosterState, worktree, id)
@@ -113,7 +113,7 @@ export function fleetRows({
   // here means absence for the whole run, not one flaky poll.
   //
   // `knownWorktrees` closes the just-dispatched window: a worktree minted by `createWorktree` is
-  // handed to seedAndStream (streamProjectRef) BEFORE createSession, so it is in this set before the
+  // handed to seedAndStream (discovery.streamProject) BEFORE createSession, so it is in this set before the
   // membership it is about to gain exists — a session dispatched seconds ago can never satisfy this
   // arm, however far off the next projects poll is. An externally-added member (#44) is unioned in
   // *before* that tick's listProjects, so the listing that judges it always ran after it was known.

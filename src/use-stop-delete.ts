@@ -26,7 +26,7 @@ export function useStopDelete({
   unfoldedGroups,
   rosterRef,
   updateRoster,
-  setOfflineProjects,
+  setOffline,
   backendFor,
   capabilitiesOf,
   backendNameOf,
@@ -44,7 +44,7 @@ export function useStopDelete({
   unfoldedGroups: { projectKey: string; repoName: string; sessions: RosterSession[] }[]
   rosterRef: { current: Roster }
   updateRoster: (updater: (prev: Roster) => Roster) => void
-  setOfflineProjects: (updater: (s: Set<string>) => Set<string>) => void
+  setOffline: (worktree: string, offline: boolean) => void
   backendFor: (row: AttachTarget) => Backend
   capabilitiesOf: (row: AttachTarget) => BackendCapabilities
   backendNameOf: (row: AttachTarget) => string
@@ -154,7 +154,7 @@ export function useStopDelete({
         await removeWorktreeFor(row.projectKey, row.id, deletedInGroup)
       } catch {
         updateRoster((prev) => withMember(prev, row.projectKey, row.id, member))
-        setOfflineProjects((s) => new Set(s).add(row.projectKey))
+        setOffline(row.projectKey, true)
         flash('delete failed')
       }
     }
@@ -183,17 +183,13 @@ export function useStopDelete({
       try {
         await deleteRow(row)
         store.apply(row.projectKey, { type: 'session.deleted', properties: { info: { id: row.id } } })
-        setOfflineProjects((s) => {
-          const next = new Set(s)
-          next.delete(row.projectKey)
-          return next
-        })
+        setOffline(row.projectKey, false)
         await removeWorktreeFor(row.projectKey, row.id)
       } catch {
         // restore membership so the row reappears — otherwise a failed delete is visually
         // indistinguishable from a successful one (F2).
         updateRoster((prev) => withMember(prev, row.projectKey, row.id, member))
-        setOfflineProjects((s) => new Set(s).add(row.projectKey))
+        setOffline(row.projectKey, true)
         flash('delete failed')
       }
       return
@@ -242,16 +238,12 @@ export function useStopDelete({
       // a result the user never got. Remember the stop so the row says so — but only a stop that
       // interrupted a run (#176): a finished row keeps its result.
       if (abortStopped(wasRunning, result)) store.markStopped(row.projectKey, row.id)
-      setOfflineProjects((s) => {
-        const next = new Set(s)
-        next.delete(row.projectKey)
-        return next
-      })
+      setOffline(row.projectKey, false)
       report(`stopped "${row.title}"`)
     } catch {
       // Only opencode's failure says anything about the server: a claude or copilot signal refused
       // (EPERM) must not blank the opencode rows sharing the directory.
-      if (backendNameOf(row) === DEFAULT_BACKEND) setOfflineProjects((s) => new Set(s).add(row.projectKey))
+      if (backendNameOf(row) === DEFAULT_BACKEND) setOffline(row.projectKey, true)
       refuse(`couldn't stop "${row.title}"`)
     }
   }

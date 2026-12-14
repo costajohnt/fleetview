@@ -18,7 +18,7 @@ import { Help, helpLines, helpPage } from './ui/help.ts'
 import { Peek, type PermissionFit } from './ui/peek.ts'
 import { RenameInput } from './ui/rename-input.ts'
 import { usePeek } from './use-peek.ts'
-import { useDiscovery, RESYNC_MS } from './use-discovery.ts'
+import { createDiscovery, RESYNC_MS } from './use-discovery.ts'
 import { useDispatch } from './use-dispatch.ts'
 import { useRosterKeys, RESUME_QUIET_MS } from './use-roster-keys.ts'
 import { useSlashCommands } from './use-slash-commands.ts'
@@ -35,7 +35,7 @@ import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
 import { StatusBadge, usePulse } from './ui/status-badge.ts'
 import { asString, isRecord, isThenable } from './types.ts'
-import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, Project, PullRequest, SeedChain, ServerRef, StreamProject } from './types.ts'
+import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, PullRequest, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient, AgentInfo, CommandInfo, ProviderInfo } from './backends/opencode/client.ts'
@@ -267,18 +267,6 @@ export function App({
   // A selection request by identity, resolved against the live rows by the effect below.
   const [pendingSelect, setPendingSelect] = useState<{ id: string; projectKey: string } | null>(null)
   const [helpPageIndex, setHelpPageIndex] = useState(0)
-  const [offlineProjects, setOfflineProjects] = useState<Set<string>>(new Set())
-  // null while the server answers; otherwise why it does not, for the banner.
-  const [serverDown, setServerDownState] = useState<{ reason?: string } | null>(null)
-  const setServerDown = useCallback((down: boolean, reason?: string) => {
-    setServerDownState((prev) => (!down ? null : prev && (reason === undefined || reason === prev.reason) ? prev : { reason: reason ?? prev?.reason }))
-  }, [])
-  const [projects, setProjects] = useState<Project[]>([])
-  // Pull requests, keyed the way they are looked up: branch to pull requests, plus the branch each
-  // project directory is on. `reasons` maps repository directory to why THAT repository has no
-  // data, shown in peek rather than as a notice — scoped per repo so one repo's failure (e.g. no
-  // GitHub remote) never gets attributed to an unrelated repo that simply has no PRs.
-  const [pullRequests, setPullRequests] = useState<{ byBranch: Map<string, PullRequest[]>; branches: Map<string, string>; reasons: Map<string, string> }>({ byBranch: new Map(), branches: new Map(), reasons: new Map() })
   const [agents, setAgents] = useState<AgentInfo[]>([])
   const [commands, setCommands] = useState<CommandInfo[]>([])
   // null = whatever the server would pick. `/model <name>` overrides it for this run only, which
@@ -287,32 +275,48 @@ export function App({
   const [dispatchModel, setDispatchModel] = useState<ModelPair | null>(initialModel)
   const [providers, setProviders] = useState<ProviderInfo[]>([])
   const rerender = useCallback(() => force((n) => n + 1), [])
-  const seededProjectKeys = useRef(new Set<string>()) // worktrees that successfully listSessions'd this process lifetime
-  const knownWorktrees = useRef(new Set<string>()) // worktrees already handed to seedAndStream (new-vs-repeat gate for repoll)
-  // #43: set once a `client.listProjects()` round has completed successfully. It is the evidence
-  // the second ghost arm below needs — an unreachable server never completes one, so F1's offline
-  // protection survives untouched.
-  const projectsListed = useRef(false)
-  // State, not the ref above: it drives a render. False until discovery's first round has seeded
-  // what it found, so launch reads "loading sessions…" rather than an empty roster that looks final.
-  const [listed, setListed] = useState(false)
   const knownSandboxes = useRef(new Map<string, string>()) // every worktree ever listed in a project's `sandboxes` -> its repo (#22)
-  // onEvent below is captured once by the mount-only discovery effect, so it can't read fresh
+  // onEvent below is captured once by the discovery controller, so it can't read fresh
   // rosterState from a render closure — this ref is the escape hatch (F1).
-  const reconcileRef = useRef<SeedChain | null>(null) // set by the discovery effect; serializes seeds per worktree
-  // Also set by the discovery effect: makes the next poll tick re-sync every streaming project
-  // instead of waiting out resyncMs. Called when the user comes back to the roster from an attach,
-  // the moment they look at state the background pass has had up to resyncMs to leave stale.
-  const resyncNowRef = useRef<(() => void) | null>(null)
-  // Also set by the discovery effect. A worktree created during a dispatch is a brand-new project
-  // that nothing is streaming yet, and waiting for the next poll would leave the row static for up
-  // to the poll interval right when the user is watching it start.
-  const streamProjectRef = useRef<StreamProject | null>(null)
-  // Also set by the discovery effect: starts streaming a backend that wasn't active at launch, which
-  // is what an `@backend` dispatch needs before its new row can update.
-  const activateBackendRef = useRef<((name: string) => Promise<void>) | null>(null)
   const rosterRef = useRef(rosterState)
   useEffect(() => { rosterRef.current = rosterState }, [rosterState])
+  // Discovery, streaming and the project poll: a controller created once, started on mount (below,
+  // after usePeek) and stopped on unmount — see use-discovery.ts. App reads its snapshot the way it
+  // reads the session store, and dispatch and peek call its entry points directly.
+  // Its callbacks are created on the first render and only ever called after it, so the later
+  // declarations they name (`flushSavedReplies`, `updateRoster`) exist by then.
+  const [discovery] = useState(() =>
+    createDiscovery({
+      serverReady,
+      cwd,
+      client,
+      store,
+      seen,
+      server,
+      connectEventsImpl,
+      ensureServerImpl,
+      onAction,
+      exit,
+      projectPollMs,
+      prPollMs,
+      resyncMs,
+      initialBackend,
+      backendRegistry,
+      fetchPullRequestsImpl,
+      branchOfImpl,
+      persistRoster,
+      roster: () => rosterRef.current,
+      replaceRoster: (next) => {
+        rosterRef.current = next
+        setRosterState(next)
+      },
+      flushSavedReplies: () => flushSavedReplies.current(),
+      onSessionDeleted: (directory, id) => updateRoster((prev) => withoutMember(prev, directory, id)),
+      attachedRef,
+    }),
+  )
+  useEffect(() => discovery.subscribe(rerender), [discovery, rerender])
+  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, knownWorktrees, projectsListed, listed } = discovery.snapshot()
 
   useEffect(() => {
     if (!serverReady || !hasOpencode) return
@@ -360,7 +364,7 @@ export function App({
       timer = null
       try {
         const snapshot = store.snapshot()
-        const keys = [...seededProjectKeys.current]
+        const keys = [...discovery.snapshot().seededProjectKeys]
         const payload = JSON.stringify([snapshot, keys])
         if (payload === written) return
         skipped = persistSeen(snapshot, keys) === false
@@ -394,9 +398,9 @@ export function App({
     offlineProjects,
     hasOpencode,
     knownSandboxes: knownSandboxes.current,
-    seededProjectKeys: seededProjectKeys.current,
-    knownWorktrees: knownWorktrees.current,
-    projectsListed: projectsListed.current,
+    seededProjectKeys,
+    knownWorktrees,
+    projectsListed,
   })
 
   const browseGroupsWith = (cap: number) =>
@@ -753,7 +757,7 @@ export function App({
         setAttached(false)
         // Whatever happened in the attached session, the roster is about to be looked at: re-sync
         // on the next tick rather than whenever the 30s pass comes round.
-        resyncNowRef.current?.()
+        discovery.resyncNow()
         // A detach (not an exit) leaves a conversation running in the background: remember it,
         // select its row, and show the one-line notice above the list. The host reports which
         // session was current on detach — Alt+N may have switched away from `row`.
@@ -822,7 +826,7 @@ export function App({
     mode,
     setMode,
     rerender,
-    reconcileRef,
+    reconcileRef: { current: discovery.reconcile },
     serverReady,
     attached,
     permissionFit,
@@ -841,48 +845,11 @@ export function App({
     [peekTarget?.projectKey, peekParent, peekStatus],
   )
 
-  // Discovery, streaming and the project poll live in use-discovery.ts — see the header there.
-  // The refs declared above (`reconcileRef`, `streamProjectRef`, `activateBackendRef`) are the
-  // seam: the hook publishes its entry points through them, and the dispatch/peek paths call
-  // through the refs exactly as they always did. Called after usePeek because the poll flushes
-  // peek's saved-reply queue each tick.
-  useDiscovery({
-    serverReady,
-    cwd,
-    client,
-    store,
-    seen,
-    server,
-    connectEventsImpl,
-    ensureServerImpl,
-    onAction,
-    exit,
-    projectPollMs,
-    prPollMs,
-    resyncMs,
-    initialBackend,
-    backendRegistry,
-    fetchPullRequestsImpl,
-    branchOfImpl,
-    persistRoster,
-    rosterRef,
-    setRosterState,
-    seededProjectKeys,
-    knownWorktrees,
-    projectsListed,
-    reconcileRef,
-    resyncNowRef,
-    streamProjectRef,
-    activateBackendRef,
-    flushSavedReplies,
-    setOfflineProjects,
-    setServerDown,
-    setListed,
-    setProjects,
-    setPullRequests,
-    onSessionDeleted: (directory, id) => updateRoster((prev) => withoutMember(prev, directory, id)),
-    attachedRef,
-  })
+  // After usePeek, as the discovery effect always was: the first tick flushes peek's saved replies.
+  useEffect(() => {
+    discovery.start()
+    return () => discovery.stop()
+  }, [discovery])
 
   // Extracted from the deleted two-stage Launcher. The prompt is the whole interaction now:
   // "Type a prompt in the input at the bottom of agent view and press Enter to start a new
@@ -938,10 +905,7 @@ export function App({
     expandPastes,
     dispatchTarget,
     addMember: (worktree, id, extra) => updateRoster((prev) => withMember(prev, worktree, id, extra)),
-    seededProjectKeys,
-    setOfflineProjects,
-    streamProjectRef,
-    activateBackendRef,
+    discovery,
     dirExistsImpl,
     // Post-dispatch auto-select: the hook lands the selection on the row it just created (so
     // Enter attaches to it), by identity because the row may render a poll later.
@@ -1004,7 +968,7 @@ export function App({
     unfoldedGroups,
     rosterRef,
     updateRoster,
-    setOfflineProjects,
+    setOffline: discovery.setOffline,
     backendFor,
     capabilitiesOf,
     backendNameOf,
@@ -1147,15 +1111,11 @@ export function App({
           // only a backend whose adapter can rename ever reaches this call.
           await backendFor(target).rename(target.id, title, target.projectKey)
           store.apply(target.projectKey, { type: 'session.updated', properties: { info: { id: target.id, title } } })
-          setOfflineProjects((s) => {
-            const next = new Set(s)
-            next.delete(target.projectKey)
-            return next
-          })
+          discovery.setOffline(target.projectKey, false)
         } catch (e) {
           // Only an unreachable server makes the project "(offline)"; a server that answered with
           // an HTTP refusal is plainly online, and the rename just didn't happen.
-          if (!(isRecord(e) && typeof e.status === 'number')) setOfflineProjects((s) => new Set(s).add(target.projectKey))
+          if (!(isRecord(e) && typeof e.status === 'number')) discovery.setOffline(target.projectKey, true)
           flash("couldn't rename")
         } finally {
           setTarget(null)
