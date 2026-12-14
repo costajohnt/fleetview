@@ -393,7 +393,9 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
   }
 }
 
-async function rosterLoop(
+// Exported, with `renderImpl` / `attachImpl`, so tests can pin the attach guard and the reconnect
+// loop (#251): the real UI never reaches the guard, and a reconnect needs a live server.
+export async function rosterLoop(
   args: ParsedArgs,
   {
     rosterFile,
@@ -402,7 +404,18 @@ async function rosterLoop(
     launch = {},
     first,
     notices,
-  }: { rosterFile: string; ensureServer: EnsureServer; serverFile: string; launch?: Launch; first?: Awaited<ReturnType<EnsureServer>>; notices?: { show: ((message: string) => void) | null; queued: string[] } },
+    renderImpl = render,
+    attachImpl = attachLoop,
+  }: {
+    rosterFile: string
+    ensureServer: EnsureServer
+    serverFile: string
+    launch?: Launch
+    first?: Awaited<ReturnType<EnsureServer>>
+    notices?: { show: ((message: string) => void) | null; queued: string[] }
+    renderImpl?: typeof render
+    attachImpl?: typeof attachLoop
+  },
 ) {
   // `first` is runRoster's pre-alt-screen connect; every later iteration connects again here.
   let pending = first
@@ -437,7 +450,7 @@ async function rosterLoop(
     const action = await new Promise<AppAction>((settle) => {
       let attaching = false
       let inFlight: Promise<AttachOutcome | undefined> | null = null
-      const instance = render(
+      const instance = renderImpl(
         React.createElement(App, {
           server: r.server,
           client,
@@ -495,7 +508,7 @@ async function rosterLoop(
             // child is still running, so both would read the same keystrokes.
             if (attaching) return inFlight
             attaching = true
-            inFlight = attachLoop(a, out, instance, backends).finally(() => { attaching = false })
+            inFlight = attachImpl(a, out, instance, backends).finally(() => { attaching = false })
             return inFlight
           },
         }),
