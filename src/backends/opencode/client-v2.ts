@@ -8,7 +8,8 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
-import type { ListedSession, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, Project, QuestionAsked, Worktree } from '../../types.ts'
+import type { ListedSession, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, Project, QuestionAsked, StatusSnapshot, Worktree } from '../../types.ts'
+import type { RosterClient } from './client.ts'
 import { asString, isRecord } from '../../types.ts'
 import { opencodeRequest } from './request.ts'
 import { stateDir } from '../../paths.ts'
@@ -161,7 +162,7 @@ export const serverHome = () => {
   return dir
 }
 
-export class OpencodeV2Client {
+export class OpencodeV2Client implements RosterClient {
   baseUrl: string
   fetch: typeof fetch
   auth: Auth
@@ -234,14 +235,17 @@ export class OpencodeV2Client {
   // 2.x's active map is server-wide and says only "running"; the status seed upserts every id it
   // is given, so it is cut down to this directory's sessions. Absent means idle, as in 1.x.
   sessionStatus(directory?: string): Promise<Record<string, OpencodeSessionStatus> | null> {
-    return this.statusSnapshot()(directory)
+    return this.snapshotFn()(directory)
   }
 
   // Statuses for any number of directories off one fetch of the active map: the roster's poll asks
   // for every worktree at once, and the map is the same for all of them (#186). The map is fetched
   // on the first ask, so a caller that takes a seed watermark first still has it ahead of the GET.
   // `listed` is a listing of the directory the caller already holds, saving one per directory.
-  statusSnapshot() {
+  // Renamed from statusSnapshot to snapshotFn so the class can implement RosterClient, whose
+  // statusSnapshot() signature is async (Promise<StatusSnapshot | null>) rather than a synchronous
+  // function factory.
+  snapshotFn() {
     let active: Promise<unknown> | undefined
     return async (directory?: string, listed?: ListedSession[]): Promise<Record<string, OpencodeSessionStatus> | null> => {
       active ??= this.req('GET', '/api/session/active').then(unwrap)
@@ -255,6 +259,12 @@ export class OpencodeV2Client {
       for (const id of Object.keys(map)) if (!mine || mine.has(id)) out[id] = { type: 'busy' }
       return out
     }
+  }
+
+  // RosterClient interface: returns the snapshot function wrapped in a promise so the return type
+  // matches the interface's `statusSnapshot?(): Promise<StatusSnapshot | null>`.
+  async statusSnapshot(): Promise<StatusSnapshot | null> {
+    return this.snapshotFn()
   }
 
   async listPermissions(directory?: string) {
