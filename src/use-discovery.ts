@@ -5,7 +5,7 @@ import { sandboxParents, allProjectDirectories } from './worktree.ts'
 import { byBranch } from './pull-requests.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import { asNumber, asString, isRecord } from './types.ts'
-import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from './types.ts'
+import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, ProcessBackend, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
@@ -26,9 +26,12 @@ export const errorText = (e: unknown) => {
 // read: narrowed, and treated as "no timestamp" when it isn't the number it is meant to be.
 const projectUpdatedAt = (p: Project) => (isRecord(p.time) ? asNumber(p.time.updated) ?? 0 : 0)
 const sortProjects = (list: Project[]) => [...list].sort((a, b) => projectUpdatedAt(b) - projectUpdatedAt(a))
-const mergeProjects = (prev: Project[], fresh: Project[]) => {
+// `prev` itself when the merge changes nothing, so an idle tick does not re-render all of App (#252).
+// Compared as JSON: a project row is a plain wire record, and each tick parses a fresh copy.
+export const mergeProjects = (prev: Project[], fresh: Project[]) => {
   const freshKeys = new Set(fresh.map((p) => p.worktree))
-  return sortProjects([...fresh, ...prev.filter((p) => !freshKeys.has(p.worktree))])
+  const next = sortProjects([...fresh, ...prev.filter((p) => !freshKeys.has(p.worktree))])
+  return JSON.stringify(next) === JSON.stringify(prev) ? prev : next
 }
 
 // How often the projects already streaming are re-listed and re-reconciled. The stream is the live
@@ -344,16 +347,19 @@ export function useDiscovery({
     // what makes discovery keep up: a process-backed backend has no event for "a session you have
     // never seen exists", so the periodic listing is the only way one started outside fleetview —
     // or by a previous fleetview run — ever appears.
+    const connectBackend = (name: string, backend: ProcessBackend, worktree: string) => {
+      const key = `${name}:${worktree}`
+      if (backendConns.has(key)) return
+      const conn = streamProcessBackend(store, name, backend, worktree)
+      if (cancelled) conn.stop()
+      else backendConns.set(key, conn)
+    }
     const streamBackend = async (name: string, worktree: string) => {
       // opencode has its own path above: it lists over the client and streams through the shared mux.
       const backend = backendRegistry[name]
       if (!isProcessBackend(backend)) return
-      const key = `${name}:${worktree}`
-      if (!backendConns.has(key)) {
-        const conn = streamProcessBackend(store, name, backend, worktree)
-        if (cancelled) return conn.stop()
-        backendConns.set(key, conn)
-      }
+      connectBackend(name, backend, worktree)
+      if (cancelled) return
       try {
         const list = backend.normaliseSessions(await backend.listSessions(worktree))
         if (cancelled) return
@@ -361,6 +367,26 @@ export function useDiscovery({
       } catch {
         // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
         // here", and neither is worth flagging the project offline for.
+      }
+    }
+    // The tick's form: one scan of the backend's state for every directory, fanned out by directory
+    // (#252), where the backend can list many at once. Copilot's state is machine-wide files, so
+    // one scan per directory read every session on the machine N times every tick.
+    const streamBackendIn = async (name: string, dirs: string[]) => {
+      const backend = backendRegistry[name]
+      if (!isProcessBackend(backend)) return
+      if (!backend.listSessionsIn) {
+        await Promise.all(dirs.map((d) => streamBackend(name, d)))
+        return
+      }
+      for (const d of dirs) connectBackend(name, backend, d)
+      if (cancelled) return
+      try {
+        const byDir = await backend.listSessionsIn(dirs)
+        if (cancelled) return
+        for (const d of dirs) applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d) ?? []), seen)
+      } catch {
+        // As streamBackend: no CLI or no state directory is "no sessions here".
       }
     }
     // Published for the dispatch path: `@claude fix the tests` has to start streaming claude before
@@ -496,7 +522,7 @@ export function useDiscovery({
         // beyond opencode is active, which is the default.
         for (const name of activeBackends) {
           if (name === DEFAULT_BACKEND) continue
-          await Promise.all(fresh.map((p) => streamBackend(name, p.worktree)))
+          await streamBackendIn(name, fresh.map((p) => p.worktree))
         }
         // Re-reconcile the projects already streaming. Without this the only reconciliation paths
         // were first sight and a stream that dropped and came back — so a single lost
@@ -595,7 +621,7 @@ export function useDiscovery({
         const dirs = [...new Set([...(cwd ? [cwd] : []), ...rosterRef.current.sessions.map((m) => m.worktree), ...knownWorktrees.current])]
         for (const d of dirs) knownWorktrees.current.add(d)
         setProjects((prev) => mergeProjects(prev, dirs.map((worktree) => ({ id: worktree, worktree }))))
-        for (const name of activeBackends) await Promise.all(dirs.map((d) => streamBackend(name, d)))
+        for (const name of activeBackends) await streamBackendIn(name, dirs)
       } finally {
         if (!cancelled) setListed?.(true)
         polling = false

@@ -485,7 +485,10 @@ export function createStore() {
   // `seen` is the persisted seen.json watermark map (seen-store owns that shape); `list` is a
   // backend's session listing, already through its normaliser — opencode's rows arrive as they came
   // off GET /session, a process backend's as whatever backend-normalise made of them.
+  // Returns whether any record changed, so a listing identical to the last one (every process
+  // backend's poll, every tick) notifies nobody (#252).
   const upsertListing = (projectKey: string, list: ListedSession[], seen: SeenMap | undefined, retire: boolean) => {
+    let changed = false
     for (const s of list) {
       // "Subagents and teammates a session spawns aren't listed as separate rows." opencode
       // models those as child sessions with a parentID, and GET /session returns them alongside
@@ -493,7 +496,7 @@ export function createStore() {
       // with a row per subagent.
       if (s.parentID) {
         childIds.add(s.id)
-        sessions.delete(key(projectKey, s.id)) // prune one an event path already created
+        if (sessions.delete(key(projectKey, s.id))) changed = true // prune one an event path already created
         continue
       }
       const k = key(projectKey, s.id)
@@ -536,7 +539,7 @@ export function createStore() {
       // one signal `hasRun` and #53's `stopped` already retire on, and a session that ran again
       // and succeeded trips it, so the restored error can never outlive the failure it describes.
       const restoredError = prev || !persisted?.error || updatedAt > persisted.updated ? undefined : persisted.error
-      sessions.set(k, {
+      const next: SessionRecord = {
         projectKey,
         id: s.id,
         title: asString(s.title) ?? s.id,
@@ -582,15 +585,23 @@ export function createStore() {
         // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
         // (streamBackend re-lists every poll) would otherwise erase the tag the seeds check.
         origin: prev?.origin,
-      })
+      }
+      // Field by field, by identity: every Map above is carried from `prev`, so an unchanged row is
+      // one whose every field is the same value or the same object.
+      const prevFields: Record<string, unknown> | undefined = prev
+      const nextFields: Record<string, unknown> = next
+      const keys = Object.keys(next)
+      if (!prevFields || Object.keys(prevFields).length !== keys.length || keys.some((f) => !Object.is(prevFields[f], nextFields[f]))) changed = true
+      sessions.set(k, next)
     }
+    return changed
   }
 
   return {
-    // A refresh listing: upserts, never retires. Any number of callers, in any order.
+    // A refresh listing: upserts, never retires. Any number of callers, in any order. Notifies only
+    // when the listing changed a record: a process backend re-lists every tick (#252).
     setSessions(projectKey: string, list: ListedSession[], seen: SeenMap | undefined) {
-      upsertListing(projectKey, list, seen, false)
-      notify()
+      if (upsertListing(projectKey, list, seen, false)) notify()
     },
 
     // The authoritative listing: upserts, then deletes records that have vanished from it (a missed

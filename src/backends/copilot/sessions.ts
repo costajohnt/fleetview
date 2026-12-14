@@ -107,14 +107,20 @@ const resolved = (path: string) => {
 // Newest first. The roster sorts for itself, but an unsorted listing makes "which of these is the
 // one I just started" a guess in every test and every log line.
 export function listSessions(directory: string, stateDir = sessionStateDir()): CopilotSession[] {
+  return listSessionsIn([directory], stateDir).get(directory) ?? []
+}
+
+// Every directory in `directories` from one pass over the state directory, keyed by the directory
+// as passed (#252): each session's workspace.yaml is read once, however many directories ask.
+export function listSessionsIn(directories: string[], stateDir = sessionStateDir()): Map<string, CopilotSession[]> {
+  const out = new Map(directories.map((d) => [d, [] as CopilotSession[]]))
   let entries: string[]
   try {
     entries = readdirSync(stateDir)
   } catch {
-    return [] // copilot has never run on this machine; that is an empty roster, not an error
+    return out // copilot has never run on this machine; that is an empty roster, not an error
   }
-  const want = resolved(directory)
-  const sessions: CopilotSession[] = []
+  const wants = [...out.keys()].map((directory) => ({ directory, want: resolved(directory) }))
   for (const entry of entries) {
     const dir = join(stateDir, entry)
     let workspace: CopilotWorkspace | null
@@ -125,16 +131,23 @@ export function listSessions(directory: string, stateDir = sessionStateDir()): C
       continue // a session mid-creation, or a directory copilot left behind without metadata
     }
     if (!workspace) continue
-    if (workspace.cwd !== want && workspace.cwd !== directory && resolved(workspace.cwd) !== want) continue
-    sessions.push({
-      id: workspace.id,
-      directory,
-      // Copilot names an unnamed session after its first prompt, which is what the roster wants to
-      // show; the id is the fallback because a titleless row is unidentifiable.
-      title: workspace.name || workspace.id,
-      running: runningPid(dir) !== null,
-      time: { created: ms(workspace.created_at), updated: ms(workspace.updated_at) },
-    })
+    const cwd = workspace.cwd
+    let real: string | undefined // resolved lazily: only a cwd no directory matches raw pays the realpath
+    const matches = wants.filter(({ directory, want }) => cwd === want || cwd === directory || (real ??= resolved(cwd)) === want)
+    if (!matches.length) continue
+    const running = runningPid(dir) !== null
+    for (const { directory } of matches) {
+      out.get(directory)!.push({
+        id: workspace.id,
+        directory,
+        // Copilot names an unnamed session after its first prompt, which is what the roster wants to
+        // show; the id is the fallback because a titleless row is unidentifiable.
+        title: workspace.name || workspace.id,
+        running,
+        time: { created: ms(workspace.created_at), updated: ms(workspace.updated_at) },
+      })
+    }
   }
-  return sessions.sort((a, b) => b.time.updated - a.time.updated)
+  for (const sessions of out.values()) sessions.sort((a, b) => b.time.updated - a.time.updated)
+  return out
 }
