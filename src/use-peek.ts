@@ -202,10 +202,18 @@ export function usePeek({
 
   // Picks option N of the oldest pending question. The reply body is one answer array per
   // question, each holding the chosen labels, so a single choice is [[label]].
+  // A failed answer's recovery. The shared chain re-reads opencode's GET /permission and /question,
+  // which only knows opencode's requests: for any other backend it would "succeed" without the
+  // request in it, and the unanswered request would vanish (#322). Those resolve as unreconciled,
+  // so the caller re-applies the request it cleared.
+  const reconcileFor = (backend: Backend, projectKey: string) =>
+    (backend.name === DEFAULT_BACKEND && reconcileRef.current?.(projectKey)) || Promise.resolve({ permissions: false, questions: false })
+
   const answerQuestion = async (index: number, row: RosterSession) => {
     // No respondQuestion: there is no channel to deliver the answer on, so clearing the banner
     // locally would be a lie the next poll would immediately contradict.
-    const respond = backendFor(row).respondQuestion
+    const backend = backendFor(row)
+    const respond = backend.respondQuestion
     if (!respond) {
       return setPeekError({ id: row.id, message: 'this backend has no way to take an answer — → to attach' })
     }
@@ -219,7 +227,7 @@ export function usePeek({
       await respond(request.id, [[option.label]], row.projectKey)
     } catch {
       setPeekError({ id: row.id, message: "couldn't answer question" })
-      const reconcile = reconcileRef.current?.(row.projectKey) ?? Promise.resolve({ questions: false })
+      const reconcile = reconcileFor(backend, row.projectKey)
       reconcile.then((outcome) => {
         if (!outcome.questions) store.apply(row.projectKey, { type: 'question.asked', properties: request })
       })
@@ -308,7 +316,8 @@ export function usePeek({
         const payload = peekPending[0] // oldest first
         // Same gate as answerQuestion: a backend whose denials are reported after the fact has
         // nothing listening for y/a/d, so the key says why instead of pretending.
-        const respond = backendFor(peekTarget).respondPermission
+        const backend = backendFor(peekTarget)
+        const respond = backend.respondPermission
         if (!respond) {
           return setPeekError({ id: peekTarget.id, message: 'this backend has no way to take an answer — → to attach' })
         }
@@ -338,8 +347,7 @@ export function usePeek({
             // same project and resurrect an already-answered permission. If the reconcile itself
             // couldn't reach the server, fall back to putting the permission back — an unanswered
             // request the user can't see is worse than one shown twice.
-            const reconcile =
-              reconcileRef.current?.(peekTarget.projectKey) ?? Promise.resolve({ permissions: false })
+            const reconcile = reconcileFor(backend, peekTarget.projectKey)
             reconcile.then((outcome) => {
               // Only the permission list matters here; an unrelated endpoint failing must not put
               // an answered permission back on screen.
