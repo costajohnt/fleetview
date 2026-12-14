@@ -633,9 +633,10 @@ export function createDiscovery({
           logOnce(`poll failed with the server healthy: ${failure}`)
         } else if (attachedRef?.current) {
           // Remounting Ink now would fight the pty child that owns the terminal. server.json
-          // already names the new port; remount on the first poll after the user detaches.
+          // already names the new port; remount on the first poll after the user detaches. A server
+          // was found, so the roster seen on detach must not say "unreachable" until then (#279).
           pendingReconnect = true
-          setServerDown(true, failure)
+          setServerDown(false)
         } else {
           // ensureServer fell back to a different port and already persisted it to server.json —
           // remount on it rather than performing live client/stream surgery here.
