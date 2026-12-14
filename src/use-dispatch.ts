@@ -1,14 +1,14 @@
-import { basename } from "node:path";
-import { existsSync } from "node:fs";
-import { DEFAULT_BACKEND, isProcessBackend } from "./backends/index.ts";
-import { createLocalWorktree, logDispatchDebug, logNameCollision, removeLocalWorktree, shouldIsolate, worktreeName } from "./worktree.ts";
-import { stripControl, truncateGraphemes } from "./text-utils.ts";
-import { MalformedSessionId, assertSessionId } from "./backends/session-id.ts";
-import type { AttachTarget, Backend, ListedSession, ModelPair, ProcessBackend, Project, Worktree } from "./types.ts";
-import type { SeenMap } from "./seen-store.ts";
-import type { SessionStore } from "./session-store.ts";
-import type { RosterClient } from "./backends/opencode/client.ts";
-import type { Discovery } from "./use-discovery.ts";
+import { basename } from 'node:path'
+import { existsSync } from 'node:fs'
+import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
+import { shouldIsolate, worktreeName, logNameCollision, logDispatchDebug, createLocalWorktree, removeLocalWorktree } from './worktree.ts'
+import { stripControl, truncateGraphemes } from './text-utils.ts'
+import { assertSessionId, MalformedSessionId } from './backends/session-id.ts'
+import type { AttachTarget, Backend, ListedSession, ModelPair, ProcessBackend, Project, Worktree } from './types.ts'
+import type { Discovery } from './use-discovery.ts'
+import type { SeenMap } from './seen-store.ts'
+import type { SessionStore } from './session-store.ts'
+import type { RosterClient } from './backends/opencode/client.ts'
 
 // Dispatch, lifted out of App the same way usePeek was: one path, with the
 // opencode and process-backed-CLI differences as route hooks (#187). Everything App owns and

@@ -1,45 +1,45 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { basename } from "node:path";
-import { existsSync } from "node:fs";
-import { Box, Text, useApp, useInput, useStdout, useWindowSize } from "ink";
-import type { SessionStore } from "./session-store.ts";
-import { FINISHED_STATUSES, createStore } from "./session-store.ts";
-import { EMPTY, type TextCursor, atEnd } from "./text-cursor.ts";
-import { connectEvents } from "./backends/opencode/event-mux.ts";
-import { createOpencodeBackend } from "./backends/opencode/index.ts";
-import { DEFAULT_BACKEND, NO_AGENT_CLI, resolveBackend } from "./backends/index.ts";
-import { OPENCODE_MISSING } from "./backends/opencode/server-manager.ts";
-import { stripControl } from "./text-utils.ts";
-import { type Roster as RosterType, type RosterOp, diffRoster, withMember, withoutMember } from "./roster-store.ts";
-import { Roster, flattenGroups, navigableRows } from "./ui/roster.ts";
-import { DispatchInput, INPUT_BOX_ROWS, inputRows } from "./ui/dispatch-input.ts";
-import { Header, headerRows } from "./ui/header.ts";
-import { useTerminalSignals } from "./use-terminal-signals.ts";
-import { Help, helpLines, helpPage } from "./ui/help.ts";
-import { Peek, type PermissionFit } from "./ui/peek.ts";
-import { RenameInput } from "./ui/rename-input.ts";
-import { usePeek } from "./use-peek.ts";
-import { RESYNC_MS, createDiscovery } from "./use-discovery.ts";
-import { useDispatch } from "./use-dispatch.ts";
-import { RESUME_QUIET_MS, useRosterKeys } from "./use-roster-keys.ts";
-import { useSlashCommands } from "./use-slash-commands.ts";
-import { useShellJobExpiry } from "./use-shell-job-expiry.ts";
-import { useMouse } from "./use-mouse.ts";
-import { STATE_GROUPS, foldCompleted, isProtectedFromFold } from "./state-groups.ts";
-import { fleetRows } from "./fleet-rows.ts";
-import { type StopArm, useStopDelete } from "./use-stop-delete.ts";
-import { defaultProjectFromEnv, pickTarget, repoChoices } from "./dispatch-target.ts";
-import { applyFilter, parseInput, suggestFor } from "./dispatch-parse.ts";
-import { isSandbox, mergeBackCommand, worktreeSafety } from "./worktree.ts";
-import { branchOf, fetchPullRequests } from "./pull-requests.ts";
-import { PR_POLL_MS } from "./pr-cache.ts";
-import { theme } from "./ui/theme.ts";
-import { StatusBadge, usePulse } from "./ui/status-badge.ts";
-import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, PullRequest, ServerRef } from "./types.ts";
-import { asString, isRecord, isThenable } from "./types.ts";
-import type { SeenMap } from "./seen-store.ts";
-import type { AgentInfo, CommandInfo, ProviderInfo, RosterClient } from "./backends/opencode/client.ts";
-import type { RosterSession } from "./ui/view-types.ts";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { basename } from 'node:path'
+import { existsSync } from 'node:fs'
+import { Box, Text, useInput, useApp, useStdout, useWindowSize } from 'ink'
+import { createStore, FINISHED_STATUSES } from './session-store.ts'
+import { EMPTY, atEnd, type TextCursor } from './text-cursor.ts'
+import { connectEvents } from './backends/opencode/event-mux.ts'
+import { createOpencodeBackend } from './backends/opencode/index.ts'
+import { DEFAULT_BACKEND, NO_AGENT_CLI, resolveBackend } from './backends/index.ts'
+import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
+import { stripControl } from './text-utils.ts'
+import { diffRoster, withMember, withoutMember, type Roster as RosterType, type RosterOp } from './roster-store.ts'
+import { Roster, flattenGroups, navigableRows } from './ui/roster.ts'
+import { DispatchInput, inputRows, INPUT_BOX_ROWS } from './ui/dispatch-input.ts'
+import { Header, headerRows } from './ui/header.ts'
+import { useTerminalSignals } from './use-terminal-signals.ts'
+import { Help, helpLines, helpPage } from './ui/help.ts'
+import { Peek, type PermissionFit } from './ui/peek.ts'
+import { RenameInput } from './ui/rename-input.ts'
+import { usePeek } from './use-peek.ts'
+import { createDiscovery, RESYNC_MS } from './use-discovery.ts'
+import { useDispatch } from './use-dispatch.ts'
+import { useRosterKeys, RESUME_QUIET_MS } from './use-roster-keys.ts'
+import { useSlashCommands } from './use-slash-commands.ts'
+import { useShellJobExpiry } from './use-shell-job-expiry.ts'
+import { useMouse } from './use-mouse.ts'
+import { STATE_GROUPS, isProtectedFromFold, foldCompleted } from './state-groups.ts'
+import { fleetRows } from './fleet-rows.ts'
+import { useStopDelete, type StopArm } from './use-stop-delete.ts'
+import { pickTarget, repoChoices, defaultProjectFromEnv } from './dispatch-target.ts'
+import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
+import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
+import { fetchPullRequests, branchOf } from './pull-requests.ts'
+import { PR_POLL_MS } from './pr-cache.ts'
+import { theme } from './ui/theme.ts'
+import { StatusBadge, usePulse } from './ui/status-badge.ts'
+import { asString, isRecord, isThenable } from './types.ts'
+import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, PullRequest, ServerRef } from './types.ts'
+import type { SeenMap } from './seen-store.ts'
+import type { SessionStore } from './session-store.ts'
+import type { RosterClient, AgentInfo, CommandInfo, ProviderInfo } from './backends/opencode/client.ts'
+import type { RosterSession } from './ui/view-types.ts'
 
 type RosterState = RosterType
 
