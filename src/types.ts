@@ -185,9 +185,9 @@ export type AttachOutcome = {
   message?: string
 }
 
-// The per-worktree live-state seed use-discovery publishes back through App's refs, and which the
-// peek failure paths reconcile through. Named here rather than in the hook because App holds the ref
-// and use-peek calls it — three modules, so the shape belongs to none of them.
+// The per-worktree live-state seed the discovery controller exposes, and which the peek failure
+// paths reconcile through. Named here rather than in use-discovery because App hands it on and
+// use-peek calls it — three modules, so the shape belongs to none of them.
 // Several directories' statuses off one server-wide answer (2.x's active map): each call cuts it to
 // one directory, using `listed` as that directory's sessions when the caller already has a listing.
 export type StatusSnapshot = (directory: string, listed?: ListedSession[]) => Promise<Record<string, OpencodeSessionStatus> | null>

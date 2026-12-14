@@ -27,7 +27,7 @@ export function useMouse({
   // The roster is live: roster mode, server ready, nothing attached.
   active: boolean
   groups: RosterGroup[]
-  offlineProjects: Set<string>
+  offlineProjects: ReadonlySet<string>
   collapsed: Set<string>
   navRows: NavRow[]
   navSel: number
