@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { stripControl } from './text-utils.ts'
+import { stripControl, stripInvisible } from './text-utils.ts'
 import { permissionLabel } from './session-store.ts'
 
 // Agent view has a shell surface next to the view itself — `claude agents --cwd/--json`, and
@@ -310,4 +310,4 @@ export function underCwd(path: string, cwd?: string): boolean {
 
 // Ids and titles are server- or session-supplied and go to raw stdout: no control bytes, one line.
 export const formatRow = (row: { id: string; state: string; name?: string; summary?: string }): string =>
-  stripControl([row.id, row.state.padEnd(8), row.name ?? '', row.summary ? `— ${row.summary}` : ''].filter(Boolean).join('  ')).replace(/\n/g, ' ')
+  stripInvisible(stripControl([row.id, row.state.padEnd(8), row.name ?? '', row.summary ? `— ${row.summary}` : ''].filter(Boolean).join('  '))).replace(/\n/g, ' ')
