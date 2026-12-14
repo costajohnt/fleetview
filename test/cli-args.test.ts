@@ -250,3 +250,8 @@ test('#33: a usable prefix and a whole id both pass', () => {
 test('formatRow strips control bytes and keeps the row on one line', () => {
   expect(formatRow({ id: 'ses_1\x1b]0;pwned\x07', state: 'idle', name: 'a\nb', summary: 'c\x9bd' })).toBe('ses_1]0;pwned  idle      a b  — cd')
 })
+
+// #328: bidi overrides and zero-width characters can disguise a name in raw stdout.
+test('formatRow strips bidi and zero-width characters', () => {
+  expect(formatRow({ id: 'ses_1', state: 'idle', name: 'ev‮il​name' })).toBe('ses_1  idle      evilname')
+})
