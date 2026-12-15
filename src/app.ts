@@ -207,11 +207,12 @@ export function App({
   // key that session has now (#18).
   const selectedSessionRef = useRef<{ projectKey: string; id: string } | null>(null)
   const [view, setView] = useState('main') // main | browse
-  // Browse projects opened past VISIBLE_PER_PROJECT via their `… N more` line. Kept for as long as
-  // browse is open, so toggling ^b away and back starts capped again.
-  const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(new Set())
+  // How many rows each browse project shows once its `… N more` line has been opened, in steps of
+  // VISIBLE_PER_PROJECT (a project can hold thousands). Kept for as long as browse is open, so
+  // toggling ^b away and back starts capped again.
+  const [expandedCaps, setExpandedCaps] = useState<ReadonlyMap<string, number>>(new Map())
   useEffect(() => {
-    if (view !== 'browse') setExpandedProjects((prev) => (prev.size ? new Set() : prev))
+    if (view !== 'browse') setExpandedCaps((prev) => (prev.size ? new Map() : prev))
   }, [view])
   const [rosterState, setRosterState] = useState<RosterState>(roster)
   const [mode, setMode] = useState('roster') // roster | rename | peek | help
@@ -414,7 +415,7 @@ export function App({
       // Filters apply here too. The footer switched to "filtering" in browse while the list stayed
       // exactly as it was, which states something the view is not doing.
       const sessions = applyFilter(byRepoSessions.get(p.worktree) ?? [], activeFilter, agentOf, promptOf)
-      const groupCap = expandedProjects.has(p.worktree) ? Infinity : cap
+      const groupCap = cap === Infinity ? cap : (expandedCaps.get(p.worktree) ?? cap)
       return {
         projectKey: p.worktree,
         repoName: basename(p.worktree) || p.worktree,
@@ -966,11 +967,13 @@ export function App({
       }
     })
 
-  // Enter/space/click on a browse `… N more` line: lift that project's cap and land on the first
-  // session it revealed, since the line the cursor was on no longer exists.
+  // Enter/space/click on a browse `… N more` line: reveal VISIBLE_PER_PROJECT more rows of that
+  // project and select the first one revealed, so repeated Enter walks down the list and the marker
+  // keeps counting what is still hidden.
   const expandHidden = (projectKey: string) => {
-    const revealed = unfoldedGroups.find((g) => g.projectKey === projectKey)?.sessions[VISIBLE_PER_PROJECT]
-    setExpandedProjects((prev) => new Set(prev).add(projectKey))
+    const shown = expandedCaps.get(projectKey) ?? VISIBLE_PER_PROJECT
+    const revealed = unfoldedGroups.find((g) => g.projectKey === projectKey)?.sessions[shown]
+    setExpandedCaps((prev) => new Map(prev).set(projectKey, shown + VISIBLE_PER_PROJECT))
     if (revealed) setSelectedKey(`${projectKey}:${revealed.id}`)
   }
 

@@ -219,7 +219,7 @@ export function Roster({
         return React.createElement(
           Text,
           { key: line.key, dimColor: !hiddenSelected, backgroundColor: hiddenSelected ? theme.selectionBg : undefined, color: hiddenSelected ? theme.selectionFg : undefined, wrap: 'truncate' },
-          hiddenSelected ? `${line.text}  ⏎ show all` : line.text,
+          hiddenSelected ? `${line.text}  ⏎ show more` : line.text,
         )
       }
       if (line.type === 'placeholder') return React.createElement(Text, { key: line.key, dimColor: true }, line.text)

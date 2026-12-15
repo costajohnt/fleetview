@@ -3087,9 +3087,9 @@ test('^x on a group header counts and deletes every session, not just the visibl
   expect(new Set(deps.client.deleteSession.mock.calls.map((c: any) => c[0]))).toEqual(new Set(ids))
 })
 
-test('browse: Enter on the `… N more` line shows the rest of the project and selects the first revealed row', async () => {
+test('browse: Enter on the `… N more` line reveals ten more at a time and recounts what is still hidden', async () => {
   const now = Date.now()
-  const ids = Array.from({ length: 12 }, (_, i) => `s${i + 1}`)
+  const ids = Array.from({ length: 25 }, (_, i) => `s${i + 1}`)
   const deps = makeDeps()
   deps.roster = { groupBy: 'state', sessions: ids.map((id, i) => ({ worktree: '/x/alpha', id, addedAt: i + 1 })) }
   deps.client.listSessions = vi.fn(() =>
@@ -3098,24 +3098,32 @@ test('browse: Enter on the `… N more` line shows the rest of the project and s
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('task s1'))
   stdin.write('\x02') // browse
-  await waitFor(() => lastFrame().includes('… 2 more'))
+  await waitFor(() => lastFrame().includes('… 15 more'))
   expect(lastFrame()).not.toContain('task s11')
   for (let i = 0; i < 10; i++) {
     stdin.write('\x1B[B') // down through the ten shown rows onto the marker
     await tick()
   }
-  await waitFor(() => lastFrame().includes('show all'))
+  await waitFor(() => lastFrame().includes('show more'))
   stdin.write('\r')
-  await waitFor(() => lastFrame().includes('task s12'))
-  expect(lastFrame()).toContain('task s11')
-  expect(lastFrame()).not.toContain('… 2 more')
+  // The cursor lands on the first revealed row (s11); the viewport follows it.
+  await waitFor(() => lastFrame().includes('task s17'))
+  // Walk s11 → s20 → the marker, which now counts only what is still hidden.
+  for (let i = 0; i < 10; i++) {
+    stdin.write('\x1B[B')
+    await tick()
+  }
+  await waitFor(() => lastFrame().includes('… 5 more'))
+  await waitFor(() => lastFrame().includes('show more'))
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('task s25'))
+  expect(lastFrame()).not.toMatch(/… \d+ more/) // the marker is gone once nothing is hidden
   // Leaving browse and coming back starts capped again.
   stdin.write('\x02')
-  await waitFor(() => !lastFrame().includes('task s12'))
+  await waitFor(() => !lastFrame().includes('task s25'))
   stdin.write('\x02')
-  await waitFor(() => lastFrame().includes('… 2 more'))
+  await waitFor(() => lastFrame().includes('… 15 more'))
 })
-
 
 // --- worktree isolation (agent view: background sessions edit in their own worktree) ---
 

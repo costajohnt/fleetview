@@ -47,7 +47,7 @@ export type RosterGroup = {
   hint?: string
   // How many sessions the caller trimmed off the end (the `… N more` line).
   hidden?: number
-  // Browse only: the `… N more` line can be selected and opened to show the rest of the group.
+  // Browse only: the `… N more` line can be selected and opened to show ten more of the group.
   // The state view's fold is arithmetic over the screen height, so its marker stays inert.
   expandable?: boolean
 }
