@@ -20,6 +20,8 @@ export type RosterKeyState = {
   input: string
   current: RosterSession | undefined
   selectedHeader: string | null
+  // Browse: the project whose `… N more` line is selected (Enter/space open the rest of it).
+  selectedHidden?: string | null
   // What ↑/↓ walks (App's navRows) and where the selection is in it.
   navRows: { key: string }[]
   navSel: number
@@ -58,6 +60,7 @@ export type RosterKeyAction =
   | { type: 'editor' }
   | { type: 'select'; key: string }
   | { type: 'toggleCollapsed'; projectKey: string }
+  | { type: 'expandHidden'; projectKey: string }
   | { type: 'submit'; thenAttach: boolean }
   | { type: 'attach'; row: RosterSession }
   | { type: 'gone'; row: RosterSession }
@@ -174,6 +177,7 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
     // prompt, and agent view collapses the header then too. The other keys keep treating that
     // newline as text, as agent view's do (↑/↓ move the caret, space types).
     if (selectedHeader && !s.input.trim()) return { type: 'toggleCollapsed', projectKey: selectedHeader }
+    if (s.selectedHidden && !s.input.trim()) return { type: 'expandHidden', projectKey: s.selectedHidden }
     // Alt+Enter (reported as meta) dispatches and attaches.
     return { type: 'submit', thenAttach: Boolean(key.meta) }
   }
@@ -223,6 +227,7 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
   // there: collapse. Only with an empty input — text in the prompt means the user is typing,
   // and a space inside a sentence is a space.
   if (empty && ch === ' ' && selectedHeader) return { type: 'toggleCollapsed', projectKey: selectedHeader }
+  if (empty && ch === ' ' && s.selectedHidden) return { type: 'expandHidden', projectKey: s.selectedHidden }
   // #34: peek reads a conversation that isn't there any more.
   if (empty && ch === ' ' && current?.ghost) return { type: 'gone', row: current }
   if (empty && ch === ' ' && current) return { type: 'peek', row: current }
@@ -258,6 +263,7 @@ export function useRosterKeys({
   pastes,
   current,
   selectedHeader,
+  selectedHidden,
   navRows,
   navSel,
   unfoldedGroups,
@@ -275,6 +281,7 @@ export function useRosterKeys({
   deleteGroup,
   stopOrDelete,
   toggleCollapsed,
+  expandHidden,
   submit,
   attach,
   openPeek,
@@ -298,6 +305,7 @@ export function useRosterKeys({
   pastes: { current: string[] }
   current: RosterSession | undefined
   selectedHeader: string | null
+  selectedHidden: string | null
   navRows: { key: string }[]
   navSel: number
   unfoldedGroups: { sessions: RosterSession[] }[]
@@ -315,6 +323,7 @@ export function useRosterKeys({
   deleteGroup: (projectKey: string) => Promise<void>
   stopOrDelete: (row: RosterSession) => Promise<void>
   toggleCollapsed: (projectKey: string) => void
+  expandHidden: (projectKey: string) => void
   submit: (opts: { thenAttach: boolean }) => void
   attach: (row: AttachTarget) => void
   openPeek: (row: RosterSession) => void
@@ -386,6 +395,7 @@ export function useRosterKeys({
       }
       case 'select': return setSelectedKey(action.key)
       case 'toggleCollapsed': return toggleCollapsed(action.projectKey)
+      case 'expandHidden': return expandHidden(action.projectKey)
       case 'submit': return submit({ thenAttach: action.thenAttach })
       case 'attach': return attach(action.row)
       case 'gone': return flash(`"${action.row.title}" is gone — ^x removes it from the roster`, 4000)
@@ -419,7 +429,7 @@ export function useRosterKeys({
       }
       const action = rosterKey(
         {
-          input, current, selectedHeader, navRows, navSel, unfoldedGroups, suggestions, filtering, view, backgrounded, allMembers,
+          input, current, selectedHeader, selectedHidden, navRows, navSel, unfoldedGroups, suggestions, filtering, view, backgrounded, allMembers,
           now: Date.now(), resumedAt: resumedAt.current, resumeQuietMs, ctrlCArmedAt: ctrlCArmed.current,
         },
         ch,

@@ -207,6 +207,12 @@ export function App({
   // key that session has now (#18).
   const selectedSessionRef = useRef<{ projectKey: string; id: string } | null>(null)
   const [view, setView] = useState('main') // main | browse
+  // Browse projects opened past VISIBLE_PER_PROJECT via their `… N more` line. Kept for as long as
+  // browse is open, so toggling ^b away and back starts capped again.
+  const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    if (view !== 'browse') setExpandedProjects((prev) => (prev.size ? new Set() : prev))
+  }, [view])
   const [rosterState, setRosterState] = useState<RosterState>(roster)
   const [mode, setMode] = useState('roster') // roster | rename | peek | help
   // The dispatch input is always mounted in roster mode and owns every printable key. Enter,
@@ -408,11 +414,13 @@ export function App({
       // Filters apply here too. The footer switched to "filtering" in browse while the list stayed
       // exactly as it was, which states something the view is not doing.
       const sessions = applyFilter(byRepoSessions.get(p.worktree) ?? [], activeFilter, agentOf, promptOf)
+      const groupCap = expandedProjects.has(p.worktree) ? Infinity : cap
       return {
         projectKey: p.worktree,
         repoName: basename(p.worktree) || p.worktree,
-        hidden: Math.max(0, sessions.length - cap),
-        sessions: sessions.slice(0, cap),
+        hidden: Math.max(0, sessions.length - groupCap),
+        sessions: sessions.slice(0, groupCap),
+        expandable: true,
       }
     })
   const browseGroups = () => browseGroupsWith(VISIBLE_PER_PROJECT)
@@ -609,11 +617,12 @@ export function App({
     setPendingSelect(null)
   }, [pendingSelect, navRows])
   const selectedHeader = navRow?.type === 'header' ? navRow.projectKey : null
+  const selectedHidden = navRow?.type === 'hidden' ? navRow.projectKey : null
   const found = flat.findIndex((row) => keyOf(row) === selectedKey)
   // Falls back to the top row when the selected session is gone (deleted, filtered out by a view
   // switch, or never set), which is also what makes the first ↑/↓ after startup work.
   const sel = found >= 0 ? found : 0
-  const current = selectedHeader ? undefined : navRow?.type === 'session' ? navRow.session : flat[sel]
+  const current = navRow?.type === 'session' ? navRow.session : navRow ? undefined : flat[sel]
   const memberKeySet = new Set(rosterState.sessions.map((s) => `${s.worktree}:${s.id}`))
   // Keyed on rendered rows, not roster.sessions.length: a ghost-only roster (members whose
   // sessions no longer exist) must still show the hint rather than an inert blank screen (F1).
@@ -957,6 +966,14 @@ export function App({
       }
     })
 
+  // Enter/space/click on a browse `… N more` line: lift that project's cap and land on the first
+  // session it revealed, since the line the cursor was on no longer exists.
+  const expandHidden = (projectKey: string) => {
+    const revealed = unfoldedGroups.find((g) => g.projectKey === projectKey)?.sessions[VISIBLE_PER_PROJECT]
+    setExpandedProjects((prev) => new Set(prev).add(projectKey))
+    if (revealed) setSelectedKey(`${projectKey}:${revealed.id}`)
+  }
+
   // ^x — stop, then delete on a second press — lives in use-stop-delete.ts.
   const { deleteGroup, stopOrDelete } = useStopDelete({
     client,
@@ -998,6 +1015,7 @@ export function App({
     pastes,
     current,
     selectedHeader,
+    selectedHidden,
     navRows,
     navSel,
     unfoldedGroups,
@@ -1015,6 +1033,7 @@ export function App({
     deleteGroup,
     stopOrDelete,
     toggleCollapsed,
+    expandHidden,
     submit,
     attach,
     openPeek,
@@ -1037,6 +1056,7 @@ export function App({
     backgroundedNoticeRows,
     setSelectedKey,
     toggleCollapsed,
+    expandHidden,
     attach,
   })
 

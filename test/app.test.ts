@@ -3087,6 +3087,35 @@ test('^x on a group header counts and deletes every session, not just the visibl
   expect(new Set(deps.client.deleteSession.mock.calls.map((c: any) => c[0]))).toEqual(new Set(ids))
 })
 
+test('browse: Enter on the `… N more` line shows the rest of the project and selects the first revealed row', async () => {
+  const now = Date.now()
+  const ids = Array.from({ length: 12 }, (_, i) => `s${i + 1}`)
+  const deps = makeDeps()
+  deps.roster = { groupBy: 'state', sessions: ids.map((id, i) => ({ worktree: '/x/alpha', id, addedAt: i + 1 })) }
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve(ids.map((id, i) => ({ id, title: `task ${id}`, time: { updated: now - i } }))),
+  )
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('task s1'))
+  stdin.write('\x02') // browse
+  await waitFor(() => lastFrame().includes('… 2 more'))
+  expect(lastFrame()).not.toContain('task s11')
+  for (let i = 0; i < 10; i++) {
+    stdin.write('\x1B[B') // down through the ten shown rows onto the marker
+    await tick()
+  }
+  await waitFor(() => lastFrame().includes('show all'))
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('task s12'))
+  expect(lastFrame()).toContain('task s11')
+  expect(lastFrame()).not.toContain('… 2 more')
+  // Leaving browse and coming back starts capped again.
+  stdin.write('\x02')
+  await waitFor(() => !lastFrame().includes('task s12'))
+  stdin.write('\x02')
+  await waitFor(() => lastFrame().includes('… 2 more'))
+})
+
 
 // --- worktree isolation (agent view: background sessions edit in their own worktree) ---
 
