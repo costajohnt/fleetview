@@ -25,6 +25,9 @@ import { assertSessionId } from '../session-id.ts'
 const CAPABILITIES = {
   rename: false, // -n/--name titles a session at creation; nothing renames one after
   delete: false, // the CLI has no surface for removing a stored session
+  savedReplies: false,
+  serverDispatch: false,
+  listsForks: false,
 } as const
 
 // How often events() re-reads the sessions in a directory. Every tick is a directory listing and a

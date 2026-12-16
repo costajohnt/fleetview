@@ -14,6 +14,9 @@ import { isAbsolute } from 'node:path'
 const OPENCODE_CAPABILITIES = {
   rename: true, // PATCH /session/:id
   delete: true, // DELETE /session/:id
+  savedReplies: true, // re-sent with promptAsync on the project poll
+  serverDispatch: true, // POST /session, /experimental/worktree, /session/:id/shell
+  listsForks: true, // GET /session lists the fork
 } as const
 
 // The client is passed in rather than built here: fleetview already holds one per server for the
