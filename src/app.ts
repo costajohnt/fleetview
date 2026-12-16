@@ -813,12 +813,12 @@ export function App({
     openPeek,
     flushSavedReplies,
   } = usePeek({
-    client,
     store,
     // Peek answers permissions and questions and sends replies through the row's own adapter, which
     // also says (by lacking respondPermission/respondQuestion) when an answer can't be delivered.
     // Handed over as a function of a row, because peek's target changes under ↑/↓.
     backendFor,
+    backendRegistry,
     navRows,
     selectedKey,
     setSelectedKey,
@@ -887,7 +887,6 @@ export function App({
   // hook runs per render, so `dispatch` closes over this render's input/model/projects exactly as
   // the inline functions did.
   const { dispatch } = useDispatch({
-    client,
     store,
     seen,
     backendRegistry,
@@ -915,7 +914,6 @@ export function App({
 
   // /exit, /quit, /fork and /model live in use-slash-commands.ts.
   const runSlashCommand = useSlashCommands({
-    client,
     store,
     seen,
     hasOpencode,
