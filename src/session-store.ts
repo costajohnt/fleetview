@@ -489,7 +489,7 @@ export function createStore() {
   // differ only in whether the listing is authoritative (`retire`: it marks records `listed`).
   // `seen` is the persisted seen.json watermark map (seen-store owns that shape); `list` is a
   // backend's session listing, already through its normaliser — opencode's rows arrive as they came
-  // off GET /session, a process backend's as whatever backend-normalise made of them.
+  // off GET /session, a process backend's as whatever its adapter's normaliser made of them.
   // Returns whether any record changed, so a listing identical to the last one (every process
   // backend's poll, every tick) notifies nobody (#252).
   const upsertListing = (projectKey: string, list: ListedSession[], seen: SeenMap | undefined, retire: boolean) => {
@@ -619,7 +619,7 @@ export function createStore() {
     // The sweep runs after the upsert, so a payload that isn't a list throws having deleted nothing;
     // an empty array is a real answer. A truncated listing (2.x stops paging at a cap) retires
     // nothing. `ownedBy`: another backend's rows in the same directory are never swept (#187, #261).
-    reconcileListing(projectKey: string, list: ListedSession[] & { truncated?: boolean }, seen: SeenMap | undefined, { owner = 'opencode' }: { owner?: string } = {}) {
+    reconcileListing(projectKey: string, list: ListedSession[] & { truncated?: boolean }, seen: SeenMap | undefined, { owner }: { owner: string }) {
       upsertListing(projectKey, list, seen, true)
       if (!list.truncated) {
         const listedIds = new Set(list.map((s) => s.id))
@@ -910,7 +910,7 @@ export function createStore() {
     // Reporting null and falling back to an age is the honest answer when the gap is unknown.
     // `statusPayload` is opencode GET /session/status: a partial map of session id → status (idle
     // sessions absent). null/undefined and unrecognised shapes are guarded below before use.
-    seedStatuses(projectKey: string, statusPayload: Record<string, OpencodeSessionStatus> | null | undefined, mark = Infinity, { closeRuns = false, owner = 'opencode' }: { closeRuns?: boolean; owner?: string } = {}) {
+    seedStatuses(projectKey: string, statusPayload: Record<string, OpencodeSessionStatus> | null | undefined, mark = Infinity, { closeRuns = false, owner }: { closeRuns?: boolean; owner: string }) {
       // A successful-but-empty response is not the same claim as "nobody is running". client.#req
       // returns null for any 2xx with an empty body, and treating that as an authoritative empty
       // map marked every session in the project idle — so two busy sessions would both render as
@@ -1025,7 +1025,7 @@ export function createStore() {
     // there rendering "working" with the run blocked behind it. The additive pass closes that,
     // while the authoritative replace stays exclusively on the mount/reconnect path, which is the
     // only place fleetview has actually missed the answers as well as the asks.
-    seedPermissions(projectKey: string, permissionList: Array<PermissionAsked & PendingMeta>, mark = Infinity, { additive = false, owner = 'opencode' }: { additive?: boolean; owner?: string } = {}) {
+    seedPermissions(projectKey: string, permissionList: Array<PermissionAsked & PendingMeta>, mark = Infinity, { additive = false, owner }: { additive?: boolean; owner: string }) {
       const fresh = permissionList ?? []
       const freshIds = new Set(fresh.map((perm) => perm.id))
       if (!additive) {
@@ -1080,7 +1080,7 @@ export function createStore() {
 
     // I1/I2: same authoritative-replace + watermark contract as seedPermissions, and the same
     // `additive` mode for the periodic pass — see there for both, including the answered-race.
-    seedQuestions(projectKey: string, questionList: Array<QuestionAsked & PendingMeta>, mark = Infinity, { additive = false, owner = 'opencode' }: { additive?: boolean; owner?: string } = {}) {
+    seedQuestions(projectKey: string, questionList: Array<QuestionAsked & PendingMeta>, mark = Infinity, { additive = false, owner }: { additive?: boolean; owner: string }) {
       const fresh = questionList ?? []
       const freshIds = new Set(fresh.map((q) => q.id))
       if (!additive) {

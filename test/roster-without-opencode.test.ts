@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { App } from '../src/app.ts'
 import { createBackends, fallbackBackend, NO_AGENT_CLI, onPath } from '../src/backends/index.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
-import { claudeNormaliser, normaliseClaudeSessions } from '../src/backend-normalise.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
 import { tick, waitFor } from './helpers.ts'
 
 const live: any[] = []
