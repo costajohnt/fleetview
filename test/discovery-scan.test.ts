@@ -5,7 +5,7 @@ import React from 'react'
 import { render as inkRender } from 'ink-testing-library'
 import { App } from '../src/app.ts'
 import { mergeProjects } from '../src/use-discovery.ts'
-import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from '../src/backend-normalise.ts'
 import { waitFor } from './helpers.ts'
 
 const live: any[] = []

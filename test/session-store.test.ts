@@ -502,7 +502,7 @@ test('seedStatuses maps live GET /session/status shape into lastStatus, notifies
   seed(store)
   let calls = 0
   store.subscribe(() => calls++)
-  store.seedStatuses('repoA', { s1: { type: 'busy' }, s2: { type: 'idle' } }, Infinity, { owner: 'opencode' })
+  store.seedStatuses('repoA', { s1: { type: 'busy' }, s2: { type: 'idle' } })
   expect(store.get('repoA', 's1').status).toBe('running')
   expect(store.get('repoA', 's2').status).toBe('idle')
   expect(calls).toBe(1)
@@ -513,7 +513,7 @@ test('seedStatuses maps live GET /session/status shape into lastStatus, notifies
 test('M4: seedStatuses busy path bumps updatedAt, matching the event path\'s recency bump', () => {
   const store: any = createStore()
   seed(store) // s1 seeded with updatedAt: 0
-  store.seedStatuses('repoA', { s1: { type: 'busy' } }, Infinity, { owner: 'opencode' })
+  store.seedStatuses('repoA', { s1: { type: 'busy' } })
   expect(store.get('repoA', 's1').updatedAt).toBeGreaterThan(0)
 })
 
@@ -526,7 +526,7 @@ test('one seedStatuses pass stamps every running session with the same updatedAt
   let t = 1_000_000
   const now = vi.spyOn(Date, 'now').mockImplementation(() => t++) // every read lands on a new millisecond
   try {
-    store.seedStatuses('repoA', { s1: { type: 'busy' }, s2: { type: 'busy' } }, Infinity, { owner: 'opencode' })
+    store.seedStatuses('repoA', { s1: { type: 'busy' }, s2: { type: 'busy' } })
   } finally {
     now.mockRestore()
   }
@@ -537,14 +537,14 @@ test('one seedStatuses pass stamps every running session with the same updatedAt
 test('seedStatuses busy entries mark hasRun so a later idle transition reads done', () => {
   const store: any = createStore()
   seed(store)
-  store.seedStatuses('repoA', { s1: { type: 'busy' } }, Infinity, { owner: 'opencode' })
+  store.seedStatuses('repoA', { s1: { type: 'busy' } })
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
   expect(store.get('repoA', 's1').status).toBe('done')
 })
 
 test('seedStatuses upserts sessions not yet known to the store', () => {
   const store: any = createStore()
-  store.seedStatuses('repoA', { sZ: { type: 'busy' } }, Infinity, { owner: 'opencode' })
+  store.seedStatuses('repoA', { sZ: { type: 'busy' } })
   expect(store.get('repoA', 'sZ').status).toBe('running')
 })
 
@@ -555,14 +555,14 @@ test('seedPermissions maps live GET /permission list into pendingPermissions, no
   store.subscribe(() => calls++)
   store.seedPermissions('repoA', [
     { id: 'per1', sessionID: 's1', permission: 'bash', patterns: ['*'], metadata: {}, always: [] },
-  ], Infinity, { owner: 'opencode' })
+  ])
   expect(store.get('repoA', 's1').status).toBe('waiting')
   expect(calls).toBe(1)
 })
 
 test('seedPermissions upserts sessions not yet known to the store', () => {
   const store: any = createStore()
-  store.seedPermissions('repoA', [{ id: 'per1', sessionID: 'sZ', permission: 'bash' }], Infinity, { owner: 'opencode' })
+  store.seedPermissions('repoA', [{ id: 'per1', sessionID: 'sZ', permission: 'bash' }])
   expect(store.get('repoA', 'sZ').status).toBe('waiting')
 })
 
@@ -697,14 +697,14 @@ test('I1: seedQuestions maps live GET /question list into pendingQuestions, noti
   seed(store)
   let calls = 0
   store.subscribe(() => calls++)
-  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [{ text: 'proceed?' }], tool: 'ask' }], Infinity, { owner: 'opencode' })
+  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [{ text: 'proceed?' }], tool: 'ask' }])
   expect(store.get('repoA', 's1').status).toBe('waiting')
   expect(calls).toBe(1)
 })
 
 test('I1: seedQuestions upserts sessions not yet known to the store', () => {
   const store: any = createStore()
-  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 'sZ' }], Infinity, { owner: 'opencode' })
+  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 'sZ' }])
   expect(store.get('repoA', 'sZ').status).toBe('waiting')
 })
 
@@ -715,7 +715,7 @@ test('I2: seedPermissions with an empty fresh list clears a stale pending permis
   seed(store)
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'perm1', permission: 'bash' } })
   expect(store.get('repoA', 's1').status).toBe('waiting')
-  store.seedPermissions('repoA', [], Infinity, { owner: 'opencode' })
+  store.seedPermissions('repoA', [])
   expect(store.get('repoA', 's1').status).toBe('idle')
 })
 
@@ -723,7 +723,7 @@ test('I2: seedPermissions keeps an entry that is still present in the fresh list
   const store: any = createStore()
   seed(store)
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'perm1', permission: 'bash' } })
-  store.seedPermissions('repoA', [{ id: 'perm1', sessionID: 's1', permission: 'bash' }], Infinity, { owner: 'opencode' })
+  store.seedPermissions('repoA', [{ id: 'perm1', sessionID: 's1', permission: 'bash' }])
   expect(store.get('repoA', 's1').status).toBe('waiting')
   expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['perm1'])
 })
@@ -733,7 +733,7 @@ test('I2: seedQuestions with an empty fresh list clears a stale pending question
   seed(store)
   store.apply('repoA', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [] } })
   expect(store.get('repoA', 's1').status).toBe('waiting')
-  store.seedQuestions('repoA', [], Infinity, { owner: 'opencode' })
+  store.seedQuestions('repoA', [])
   expect(store.get('repoA', 's1').status).toBe('idle')
 })
 
@@ -741,7 +741,7 @@ test('I2: seedQuestions keeps an entry that is still present in the fresh list',
   const store: any = createStore()
   seed(store)
   store.apply('repoA', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [] } })
-  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }], Infinity, { owner: 'opencode' })
+  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }])
   expect(store.get('repoA', 's1').status).toBe('waiting')
 })
 
@@ -766,7 +766,7 @@ test('I2: an entry applied live AFTER the mark survives a reseed whose fresh lis
   seed(store)
   const mark = store.seedMark() // captured "before issuing the GET", as app.ts's seedLiveState does
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
-  store.seedPermissions('repoA', [], mark, { owner: 'opencode' }) // the seed's stale snapshot predates the live event
+  store.seedPermissions('repoA', [], mark) // the seed's stale snapshot predates the live event
   expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['p1']) // event-fresh — survives
 })
 
@@ -775,7 +775,7 @@ test('I2: an entry that existed BEFORE the mark and is absent from the fresh lis
   seed(store)
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
   const mark = store.seedMark() // captured after p1 already exists
-  store.seedPermissions('repoA', [], mark, { owner: 'opencode' })
+  store.seedPermissions('repoA', [], mark)
   expect(store.pendingFor('repoA', 's1')).toEqual([])
 })
 
@@ -784,7 +784,7 @@ test('I2: seedQuestions — an entry applied live after the mark survives a rese
   seed(store)
   const mark = store.seedMark()
   store.apply('repoA', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [] } })
-  store.seedQuestions('repoA', [], mark, { owner: 'opencode' })
+  store.seedQuestions('repoA', [], mark)
   expect(store.pendingQuestionsFor('repoA', 's1').map((q: any) => q.id)).toEqual(['q1'])
 })
 
@@ -798,7 +798,7 @@ test('I2: new-from-seed permissions are stamped below the mark, oldest-first ahe
   store.seedPermissions('repoA', [
     { id: 'old1', sessionID: 's1', permission: 'edit' },
     { id: 'old2', sessionID: 's1', permission: 'write' },
-  ], mark, { owner: 'opencode' })
+  ], mark)
   expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['old1', 'old2', 'live'])
 })
 
@@ -809,7 +809,7 @@ test('M6: seedStatuses treats a member session absent from the live status map a
   seed(store)
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   expect(store.get('repoA', 's1').status).toBe('running')
-  store.seedStatuses('repoA', {}, Infinity, { owner: 'opencode' }) // live map omits s1 entirely, as verified against the real server
+  store.seedStatuses('repoA', {}) // live map omits s1 entirely, as verified against the real server
   expect(store.get('repoA', 's1').status).toBe('done') // forced idle; hasRun still true from the busy run
 })
 
@@ -817,7 +817,7 @@ test('M6: seedStatuses leaves a session present in the map exactly as the map sa
   const store: any = createStore()
   seed(store)
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-  store.seedStatuses('repoA', { s1: { type: 'busy' } }, Infinity, { owner: 'opencode' })
+  store.seedStatuses('repoA', { s1: { type: 'busy' } })
   expect(store.get('repoA', 's1').status).toBe('running')
 })
 
@@ -829,7 +829,7 @@ test('I2: a live busy status applied after the mark survives a stale seed where 
   const mark = store.seedMark() // captured "before issuing the GET", as app.ts's seedLiveState does
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   expect(store.get('repoA', 's1').status).toBe('running')
-  store.seedStatuses('repoA', {}, mark, { owner: 'opencode' }) // the seed's stale snapshot predates the live busy event, and omits s1 entirely
+  store.seedStatuses('repoA', {}, mark) // the seed's stale snapshot predates the live busy event, and omits s1 entirely
   expect(store.get('repoA', 's1').status).toBe('running') // must NOT be force-idled — event-fresh
 })
 
@@ -840,7 +840,7 @@ test('I2: a live idle status applied after the mark is not overwritten by a stal
   const mark = store.seedMark() // captured after busy, before the live idle transition
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
   expect(store.get('repoA', 's1').status).toBe('done')
-  store.seedStatuses('repoA', { s1: { type: 'busy' } }, mark, { owner: 'opencode' }) // stale snapshot still shows busy
+  store.seedStatuses('repoA', { s1: { type: 'busy' } }, mark) // stale snapshot still shows busy
   expect(store.get('repoA', 's1').status).toBe('done') // must NOT be reverted to running
 })
 
@@ -848,9 +848,9 @@ test('I2: a session untouched since before the mark still seeds normally', () =>
   const store: any = createStore()
   seed(store)
   const mark = store.seedMark()
-  store.seedStatuses('repoA', { s1: { type: 'busy' } }, mark, { owner: 'opencode' })
+  store.seedStatuses('repoA', { s1: { type: 'busy' } }, mark)
   expect(store.get('repoA', 's1').status).toBe('running')
-  store.seedStatuses('repoA', {}, mark, { owner: 'opencode' }) // now absent from the map — s1 has no live activity since the mark
+  store.seedStatuses('repoA', {}, mark) // now absent from the map — s1 has no live activity since the mark
   expect(store.get('repoA', 's1').status).toBe('done') // ordinary force-idle applies
 })
 
@@ -1013,7 +1013,7 @@ test('an unrecognised status payload shape applies nothing', () => {
   const store: any = createStore()
   store.setSessions('repoA', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-  store.seedStatuses('repoA', [{ s1: { type: 'idle' } }], Infinity, { owner: 'opencode' }) // an array, not the expected map
+  store.seedStatuses('repoA', [{ s1: { type: 'idle' } }]) // an array, not the expected map
   expect(store.get('repoA', 's1').status).toBe('running')
 })
 
@@ -1025,7 +1025,7 @@ test('a listSessions refresh does not disarm the seed watermark', () => {
   const mark = store.seedMark()
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   store.setSessions('repoA', [{ id: 's1', title: 'x', time: { created: 1, updated: 2 } }]) // reconnect refresh
-  store.seedStatuses('repoA', {}, mark, { owner: 'opencode' }) // the older in-flight seed finally lands, session absent
+  store.seedStatuses('repoA', {}, mark) // the older in-flight seed finally lands, session absent
   expect(store.get('repoA', 's1').status).toBe('running') // not "completed"
 })
 
@@ -1034,9 +1034,9 @@ test('an empty status payload applies nothing', () => {
   const store: any = createStore()
   store.setSessions('repoA', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-  store.seedStatuses('repoA', null, Infinity, { owner: 'opencode' })
+  store.seedStatuses('repoA', null)
   expect(store.get('repoA', 's1').status).toBe('running')
-  store.seedStatuses('repoA', {}, Infinity, { owner: 'opencode' }) // a real, genuinely empty map is still authoritative
+  store.seedStatuses('repoA', {}) // a real, genuinely empty map is still authoritative
   expect(store.get('repoA', 's1').status).toBe('done')
 })
 
@@ -1195,7 +1195,7 @@ test('a seed observing a new run does not reuse the previous run start', () => {
     clock.advance(40) // time passes with the session idle
 
     // a reconnect finds it busy again — a different run
-    store.seedStatuses('r', { s1: { type: 'busy' } }, Infinity, { owner: 'opencode' })
+    store.seedStatuses('r', { s1: { type: 'busy' } })
     clock.advance(5)
     store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
     expect(store.get('r', 's1').ranForMs).toBe(5) // this run, not the idle gap before it
@@ -1208,7 +1208,7 @@ test('the authoritative idle sweep marks the session idle', () => {
   const store: any = createStore()
   store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
   store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-  store.seedStatuses('r', {}, Infinity, { owner: 'opencode' }) // absent from an authoritative map = idle
+  store.seedStatuses('r', {}) // absent from an authoritative map = idle
   expect(store.get('r', 's1').status).toBe('done')
 })
 
@@ -1232,11 +1232,11 @@ test('a reconnect sweep leaves an open run unmeasured rather than reporting the 
   const store: any = createStore()
   store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
   store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-  store.seedStatuses('r', {}, Infinity, { owner: 'opencode' }) // reconnect: absent, but we have no idea when it ended
+  store.seedStatuses('r', {}) // reconnect: absent, but we have no idea when it ended
   const row = store.get('r', 's1')
   expect(row.status).toBe('done')
   expect(row.ranForMs).toBe(null) // honest unknown, not the length of the outage
-  store.seedStatuses('r', {}, Infinity, { owner: 'opencode', closeRuns: true }) // the next healthy poll
+  store.seedStatuses('r', {}, Infinity, { closeRuns: true }) // the next healthy poll
   expect(store.get('r', 's1').ranForMs).toBe(null) // still unknown: an idle record's span is not this poll's to close
 })
 
@@ -1249,7 +1249,7 @@ test('an idle frame arriving after a sweep without closeRuns still closes the ru
     store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
     store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
     clock.advance(7_000)
-    store.seedStatuses('r', {}, Infinity, { owner: 'opencode' }) // the server's map no longer lists it
+    store.seedStatuses('r', {}) // the server's map no longer lists it
     clock.advance(50)
     store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
     expect(store.get('r', 's1').ranForMs).toBe(7_050)
@@ -1267,9 +1267,9 @@ test('a run first seen by a seed after a reconnect sweep starts its own span', (
     store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
     store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
     clock.advance(60 * 60 * 1000)
-    store.seedStatuses('r', {}, Infinity, { owner: 'opencode' }) // reconnect: absent
+    store.seedStatuses('r', {}) // reconnect: absent
     clock.advance(10_000)
-    store.seedStatuses('r', { s1: { type: 'busy' } }, Infinity, { owner: 'opencode', closeRuns: true }) // running again
+    store.seedStatuses('r', { s1: { type: 'busy' } }, Infinity, { closeRuns: true }) // running again
     clock.advance(20_000)
     store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
     expect(store.get('r', 's1').ranForMs).toBe(20_000) // this run, not the hour before it
@@ -1282,7 +1282,7 @@ test('a healthy-poll sweep does close the run, since it is at most an interval l
   const store: any = createStore()
   store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
   store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-  store.seedStatuses('r', {}, Infinity, { owner: 'opencode', closeRuns: true })
+  store.seedStatuses('r', {}, Infinity, { closeRuns: true })
   expect(store.get('r', 's1').ranForMs).not.toBe(null)
 })
 
@@ -1301,9 +1301,9 @@ test('a subagent never becomes a row, whichever path first mentions it', () => {
   store.apply('r', { type: 'permission.asked', properties: { sessionID: 'ses_child', id: 'p1' } })
   store.apply('r', { type: 'question.asked', properties: { sessionID: 'ses_child', id: 'q1' } })
   store.apply('r', { type: 'session.error', properties: { sessionID: 'ses_child', error: { name: 'X' } } })
-  store.seedStatuses('r', { ses_child: { type: 'busy' } }, Infinity, { owner: 'opencode' })
-  store.seedPermissions('r', [{ id: 'p2', sessionID: 'ses_child' }], Infinity, { owner: 'opencode' })
-  store.seedQuestions('r', [{ id: 'q2', sessionID: 'ses_child' }], Infinity, { owner: 'opencode' })
+  store.seedStatuses('r', { ses_child: { type: 'busy' } })
+  store.seedPermissions('r', [{ id: 'p2', sessionID: 'ses_child' }])
+  store.seedQuestions('r', [{ id: 'q2', sessionID: 'ses_child' }])
 
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   expect(store.get('r', 'ses_child')).toBe(undefined)
@@ -1334,7 +1334,7 @@ test('a pruned child stays pruned when the same seed and events mention it again
     { id: 'ses_child', title: 'sub', parentID: 'ses_parent' },
   ])
   // every path that can mint a record, replayed with the payload shapes opencode really sends
-  store.seedStatuses('r', { ses_child: { type: 'busy' }, ses_parent: { type: 'busy' } }, Infinity, { owner: 'opencode' })
+  store.seedStatuses('r', { ses_child: { type: 'busy' }, ses_parent: { type: 'busy' } })
   store.apply('r', { type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'busy' } } })
   store.apply('r', {
     type: 'question.asked',
@@ -1342,8 +1342,8 @@ test('a pruned child stays pruned when the same seed and events mention it again
   })
   store.apply('r', { type: 'permission.asked', properties: { id: 'p1', sessionID: 'ses_child' } })
   store.apply('r', { type: 'session.error', properties: { sessionID: 'ses_child', error: 'boom' } })
-  store.seedPermissions('r', [{ id: 'p2', sessionID: 'ses_child' }], Infinity, { owner: 'opencode' })
-  store.seedQuestions('r', [{ id: 'q2', sessionID: 'ses_child', questions: [] }], Infinity, { owner: 'opencode' })
+  store.seedPermissions('r', [{ id: 'p2', sessionID: 'ses_child' }])
+  store.seedQuestions('r', [{ id: 'q2', sessionID: 'ses_child', questions: [] }])
 
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   expect(store.get('r', 'ses_child')).toBe(undefined)
@@ -1365,8 +1365,8 @@ test('a session absent from a fresh listing is retired', () => {
   store.reconcileListing('r', [
     { id: 's1', title: 'still here' },
     { id: 's2', title: 'deleted elsewhere' },
-  ], undefined, { owner: 'opencode' })
-  store.reconcileListing('r', [{ id: 's1', title: 'still here' }], undefined, { owner: 'opencode' })
+  ], undefined)
+  store.reconcileListing('r', [{ id: 's1', title: 'still here' }], undefined)
   expect(store.get('r', 's2')).toBe(undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s1'])
   expect(Object.keys(store.snapshot())).toEqual(['r:s1']) // and it stops being persisted
@@ -1375,8 +1375,8 @@ test('a session absent from a fresh listing is retired', () => {
 // #186: 2.x stops paging at a cap, so a capped listing lacks older sessions that still exist.
 test('a truncated listing upserts but retires nothing', () => {
   const store: any = createStore()
-  store.reconcileListing('r', [{ id: 's1', title: 'old but live' }, { id: 's2', title: 'new' }], undefined, { owner: 'opencode' })
-  store.reconcileListing('r', Object.assign([{ id: 's2', title: 'renamed' }], { truncated: true }), undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 's1', title: 'old but live' }, { id: 's2', title: 'new' }], undefined)
+  store.reconcileListing('r', Object.assign([{ id: 's2', title: 'renamed' }], { truncated: true }), undefined)
   expect(store.get('r', 's1')).toBeDefined()
   expect(store.get('r', 's2').title).toBe('renamed')
 })
@@ -1386,16 +1386,16 @@ test('a truncated listing upserts but retires nothing', () => {
 // slightly behind. Deleting it there would delete the session they are watching.
 test('a just-dispatched session never in a listing survives a listing without it', () => {
   const store: any = createStore()
-  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   store.setProvisionalTitle('r', 's_new', 'fix the flaky test')
-  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined, { owner: 'opencode' }) // server hasn't caught up yet
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined) // server hasn't caught up yet
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['s_new', 's1'])
   // and the row it survived as is still the dispatch's: the provisional title shows through
   // opencode's own placeholder name when the session finally appears in a listing
   store.reconcileListing('r', [
     { id: 's1', title: 'old' },
     { id: 's_new', title: 'New session - 2026-07-22T19:51:37.625Z' },
-  ], undefined, { owner: 'opencode' })
+  ], undefined)
   expect(store.get('r', 's_new').title).toBe('fix the flaky test')
 })
 
@@ -1403,9 +1403,9 @@ test('a just-dispatched session never in a listing survives a listing without it
 // created since the last GET /session.
 test('a record minted by a live event and never listed survives a listing without it', () => {
   const store: any = createStore()
-  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   store.apply('r', { type: 'session.status', properties: { sessionID: 's_live', status: { type: 'busy' } } })
-  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 's1', title: 'old' }], undefined)
   expect(store.get('r', 's_live').status).toBe('running')
 })
 
@@ -1414,8 +1414,8 @@ test('a record minted by a live event and never listed survives a listing withou
 test('a record first minted by an event is retired once it has been listed and then vanishes', () => {
   const store: any = createStore()
   store.apply('r', { type: 'session.status', properties: { sessionID: 's_live', status: { type: 'busy' } } })
-  store.reconcileListing('r', [{ id: 's_live', title: 'now listed' }], undefined, { owner: 'opencode' })
-  store.reconcileListing('r', [], undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 's_live', title: 'now listed' }], undefined)
+  store.reconcileListing('r', [], undefined)
   expect(store.get('r', 's_live')).toBe(undefined)
 })
 
@@ -1423,9 +1423,9 @@ test('a record first minted by an event is retired once it has been listed and t
 // other project's rows — including projects whose own listing is failing right now — are untouched.
 test('retiring is scoped to the listed project', () => {
   const store: any = createStore()
-  store.reconcileListing('repoA', [{ id: 'a1', title: 'in A' }], undefined, { owner: 'opencode' })
-  store.reconcileListing('repoB', [{ id: 'b1', title: 'in B' }], undefined, { owner: 'opencode' })
-  store.reconcileListing('repoB', [], undefined, { owner: 'opencode' })
+  store.reconcileListing('repoA', [{ id: 'a1', title: 'in A' }], undefined)
+  store.reconcileListing('repoB', [{ id: 'b1', title: 'in B' }], undefined)
+  store.reconcileListing('repoB', [], undefined)
   expect(store.get('repoB', 'b1')).toBe(undefined)
   expect(store.get('repoA', 'a1').title).toBe('in A')
 })
@@ -1437,17 +1437,17 @@ test('subagent pruning is unchanged by the retire sweep', () => {
   store.reconcileListing('r', [
     { id: 'ses_parent', title: 'real work' },
     { id: 'ses_child', title: 'sub', parentID: 'ses_parent' },
-  ], undefined, { owner: 'opencode' })
+  ], undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   // the child drops out of the listing entirely — still not a row, and the parent is untouched
-  store.reconcileListing('r', [{ id: 'ses_parent', title: 'real work' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 'ses_parent', title: 'real work' }], undefined)
   expect(store.get('r', 'ses_child')).toBe(undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
   // and a child that reappears in a later listing is still refused a row
   store.reconcileListing('r', [
     { id: 'ses_parent', title: 'real work' },
     { id: 'ses_child', title: 'sub', parentID: 'ses_parent' },
-  ], undefined, { owner: 'opencode' })
+  ], undefined)
   expect(store.byProject()[0].sessions.map((s: any) => s.id)).toEqual(['ses_parent'])
 })
 
@@ -1459,14 +1459,14 @@ test('subagent pruning is unchanged by the retire sweep', () => {
 test('a stale retiring listing cannot delete a session a later refresh listing introduced', () => {
   const store: any = createStore()
   const pollListing = [{ id: 's1', title: 'already there' }] // captured at T0, before the dispatch
-  store.reconcileListing('r', pollListing, undefined, { owner: 'opencode' })
+  store.reconcileListing('r', pollListing, undefined)
 
   // the dispatch path: a provisional row, then its own (non-retiring) listing that does contain it
   store.setProvisionalTitle('r', 's_new', 'make it faster')
   store.setSessions('r', [{ id: 's1', title: 'already there' }, { id: 's_new', title: 'New session - 2026-07-25T00:00:00.000Z' }], undefined)
 
   // now the T0 response finally lands. It pre-dates s_new and must not take it with it.
-  store.reconcileListing('r', pollListing, undefined, { owner: 'opencode' })
+  store.reconcileListing('r', pollListing, undefined)
   expect(store.get('r', 's_new')).toBeDefined()
   // and its provisional title survived, so the row does not fall back to opencode's placeholder
   expect(store.get('r', 's_new').title).toBe('make it faster')
@@ -1475,11 +1475,11 @@ test('a stale retiring listing cannot delete a session a later refresh listing i
 // The other half of the same rule: a refresh listing is not evidence of anything's absence.
 test('a non-retiring listing never retires, however complete it looks', () => {
   const store: any = createStore()
-  store.reconcileListing('r', [{ id: 's1', title: 'one' }, { id: 's2', title: 'two' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 's1', title: 'one' }, { id: 's2', title: 'two' }], undefined)
   store.setSessions('r', [{ id: 's1', title: 'one' }], undefined) // a dispatch/fork refresh
   expect(store.get('r', 's2')).toBeDefined()
   // ...and the retiring caller still does its job
-  store.reconcileListing('r', [{ id: 's1', title: 'one' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('r', [{ id: 's1', title: 'one' }], undefined)
   expect(store.get('r', 's2')).toBe(undefined)
 })
 
@@ -1493,7 +1493,7 @@ test('a claude row survives the seedStatuses sweep that force-idles opencode row
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 'c1', status: { type: 'busy' } } })
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   // the periodic poll: opencode's status map knows nothing about c1, and closeRuns ends run spans
-  store.seedStatuses('repoA', {}, store.seedMark(), { owner: 'opencode', closeRuns: true })
+  store.seedStatuses('repoA', {}, store.seedMark(), { closeRuns: true })
   expect(store.get('repoA', 'c1').status).toBe('running')
   expect(store.get('repoA', 'c1').ranForMs).toBe(null) // its run span was not closed either
   expect(store.get('repoA', 's1').status).toBe('done') // opencode's own row still sweeps
@@ -1505,7 +1505,7 @@ test('a backend re-listing does not erase the origin tag the sweep reads', () =>
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 'c1', status: { type: 'busy' } } })
   // streamBackend re-lists every poll, and that path rebuilds the record wholesale
   store.setSessions('repoA', [{ id: 'c1', title: 'a claude run' }], undefined)
-  store.seedStatuses('repoA', {}, store.seedMark(), { owner: 'opencode', closeRuns: true })
+  store.seedStatuses('repoA', {}, store.seedMark(), { closeRuns: true })
   expect(store.get('repoA', 'c1').status).toBe('running')
 })
 
@@ -1514,12 +1514,12 @@ test('a backend re-listing does not erase the origin tag the sweep reads', () =>
 // row unarmed. The sweep's own `!r.origin` guard (#187) is pinned by the next test.
 test("opencode's retiring listing leaves claude and copilot rows in the same directory alone", () => {
   const store: any = createStore()
-  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }, { id: 's2', title: 'gone' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }, { id: 's2', title: 'gone' }], undefined)
   for (const [id, origin] of [['c1', 'claude'], ['k1', 'copilot']]) {
     store.noteOrigin('repoA', id, origin)
     store.setSessions('repoA', [{ id, title: `a ${origin} run` }], undefined) // the backend's own listing
   }
-  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
   expect(store.get('repoA', 's2')).toBe(undefined) // the sweep still runs for opencode's own rows
   expect(store.get('repoA', 'c1').origin).toBe('claude')
   expect(store.get('repoA', 'k1').origin).toBe('copilot')
@@ -1529,9 +1529,9 @@ test("opencode's retiring listing leaves claude and copilot rows in the same dir
 // is not opencode's to retire once its origin is known.
 test("opencode's retiring listing never retires a row with another backend's origin, even an armed one", () => {
   const store: any = createStore()
-  store.reconcileListing('repoA', [{ id: 'c1', title: 'a claude run' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('repoA', [{ id: 'c1', title: 'a claude run' }], undefined)
   store.noteOrigin('repoA', 'c1', 'claude')
-  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
   expect(store.get('repoA', 'c1').origin).toBe('claude')
 })
 
@@ -1540,7 +1540,7 @@ test("opencode's retiring listing never retires a row with another backend's ori
 test('authoritative seeds and sweeps touch only the rows of the backend that owns them', () => {
   const store: any = createStore()
   for (const [id, origin] of [['c1', 'claude'], ['c2', 'claude'], ['k1', 'copilot']]) store.noteOrigin('repoA', id, origin)
-  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined, { owner: 'opencode' })
+  store.reconcileListing('repoA', [{ id: 's1', title: 'opencode' }], undefined)
   store.reconcileListing('repoA', [{ id: 'c1', title: 'a claude run' }, { id: 'c2', title: 'another' }], undefined, { owner: 'claude' })
   store.reconcileListing('repoA', [{ id: 'k1', title: 'a copilot run' }], undefined, { owner: 'copilot' })
   expect(['s1', 'c1', 'c2', 'k1'].map((id) => Boolean(store.get('repoA', id)))).toEqual([true, true, true, true])
@@ -1582,15 +1582,15 @@ test('the synthetic "needs input" permission survives an authoritative pending s
   const store: any = createStore()
   seed(store)
   store.noteOrigin('repoA', 'c1', 'claude')
-  // what a process backend's normaliser emits for a run that ended having been refused a tool
+  // what backend-normalise emits for a run that ended having been refused a tool
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 'c1', status: { type: 'idle' } } })
   store.apply('repoA', {
     type: 'permission.asked',
     properties: { sessionID: 'c1', id: 'c1:denied', permission: 'Bash — attach to approve' },
   })
   expect(store.get('repoA', 'c1').status).toBe('waiting')
-  store.seedPermissions('repoA', [], store.seedMark(), { owner: 'opencode' }) // opencode's GET /permission cannot know about it
-  store.seedQuestions('repoA', [], store.seedMark(), { owner: 'opencode' })
+  store.seedPermissions('repoA', [], store.seedMark()) // opencode's GET /permission cannot know about it
+  store.seedQuestions('repoA', [], store.seedMark())
   expect(store.get('repoA', 'c1').status).toBe('waiting')
 })
 
@@ -1611,7 +1611,7 @@ test('a dropped permission.asked is recovered by an additive seed — the row re
   // omission the authoritative replace would act on, and the reason it cannot run on a timer.
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's2', id: 'p2', permission: 'edit' } })
   // the server has had this pending the whole time; its event was never delivered
-  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], store.seedMark(), { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], store.seedMark(), { additive: true })
   const row = store.get('repoA', 's1')
   expect(row.status).toBe('waiting')
   expect(row.pendingRequest).toBe(true)
@@ -1625,7 +1625,7 @@ test('a dropped question.asked is recovered by an additive seed — the row reac
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   expect(store.get('repoA', 's1').status).toBe('running')
   store.apply('repoA', { type: 'question.asked', properties: { sessionID: 's2', id: 'q2', questions: [] } })
-  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }], store.seedMark(), { owner: 'opencode', additive: true })
+  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }], store.seedMark(), { additive: true })
   const row = store.get('repoA', 's1')
   expect(row.status).toBe('waiting')
   expect(row.pendingRequest).toBe(true)
@@ -1640,8 +1640,8 @@ test('a dropped question.asked is recovered by an additive seed — the row reac
 test('an additive seed recovers a dropped request before any live event has been applied', () => {
   const store: any = createStore()
   seed(store)
-  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], store.seedMark(), { owner: 'opencode', additive: true })
-  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's2', questions: [] }], store.seedMark(), { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], store.seedMark(), { additive: true })
+  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's2', questions: [] }], store.seedMark(), { additive: true })
   expect(store.get('repoA', 's1').status).toBe('waiting')
   expect(store.get('repoA', 's2').status).toBe('waiting')
 })
@@ -1655,7 +1655,7 @@ test('an additive seed does not resurrect a permission answered while its GET wa
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
   const mark = store.seedMark() // the poll issues GET /permission here; the response will still list p1
   store.apply('repoA', { type: 'permission.replied', properties: { sessionID: 's1', requestID: 'p1', reply: 'once' } })
-  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], mark, { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], mark, { additive: true })
   expect(store.pendingFor('repoA', 's1')).toEqual([])
   expect(store.get('repoA', 's1').status).not.toBe('waiting')
 })
@@ -1666,7 +1666,7 @@ test('an additive seed does not resurrect a question answered while its GET was 
   store.apply('repoA', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [] } })
   const mark = store.seedMark()
   store.apply('repoA', { type: 'question.replied', properties: { sessionID: 's1', requestID: 'q1' } })
-  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }], mark, { owner: 'opencode', additive: true })
+  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }], mark, { additive: true })
   expect(store.pendingQuestionsFor('repoA', 's1')).toEqual([])
 })
 
@@ -1678,7 +1678,7 @@ test('an authoritative seed does not resurrect a permission answered while its G
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
   const mark = store.seedMark()
   store.apply('repoA', { type: 'permission.replied', properties: { sessionID: 's1', requestID: 'p1', reply: 'once' } })
-  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], mark, { owner: 'opencode' })
+  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], mark)
   expect(store.pendingFor('repoA', 's1')).toEqual([])
   expect(store.get('repoA', 's1').status).not.toBe('waiting')
 })
@@ -1689,7 +1689,7 @@ test('an authoritative seed does not resurrect a question answered while its GET
   store.apply('repoA', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [] } })
   const mark = store.seedMark()
   store.apply('repoA', { type: 'question.replied', properties: { sessionID: 's1', requestID: 'q1' } })
-  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }], mark, { owner: 'opencode' })
+  store.seedQuestions('repoA', [{ id: 'q1', sessionID: 's1', questions: [] }], mark)
   expect(store.pendingQuestionsFor('repoA', 's1')).toEqual([])
 })
 
@@ -1701,7 +1701,7 @@ test('an authoritative seed keeps a still-pending request on a record with a fre
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p2', permission: 'edit' } })
   const mark = store.seedMark()
   store.apply('repoA', { type: 'permission.replied', properties: { sessionID: 's1', requestID: 'p1', reply: 'once' } })
-  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }, { id: 'p2', sessionID: 's1', permission: 'edit' }], mark, { owner: 'opencode' })
+  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }, { id: 'p2', sessionID: 's1', permission: 'edit' }], mark)
   expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['p2'])
 })
 
@@ -1715,9 +1715,9 @@ test('a missed request refused alongside an answered one is recovered by the nex
   const mark = store.seedMark()
   store.apply('repoA', { type: 'permission.replied', properties: { sessionID: 's1', requestID: 'p1', reply: 'once' } })
   const listed = [{ id: 'p1', sessionID: 's1', permission: 'bash' }, { id: 'p2', sessionID: 's1', permission: 'edit' }]
-  store.seedPermissions('repoA', listed, mark, { owner: 'opencode' })
+  store.seedPermissions('repoA', listed, mark)
   expect(store.pendingFor('repoA', 's1')).toEqual([])
-  store.seedPermissions('repoA', [listed[1]], store.seedMark(), { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [listed[1]], store.seedMark(), { additive: true })
   expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['p2'])
 })
 
@@ -1728,11 +1728,11 @@ test('a request refused after a same-seed idle clear is recovered by the next ad
   const store: any = createStore()
   seed(store)
   const mark = store.seedMark()
-  store.seedStatuses('repoA', { s1: { type: 'idle' } }, mark, { owner: 'opencode' })
+  store.seedStatuses('repoA', { s1: { type: 'idle' } }, mark)
   const p2 = { id: 'p2', sessionID: 's1', permission: 'bash' }
-  store.seedPermissions('repoA', [p2], mark, { owner: 'opencode' })
+  store.seedPermissions('repoA', [p2], mark)
   expect(store.pendingFor('repoA', 's1')).toEqual([])
-  store.seedPermissions('repoA', [p2], store.seedMark(), { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [p2], store.seedMark(), { additive: true })
   expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['p2'])
 })
 
@@ -1744,8 +1744,8 @@ test('the mount/reconnect path still replaces authoritatively — an absent entr
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
   store.apply('repoA', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [] } })
   const mark = store.seedMark()
-  store.seedPermissions('repoA', [], mark, { owner: 'opencode' }) // no `additive` — the default is the replace
-  store.seedQuestions('repoA', [], mark, { owner: 'opencode' })
+  store.seedPermissions('repoA', [], mark) // no options — the default is the replace
+  store.seedQuestions('repoA', [], mark)
   expect(store.pendingFor('repoA', 's1')).toEqual([])
   expect(store.pendingQuestionsFor('repoA', 's1')).toEqual([])
   expect(store.get('repoA', 's1').status).toBe('idle')
@@ -1758,7 +1758,7 @@ test('an additive seed leaves a non-opencode row alone', () => {
   const store: any = createStore()
   seed(store)
   store.noteOrigin('repoA', 'c1', 'claude')
-  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 'c1', permission: 'bash' }], store.seedMark(), { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 'c1', permission: 'bash' }], store.seedMark(), { additive: true })
   expect(store.pendingFor('repoA', 'c1')).toEqual([])
 })
 
@@ -1771,7 +1771,7 @@ test('an additive seed does not restamp an entry the store already has', () => {
     type: 'permission.asked',
     properties: { sessionID: 's1', id: 'p1', permission: 'bash', __askedAt: 1000 },
   })
-  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], store.seedMark(), { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [{ id: 'p1', sessionID: 's1', permission: 'bash' }], store.seedMark(), { additive: true })
   expect(store.get('repoA', 's1').waitingSince).toBe(1000)
 })
 
@@ -1961,9 +1961,9 @@ test('#48: the seed path\'s explicit idle clears a permission answered off-strea
   for (let i = 0; i < 10; i++) {
     // exactly the periodic seedLiveState pass: explicit idle + the additive-only pending seeds
     const mark = store.seedMark()
-    store.seedStatuses('repoA', { s1: { type: 'idle' }, s2: { type: 'idle' } }, mark, { owner: 'opencode', closeRuns: true })
-    store.seedPermissions('repoA', [], mark, { owner: 'opencode', additive: true })
-    store.seedQuestions('repoA', [], mark, { owner: 'opencode', additive: true })
+    store.seedStatuses('repoA', { s1: { type: 'idle' }, s2: { type: 'idle' } }, mark, { closeRuns: true })
+    store.seedPermissions('repoA', [], mark, { additive: true })
+    store.seedQuestions('repoA', [], mark, { additive: true })
   }
   const perm = store.get('repoA', 's1')
   expect(perm.pendingRequest).toBe(false)
@@ -1979,10 +1979,10 @@ test('#48: pendingClearedSeq >= mark, so the same poll\'s additive seed cannot r
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'perm1', permission: 'bash' } })
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   const mark = store.seedMark()
-  store.seedStatuses('repoA', { s1: { type: 'idle' } }, mark, { owner: 'opencode', closeRuns: true })
+  store.seedStatuses('repoA', { s1: { type: 'idle' } }, mark, { closeRuns: true })
   // The GET /permission snapshot in hand still lists the answered request — the clear has to outrank it.
-  store.seedPermissions('repoA', [{ sessionID: 's1', id: 'perm1', permission: 'bash' }], mark, { owner: 'opencode', additive: true })
-  store.seedQuestions('repoA', [], mark, { owner: 'opencode', additive: true })
+  store.seedPermissions('repoA', [{ sessionID: 's1', id: 'perm1', permission: 'bash' }], mark, { additive: true })
+  store.seedQuestions('repoA', [], mark, { additive: true })
   expect(store.get('repoA', 's1').pendingRequest).toBe(false)
   expect(store.get('repoA', 's1').status).toBe('done')
 })
@@ -1993,7 +1993,7 @@ test('#48 control: the ABSENCE sweep still does NOT clear pending state — abse
   store.apply('repoA', { type: 'permission.asked', properties: { sessionID: 's1', id: 'perm1', permission: 'bash' } })
   store.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   const mark = store.seedMark()
-  store.seedStatuses('repoA', {}, mark, { owner: 'opencode', closeRuns: true }) // s1 merely absent, never named idle
+  store.seedStatuses('repoA', {}, mark, { closeRuns: true }) // s1 merely absent, never named idle
   expect(store.get('repoA', 's1').pendingRequest).toBe(true)
   expect(store.get('repoA', 's1').status).toBe('waiting')
 })
@@ -2013,9 +2013,9 @@ test('#52: seedStatuses records a run for a session it first sees as `retry`', (
   const store: any = createStore()
   seed(store)
   const mark = store.seedMark()
-  store.seedStatuses('repoA', { s1: { type: 'retry', attempt: 1 } }, mark, { owner: 'opencode', closeRuns: true })
+  store.seedStatuses('repoA', { s1: { type: 'retry', attempt: 1 } }, mark, { closeRuns: true })
   expect(store.get('repoA', 's1').status).toBe('running')
-  store.seedStatuses('repoA', {}, store.seedMark(), { owner: 'opencode', closeRuns: true }) // the retry finished; s1 drops off the map
+  store.seedStatuses('repoA', {}, store.seedMark(), { closeRuns: true }) // the retry finished; s1 drops off the map
   const row = store.get('repoA', 's1')
   expect(row.status).toBe('done')
   expect(row.ranForMs).not.toBeNull()
@@ -2074,7 +2074,7 @@ test('#55: seeded pending stamps sort above every pre-mark live entry and below 
       { sessionID: 's1', id: 'pB', permission: 'bash missed-B' },
     ],
     mark,
-    { owner: 'opencode', additive: true },
+    { additive: true },
   )
   const stamps = store.pendingFor('repoA', 's1')
   expect(stamps.map((p: any) => p.id)).toEqual(['p1', 'pA', 'pB', 'p2']) // was ['pA','p1','pB','p2'], pA at -2
@@ -2100,7 +2100,7 @@ test('#55: seedQuestions stamps the same interval, preserving the server\'s olde
       { sessionID: 's1', id: 'qB', questions: [{ question: 'missed-B?' }] },
     ],
     mark,
-    { owner: 'opencode', additive: true },
+    { additive: true },
   )
   expect(store.pendingQuestionsFor('repoA', 's1').map((q: any) => q.id)).toEqual(['q1', 'qA', 'qB', 'q2'])
 })
@@ -2203,7 +2203,7 @@ test('an explicit idle closes the span only when the seed says its timing means 
     const store: any = createStore()
     store.setSessions('p', [{ id: 's1', title: 'a', time: { updated: 1 } }], {})
     store.apply('p', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-    store.seedStatuses('p', { s1: { type: 'idle' } }, Infinity, { owner: 'opencode', closeRuns })
+    store.seedStatuses('p', { s1: { type: 'idle' } }, Infinity, { closeRuns })
     const r = store.get('p', 's1')
     if (closeRuns) expect(typeof r.ranForMs).toBe('number')
     else expect(r.ranForMs ?? null).toBe(null)

@@ -277,7 +277,7 @@ export function createDiscovery({
         // The one reconcileListing caller, because it is the one chainSeed serializes per worktree —
         // so a stale listing can never land after a newer one and delete what the newer one just
         // saw. Every other listing goes through setSessions, which never retires.
-        store.reconcileListing(worktree, list, seen, { owner: 'opencode' })
+        store.reconcileListing(worktree, list, seen)
       } catch {
         // A failed relist is not worth flagging the project offline for — the stream is the
         // authority on that, and the next tick tries again.

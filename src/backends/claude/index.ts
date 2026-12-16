@@ -9,7 +9,7 @@ import { appendFileSync, closeSync, readFileSync, readdirSync, rmSync, statSync 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ProcessBackend, BackendEventHandlers, EventSubscription, SessionRef } from '../../types.ts'
-import { claudeNormaliser, normaliseClaudeSessions } from './normalise.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from '../../backend-normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { atomicWrite } from '../../paths.ts'
 import { encodeProjectDir, listTranscripts, projectsDir, readTranscriptMessages, TAIL_WINDOW } from './projects.ts'
@@ -431,8 +431,8 @@ export function createClaudeBackend({
     delete: async () => {
       throw new Error('claude cannot delete a session: it would mean unlinking a transcript out of ~/.claude/projects, which is Claude Code state')
     },
-    // The translation into the store's vocabulary lives in ./normalise.ts, on top of the shared
-    // vocabulary machinery in ../normalise.ts; the contract is what puts it on this adapter (H3).
+    // The translation into the store's vocabulary lives in backend-normalise.ts with the rest of
+    // the vocabulary machinery; the contract is what puts it on this adapter (H3).
     normaliseSessions: normaliseClaudeSessions,
     createNormaliser: claudeNormaliser,
   }
