@@ -17,7 +17,8 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { ownershipLost, ownershipVerified } from '../src/backends/opencode/request.ts'
-import { claudeNormaliser, copilotNormaliser, normaliseClaudeSessions, normaliseCopilotSessions } from '../src/backend-normalise.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
+import { copilotNormaliser, normaliseCopilotSessions } from '../src/backends/copilot/normalise.ts'
 import { headerRows } from '../src/ui/header.ts'
 
 // Every render is torn down after its test. Without this, each instance keeps its timers alive —
