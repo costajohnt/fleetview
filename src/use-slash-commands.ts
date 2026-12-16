@@ -1,5 +1,4 @@
 import { withMember, type Roster } from './roster-store.ts'
-import { DEFAULT_BACKEND } from './backends/index.ts'
 import type { AppAction, AttachTarget, Backend, ModelPair } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
@@ -72,7 +71,7 @@ export function useSlashCommands({
           forkedId = forked.id
           // The fork belongs to the backend that made it, tagged the way a process-backend dispatch tags a
           // dispatch, so its later keys go to that adapter and not to opencode.
-          const external = backend.name !== DEFAULT_BACKEND
+          const external = !backend.capabilities.listsForks
           if (external) store.noteOrigin(row.projectKey, forked.id, backend.name)
           updateRoster((prev) =>
             withMember(prev, row.projectKey, forked.id, { ...(args ? { prompt: args.slice(0, 2000) } : {}), ...(external ? { backend: backend.name } : {}) }),
