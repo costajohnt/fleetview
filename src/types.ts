@@ -347,7 +347,7 @@ export type ProcessBackend = Backend & {
   // satisfy this by polling and calling onEvent themselves.
   events(target: { directory: string }, handlers: BackendEventHandlers): EventSubscription
   // Normalisation is part of the contract (H3), not a string-keyed chain beside it: each adapter
-  // states how its listings and events become the store's vocabulary (backend-normalise.ts is the
+  // states how its listings and events become the store's vocabulary (backends/normalise.ts is the
   // vocabulary's home and documents the rules). opencode needs none — its payloads ARE the
   // vocabulary — and a new backend cannot silently pass its wire format through unnormalised.
   normaliseSessions(rows: ListedSession[] | null | undefined): ListedSession[]
