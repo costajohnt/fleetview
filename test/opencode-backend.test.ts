@@ -72,7 +72,7 @@ test('attach hands the client the full env and survives a detach', () => {
 // opencode is the parity baseline, so every flag is true — the flags exist to describe the backends
 // that can't do these things, and this pins the baseline they're compared against.
 test('opencode declares the full capability set', () => {
-  expect(backend().capabilities).toEqual({ rename: true, delete: true })
+  expect(backend().capabilities).toEqual({ rename: true, delete: true, savedReplies: true, serverDispatch: true, listsForks: true })
   expect(backend().name).toBe('opencode')
 })
 

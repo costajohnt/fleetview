@@ -1,6 +1,6 @@
 import { basename } from 'node:path'
 import { existsSync } from 'node:fs'
-import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
+import { isProcessBackend } from './backends/index.ts'
 import { shouldIsolate, worktreeName, logNameCollision, logDispatchDebug, createLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { stripControl, truncateGraphemes } from './text-utils.ts'
 import { assertSessionId, MalformedSessionId } from './backends/session-id.ts'
@@ -249,7 +249,7 @@ export function useDispatch({
     // Coalesce to undefined (not null) when neither is set — createSession omits the field entirely.
     const effectiveAgent = agent ?? initialAgent ?? undefined
     let route: DispatchRoute
-    if (name === DEFAULT_BACKEND) route = opencodeRoute(shell, effectiveAgent)
+    if (backend?.capabilities.serverDispatch) route = opencodeRoute(shell, effectiveAgent)
     else if (!isProcessBackend(backend)) return flash(`no ${name} backend`)
     // `!` is opencode's shell-job route (POST /session/:id/shell); a process-backed CLI has no
     // equivalent, and quietly sending the command as a prompt would run something else entirely.
