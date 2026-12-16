@@ -12,108 +12,81 @@ const appExit = (json: string) => JSON.parse(json).keybinds.app_exit as string
 
 test('an empty config becomes a fresh one holding the stock keys plus left', () => {
   for (const empty of ['', '  \n']) {
-    const out = text(addBackKey(empty))
-    expect(JSON.parse(out)).toEqual({ keybinds: { app_exit: `${STOCK_APP_EXIT},left` } })
+    expect(JSON.parse(text(addBackKey(empty)))).toEqual({ keybinds: { app_exit: `${STOCK_APP_EXIT},left` } })
   }
 })
 
 test('a config without keybinds gains the block and keeps everything else', () => {
-  const src = '{\n  "theme": "tokyonight",\n  "model": "a/b"\n}\n'
-  const out = text(addBackKey(src))
-  expect(JSON.parse(out)).toEqual({ theme: 'tokyonight', model: 'a/b', keybinds: { app_exit: `${STOCK_APP_EXIT},left` } })
-  expect(out.startsWith('{\n  "theme": "tokyonight",\n  "model": "a/b",\n  "keybinds"')).toBe(true)
+  const out = text(addBackKey('{\n  "$schema": "https://opencode.ai/config.json",\n  "model": "a/b"\n}\n'))
+  expect(JSON.parse(out)).toEqual({ $schema: 'https://opencode.ai/config.json', model: 'a/b', keybinds: { app_exit: `${STOCK_APP_EXIT},left` } })
+  expect(out.endsWith('\n')).toBe(true)
 })
 
 test('keybinds without app_exit gets one, and other bindings are untouched', () => {
-  const src = '{\n  "keybinds": {\n    "leader": "ctrl+x"\n  }\n}'
-  const out = text(addBackKey(src))
+  const out = text(addBackKey('{"keybinds":{"leader":"ctrl+x"}}'))
   expect(JSON.parse(out).keybinds).toEqual({ leader: 'ctrl+x', app_exit: `${STOCK_APP_EXIT},left` })
-  expect(out).toContain('    "leader": "ctrl+x",\n    "app_exit"')
 })
 
 test("an existing app_exit is extended, never replaced — the user's own keys stay", () => {
-  const out = text(addBackKey('{"keybinds":{"app_exit":"ctrl+q"}}'))
-  expect(appExit(out)).toBe('ctrl+q,left')
-  expect(out).toBe('{"keybinds":{"app_exit":"ctrl+q,left"}}')
+  expect(appExit(text(addBackKey('{"keybinds":{"app_exit":"ctrl+q"}}')))).toBe('ctrl+q,left')
+  // "" means no exit keys at all; adding left to it must not resurrect the stock ones.
+  expect(appExit(text(addBackKey('{"keybinds":{"app_exit":""}}')))).toBe('left')
 })
 
 test('an app_exit that already binds left is left alone; shift+left is a different key', () => {
-  expect('unchanged' in addBackKey('{"keybinds":{"app_exit":"ctrl+c, left ,ctrl+d"}}')).toBe(true)
+  expect(addBackKey('{"keybinds":{"app_exit":"ctrl+c, left ,ctrl+d"}}')).toEqual({ unchanged: true })
   expect(hasBackKey('{"keybinds":{"app_exit":"left"}}')).toBe(true)
   expect(appExit(text(addBackKey('{"keybinds":{"app_exit":"shift+left"}}')))).toBe('shift+left,left')
   expect(hasBackKey('{"keybinds":{"app_exit":"ctrl+c"}}')).toBe(false)
   expect(hasBackKey('{}')).toBe(false)
+  expect(hasBackKey('')).toBe(false)
 })
 
-test('JSONC comments, trailing commas and odd formatting come through byte-for-byte outside the edit', () => {
-  const src = `// my opencode config
-{
-  /* the model */ "model": "a/b", // pinned
-  "keybinds": {
-    // leave this alone
-    "leader": "ctrl+x", // leader
-  },
-  "note": "https://example.com/{not} // a url",
-}
-`
-  const out = text(addBackKey(src))
-  expect(out).toContain('// my opencode config')
-  expect(out).toContain('/* the model */ "model": "a/b", // pinned')
-  expect(out).toContain('// leave this alone')
-  expect(out).toContain('"note": "https://example.com/{not} // a url",')
-  // The trailing comment still belongs to "leader": the new member goes after it.
-  expect(out).toMatch(/"leader": "ctrl\+x", \/\/ leader\n    "app_exit": "[^"]+",\n/)
-  expect(hasBackKey(out)).toBe(true)
-  // Removing what was added restores the original app_exit state without touching the comments.
-  expect(hasBackKey(text(removeBackKey(out)))).toBe(false)
+test("the file's indent and line endings are kept", () => {
+  expect(text(addBackKey('{\n\t"model": "a/b"\n}\n')).split('\n')[1]).toBe('\t"model": "a/b",')
+  expect(text(addBackKey('{\n    "model": "a/b"\n}\n')).split('\n')[1]).toBe('    "model": "a/b",')
+  const crlf = text(addBackKey('{\r\n  "model": "a/b"\r\n}\r\n'))
+  expect(crlf.replace(/\r\n/g, '')).not.toContain('\n')
 })
 
-test('a trailing comma on the last member does not produce a double comma', () => {
-  const out = text(addBackKey('{\n  "model": "a/b",\n}'))
-  expect(out).not.toMatch(/,\s*,/)
-  expect(hasBackKey(out)).toBe(true)
-})
-
-test('a comment trailing a last member with no trailing comma stays with that member', () => {
-  const out = text(addBackKey('{\n  "model": "a/b" // pinned\n}'))
-  expect(out).toContain('"model": "a/b", // pinned\n  "keybinds"')
-  expect(hasBackKey(out)).toBe(true)
-})
-
-test('CRLF files get CRLF lines, not a mix', () => {
-  const out = text(addBackKey('{\r\n  "model": "a/b"\r\n}\r\n'))
-  expect(out.replace(/\r\n/g, '')).not.toContain('\n')
-})
-
-test('an empty object, with or without whitespace, takes the member', () => {
-  for (const src of ['{}', '{ }', '{\n}\n']) expect(appExit(text(addBackKey(src)))).toBe(`${STOCK_APP_EXIT},left`)
-  expect(appExit(text(addBackKey('{"keybinds":{}}')))).toBe(`${STOCK_APP_EXIT},left`)
+test('a config with comments or trailing commas is refused, never rewritten', () => {
+  const cases: Record<string, string> = {
+    'line comments': '{\n  // mine\n  "model": "a/b"\n}',
+    'block comments': '{ /* mine */ "model": "a/b" }',
+    'a trailing comma': '{"model": "a/b",}',
+    'a BOM': '﻿{"model":"a/b"}',
+  }
+  for (const [label, src] of Object.entries(cases)) {
+    expect(addBackKey(src), label).toHaveProperty('error')
+    expect(removeBackKey(src), label).toHaveProperty('error')
+  }
 })
 
 test('what it cannot place safely is refused with a reason instead of guessed at', () => {
   const cases: Record<string, string> = {
     'a top-level array': '[1,2]',
+    'a top-level string': '"x"',
     'keybinds that is not an object': '{"keybinds": "none"}',
     'app_exit that is not a string': '{"keybinds":{"app_exit": ["ctrl+c"]}}',
-    'an unterminated string': '{"model": "oops',
-    'an unterminated object': '{"a": {"b": 1}',
-    'trailing garbage': '{} {}',
-    'a comment-only empty object': '{ /* later */ }',
-    'no object at all': '// just a comment',
+    'unterminated JSON': '{"model": "oops',
   }
   for (const [label, src] of Object.entries(cases)) expect(addBackKey(src), label).toHaveProperty('error')
 })
 
+test('a JSONC file that already binds left is recognised, and a commented-out line is not', () => {
+  expect(hasBackKey('{\n  // mine\n  "keybinds": { "app_exit": "ctrl+c,left" }, // x\n}')).toBe(true)
+  expect(hasBackKey('{ /* c */ "keybinds": { "app_exit": "left" } }')).toBe(true)
+  expect(hasBackKey('{\n  // "keybinds": { "app_exit": "left" }\n  "model": "a/b"\n}')).toBe(false)
+  expect(hasBackKey('{\n  "model": "a/b", // no keybinds here\n}')).toBe(false)
+})
+
 test('removeBackKey takes only left out and reports nothing-to-do otherwise', () => {
   expect(appExit(text(removeBackKey('{"keybinds":{"app_exit":"ctrl+c,left,ctrl+d"}}')))).toBe('ctrl+c,ctrl+d')
+  // Left alone means back to the default, not an app_exit that binds nothing.
+  expect(JSON.parse(text(removeBackKey('{"keybinds":{"app_exit":"left","leader":"ctrl+x"}}'))).keybinds).toEqual({ leader: 'ctrl+x' })
   expect(removeBackKey('{"keybinds":{"app_exit":"ctrl+c"}}')).toEqual({ unchanged: true })
   expect(removeBackKey('{"model":"a/b"}')).toEqual({ unchanged: true })
   expect(removeBackKey('{"keybinds":{}}')).toEqual({ unchanged: true })
-  expect(removeBackKey('not json')).toHaveProperty('error')
-})
-
-test('a UTF-8 BOM at the start of the file is tolerated', () => {
-  expect(hasBackKey(text(addBackKey('﻿{"model":"a/b"}')))).toBe(true)
 })
 
 // --- the file ------------------------------------------------------------------------------------
@@ -149,12 +122,36 @@ test('planEnable never writes', () => {
   expect(existsSync(join(dir, 'opencode.json'))).toBe(false)
 })
 
-test('an existing opencode.jsonc is the file edited, and its comments survive', () => {
+test('the stub opencode.jsonc that opencode writes itself is plain JSON, so it is edited and keeps its $schema', () => {
   const dir = scratch()
-  writeFileSync(join(dir, 'opencode.jsonc'), '{\n  // mine\n  "model": "a/b"\n}\n')
+  writeFileSync(join(dir, 'opencode.jsonc'), '{\n  "$schema": "https://opencode.ai/config.json"\n}\n')
   expect(enable(dir).file).toBe(join(dir, 'opencode.jsonc'))
   expect(existsSync(join(dir, 'opencode.json'))).toBe(false)
-  expect(readFileSync(join(dir, 'opencode.jsonc'), 'utf8')).toContain('// mine')
+  const out = JSON.parse(readFileSync(join(dir, 'opencode.jsonc'), 'utf8'))
+  expect(out.$schema).toBe('https://opencode.ai/config.json')
+  expect(out.keybinds.app_exit).toBe(`${STOCK_APP_EXIT},left`)
+})
+
+test('a commented config is left byte-for-byte alone and reported as unsupported', () => {
+  const dir = scratch()
+  const file = join(dir, 'opencode.jsonc')
+  const src = '{\n  // mine\n  "model": "a/b"\n}\n'
+  writeFileSync(file, src)
+  expect(planEnable(dir)).toMatchObject({ status: 'unsupported', file })
+  expect(enable(dir)).toMatchObject({ status: 'unsupported', file })
+  expect(readFileSync(file, 'utf8')).toBe(src)
+  // Nothing of ours in it, so undo has nothing to do — and says so rather than "can't edit".
+  expect(disable(dir)).toEqual({ status: 'nothing', file })
+})
+
+test('a commented config where the user already added left counts as done; undoing it is theirs to do', () => {
+  const dir = scratch()
+  const file = join(dir, 'opencode.jsonc')
+  const src = '{\n  // mine\n  "keybinds": { "app_exit": "ctrl+c,left" }\n}\n'
+  writeFileSync(file, src)
+  expect(planEnable(dir)).toEqual({ status: 'already', file })
+  expect(disable(dir)).toMatchObject({ status: 'unsupported', file })
+  expect(readFileSync(file, 'utf8')).toBe(src)
 })
 
 test('left already bound in either file counts, wherever it was put', () => {
@@ -186,10 +183,4 @@ test('a symlinked config is written through, and the file keeps its mode', () =>
   expect(lstatSync(join(dir, 'opencode.json')).isSymbolicLink()).toBe(true)
   expect(hasBackKey(readFileSync(real, 'utf8'))).toBe(true)
   expect(statSync(real).mode & 0o777).toBe(0o600)
-})
-
-test('disable leaves a config it cannot read alone and says why', () => {
-  const dir = scratch()
-  writeFileSync(join(dir, 'opencode.json'), '[')
-  expect(disable(dir)).toMatchObject({ status: 'unsupported' })
 })

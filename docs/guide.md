@@ -227,10 +227,10 @@ text in the prompt just moves the cursor.
 The first time the roster opens with opencode installed, fleetview offers to set this up: it names the
 file, asks `[y/N]`, and remembers the answer, so it asks once. Say no and it never asks again.
 `fleetview setup` does it on request and `fleetview setup --undo` takes it back out;
-`FLEETVIEW_NO_SETUP_PROMPT=1` silences the offer. The edit is a one-line splice into
-`~/.config/opencode/opencode.jsonc` (or `opencode.json`, created if neither exists): comments and
-formatting stay as they were, a symlinked config is written through, and a file fleetview can't
-edit safely is left untouched with the snippet printed instead.
+`FLEETVIEW_NO_SETUP_PROMPT=1` silences the offer. It edits `~/.config/opencode/opencode.jsonc`
+(or `opencode.json`, created if neither exists) when that file is plain JSON, keeping its indent
+and writing through a symlink. A config with comments or trailing commas is never rewritten, since
+that would drop the comments: fleetview prints the snippet below for you to merge in instead.
 
 To do it by hand, merge this into your opencode config, keeping any `keybinds` you already have:
 

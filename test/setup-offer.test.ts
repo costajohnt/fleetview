@@ -139,3 +139,26 @@ test('fleetview setup on a config it cannot edit says so, exits 1, and changes n
   expect(readFileSync(r.config, 'utf8')).toBe('[')
   expect(existsSync(r.stateFile)).toBe(false)
 })
+
+test('a commented config that already binds left is not asked about or flagged as unsupported', async () => {
+  const r = rig('y')
+  mkdirSync(r.dir, { recursive: true })
+  writeFileSync(r.config, '{\n  // mine\n  "keybinds": { "app_exit": "ctrl+c,left" }\n}\n')
+  await offerBackArrow(r.deps)
+  expect(r.asked).toHaveLength(0)
+  expect(r.logged).toHaveLength(0)
+  expect(loadSetup(r.stateFile)).toEqual({ backArrow: 'accepted' })
+})
+
+test('undoing in a commented config tells the user to remove left themselves, not to add it', () => {
+  const r = rig()
+  mkdirSync(r.dir, { recursive: true })
+  const src = '{\n  // mine\n  "keybinds": { "app_exit": "ctrl+c,left" }\n}\n'
+  writeFileSync(r.config, src)
+  const codes: number[] = []
+  runSetup({ undo: true }, { dir: r.dir, stateFile: r.stateFile, log: (l) => void r.logged.push(l), setExitCode: (c) => void codes.push(c) })
+  expect(codes).toEqual([1])
+  expect(r.logged.join('\n')).toContain('Remove "left"')
+  expect(r.logged.join('\n')).not.toContain('Merge this')
+  expect(readFileSync(r.config, 'utf8')).toBe(src)
+})

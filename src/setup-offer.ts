@@ -94,7 +94,7 @@ export async function offerBackArrow({
   if (plan.status === 'unsupported') {
     // Say so once and stop: a config we cannot edit safely is the user's to edit, and asking again
     // every launch would only repeat this.
-    log(`fleetview: can't safely edit ${tilde(plan.file)} (${plan.reason}). To make ← on an empty opencode prompt return to the roster, add:\n${MANUAL}`)
+    log(`fleetview: can't safely edit ${tilde(plan.file)} (${plan.reason}). To make ← on an empty opencode prompt return to the roster, merge this into it:\n${MANUAL}`)
     return remember(stateFile, 'declined')
   }
   const answer = await ask(
@@ -112,7 +112,7 @@ export async function offerBackArrow({
   } else log(describe(outcome))
 }
 
-function describe(outcome: SetupOutcome): string {
+function describe(outcome: SetupOutcome, undo = false): string {
   const file = tilde(outcome.file)
   switch (outcome.status) {
     case 'enabled':
@@ -124,7 +124,9 @@ function describe(outcome: SetupOutcome): string {
     case 'nothing':
       return `fleetview: nothing to undo — "left" isn't bound to app_exit in ${file}.`
     case 'unsupported':
-      return `fleetview: can't safely edit ${file} (${outcome.reason}). Add this yourself:\n${MANUAL}`
+      return undo
+        ? `fleetview: can't safely edit ${file} (${outcome.reason}). Remove "left" from its app_exit yourself.`
+        : `fleetview: can't safely edit ${file} (${outcome.reason}). Merge this into it yourself:\n${MANUAL}`
   }
 }
 
@@ -135,7 +137,7 @@ export function runSetup(
   { dir = configDir(), stateFile = defaultSetupFile(), log = console.log, setExitCode = (code: number) => void (process.exitCode = code) } = {},
 ) {
   const outcome = undo ? disable(dir) : enable(dir)
-  log(describe(outcome))
+  log(describe(outcome, undo))
   if (outcome.status === 'unsupported') return setExitCode(1)
   // Whichever way it was done on purpose, the first-run question has been answered.
   remember(stateFile, undo ? 'declined' : 'accepted')

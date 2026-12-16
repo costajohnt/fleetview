@@ -26,11 +26,11 @@ can't see the prompt), so it is configured in opencode, whose keybind layer reso
 input context.
 
 1. Run `fleetview setup`. It adds `left` to `app_exit` in the user's opencode config
-   (`~/.config/opencode/opencode.jsonc` or `opencode.json`), keeping existing keybinds, comments and
-   formatting, and prints what it changed. `fleetview setup --undo` reverses it. The user is also
-   offered this once, interactively, the first time the roster opens, so if they already answered
-   that prompt `setup` is still the way to change the answer. `fleetview setup` exits 1 and edits
-   nothing when it can't safely edit the file — then do step 2 by hand.
+   (`~/.config/opencode/opencode.jsonc` or `opencode.json`), keeping existing keybinds, and prints
+   what it changed. It only rewrites plain JSON: a config with comments or trailing commas is left
+   untouched (exit 1) and you merge the snippet in by hand, as in step 2. `fleetview setup --undo`
+   reverses it. The user is also offered this once, interactively, the first time the roster opens;
+   if they already answered that prompt, `setup` is still the way to change the answer.
 2. By hand (only if `setup` refused): merge — do not replace — this into the config, keeping any
    existing `keybinds` entries and `app_exit`'s stock keys. `.jsonc` may contain comments, so edit
    carefully and don't round-trip it through a strict JSON parser:
