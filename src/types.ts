@@ -2,6 +2,7 @@
 // dynamic — the server can add fields between versions — so these describe only the fields fleetview
 // actually reads, and stay permissive (index signatures / optional) rather than claiming a closed
 // shape. Anything looser than this lives inline with a // TODO(types) note where it is used.
+import type { RosterClient } from './backends/opencode/client.ts'
 
 // The one narrowing gate every read of a dynamic payload goes through. `unknown` is the honest type
 // for a value the server chose the shape of, and this is what turns one into something a field can
@@ -238,14 +239,13 @@ export type BackendCapabilities = {
   rename: boolean
   delete: boolean // the CLI can remove a stored session; false means ^x^x can only stop, not delete
   // #322: the server-style surface, declared rather than inferred from the name `opencode`.
-  // A failed peek reply is saved and re-sent through the server client instead of reported as refused.
+  // A failed peek reply is saved and re-sent later through this adapter's own prompt() instead of
+  // reported as refused.
   savedReplies: boolean
-  // Dispatch goes through the server route (createSession, server worktrees, `!` shell jobs)
-  // rather than the process route (backend.dispatch, local `git worktree add`).
+  // This adapter exposes an opencode-compatible server client (Backend.serverClient), and dispatch
+  // takes the server route through it (createSession, server worktrees, `!` shell jobs) rather than
+  // the process route (backend.dispatch, local `git worktree add`).
   serverDispatch: boolean
-  // The server listing knows a fork, so /fork relists it; otherwise the fork is tagged with its
-  // backend and left to that backend's periodic listing.
-  listsForks: boolean
 }
 
 // How to hand the terminal to a session (#261). `env` is the child's whole environment: opencode's
@@ -319,6 +319,12 @@ export type Backend = {
   // backend has no channel to deliver an answer on (a headless run's denials are after the fact).
   respondPermission?(requestID: string, reply: 'once' | 'always' | 'reject', directory: string): Promise<unknown>
   respondQuestion?(requestID: string, answers: unknown, directory: string): Promise<unknown>
+  // The backend's own listing of a project, which already knows a fork it just made, so /fork
+  // relists through it. Absent: the fork is tagged with its backend and left to that backend's
+  // periodic listing.
+  listServerSessions?(directory: string): Promise<ListedSession[]>
+  // Present only when capabilities.serverDispatch is set: the client the server dispatch route uses.
+  serverClient?: RosterClient
 }
 
 // The process-backed family (claude, copilot): no server, so the roster lists, dispatches and

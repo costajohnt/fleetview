@@ -1,15 +1,15 @@
 import { withMember, type Roster } from './roster-store.ts'
+import { DEFAULT_BACKEND } from './backends/index.ts'
 import type { AppAction, AttachTarget, Backend, ModelPair } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
-import type { RosterClient, ProviderInfo } from './backends/opencode/client.ts'
+import type { ProviderInfo } from './backends/opencode/client.ts'
 import type { RosterSession } from './ui/view-types.ts'
 
 // The slash commands fleetview runs itself (`/exit`, `/quit`, `/fork`, `/model`) — the
 // `view-command` branch of App's submit, lifted out the same way useDispatch was. Re-invoked per
 // render, so the returned runner closes over that render's selection and provider list.
 export function useSlashCommands({
-  client,
   store,
   seen,
   hasOpencode,
@@ -25,7 +25,6 @@ export function useSlashCommands({
   exit,
   flash,
 }: {
-  client: RosterClient
   store: SessionStore
   seen?: SeenMap
   hasOpencode: boolean
@@ -71,7 +70,10 @@ export function useSlashCommands({
           forkedId = forked.id
           // The fork belongs to the backend that made it, tagged the way a process-backend dispatch tags a
           // dispatch, so its later keys go to that adapter and not to opencode.
-          const external = !backend.capabilities.listsForks
+          // Tagged by name, not by whether it can relist: a roster member without `backend` is
+          // opencode's, so an untagged fork from any other adapter would be routed to opencode.
+          const external = backend.name !== DEFAULT_BACKEND
+          const relist = backend.listServerSessions
           if (external) store.noteOrigin(row.projectKey, forked.id, backend.name)
           updateRoster((prev) =>
             withMember(prev, row.projectKey, forked.id, { ...(args ? { prompt: args.slice(0, 2000) } : {}), ...(external ? { backend: backend.name } : {}) }),
@@ -79,9 +81,9 @@ export function useSlashCommands({
           if (args) await backend.prompt(forked.id, args, row.projectKey)
           done = true
           flash(`forked → ${forked.id.slice(0, 12)}${args ? ' (prompt sent)' : ''}`)
-          // opencode's listing is the only one that knows an opencode fork; another backend's row
-          // is picked up by its own periodic listing.
-          if (!external) store.setSessions(row.projectKey, await client.listSessions(row.projectKey), seen)
+          // Relisted through the adapter that made the fork; a backend without listServerSessions has
+          // its row picked up by its own periodic listing.
+          if (relist) store.setSessions(row.projectKey, await relist(row.projectKey), seen)
         } catch {
           // Only the refresh failed: the fork and its prompt landed, and the next poll relists.
           if (done) return

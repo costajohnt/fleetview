@@ -14,9 +14,8 @@ import { isAbsolute } from 'node:path'
 const OPENCODE_CAPABILITIES = {
   rename: true, // PATCH /session/:id
   delete: true, // DELETE /session/:id
-  savedReplies: true, // re-sent with promptAsync on the project poll
-  serverDispatch: true, // POST /session, /experimental/worktree, /session/:id/shell
-  listsForks: true, // GET /session lists the fork
+  savedReplies: true, // re-sent through prompt() (promptAsync) on the project poll
+  serverDispatch: true, // serverClient: POST /session, /experimental/worktree, /session/:id/shell
 } as const
 
 // The client is passed in rather than built here: fleetview already holds one per server for the
@@ -36,6 +35,9 @@ export function createOpencodeBackend({ server, client }: { server: ServerRef; c
   return {
     name: 'opencode',
     capabilities: OPENCODE_CAPABILITIES,
+    serverClient: client,
+    // GET /session lists a fork the moment it exists.
+    listServerSessions: (directory) => client.listSessions(directory),
     prompt: (id, text, directory) => client.promptAsync(id, text, directory),
     fork: (id, directory) => client.forkSession(id, directory),
     listMessages: (id, directory) => client.listMessages(id, directory),

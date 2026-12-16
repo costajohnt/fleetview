@@ -56,7 +56,7 @@ function writeSession(stateDir: string, id: string, cwd: string, { pid, events }
 test("copilot declares what it cannot do rather than inheriting opencode's answers", () => {
   const { backend } = harness()
   expect(backend.name).toBe('copilot')
-  expect(backend.capabilities).toEqual({ rename: false, delete: false, savedReplies: false, serverDispatch: false, listsForks: false })
+  expect(backend.capabilities).toEqual({ rename: false, delete: false, savedReplies: false, serverDispatch: false })
   expect([backend.fork, backend.listMessages, backend.shell, backend.respondPermission, backend.respondQuestion]).toEqual([undefined, undefined, undefined, undefined, undefined])
 })
 

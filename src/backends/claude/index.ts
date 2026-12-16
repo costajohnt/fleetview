@@ -28,7 +28,6 @@ const CAPABILITIES = {
   delete: false, // would mean unlinking a transcript out of ~/.claude/projects, which is Claude Code state
   savedReplies: false,
   serverDispatch: false,
-  listsForks: false,
 } as const
 
 // How long between reads of a run log. There is no stream to block on, so this is the whole of the
