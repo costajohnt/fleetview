@@ -237,6 +237,15 @@ export type ServerRef = {
 export type BackendCapabilities = {
   rename: boolean
   delete: boolean // the CLI can remove a stored session; false means ^x^x can only stop, not delete
+  // #322: the server-style surface, declared rather than inferred from the name `opencode`.
+  // A failed peek reply is saved and re-sent through the server client instead of reported as refused.
+  savedReplies: boolean
+  // Dispatch goes through the server route (createSession, server worktrees, `!` shell jobs)
+  // rather than the process route (backend.dispatch, local `git worktree add`).
+  serverDispatch: boolean
+  // The server listing knows a fork, so /fork relists it; otherwise the fork is tagged with its
+  // backend and left to that backend's periodic listing.
+  listsForks: boolean
 }
 
 // How to hand the terminal to a session (#261). `env` is the child's whole environment: opencode's

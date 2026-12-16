@@ -137,10 +137,9 @@ export function usePeek({
     if (!body) return
     const key = `${row.projectKey}:${row.id}`
     const backend = backendFor(row)
-    // opencode-vs-everything-else, by the adapter's own name now that backendFor returns one for
-    // opencode rows too (H2): the saved-reply queue below is surface opencode alone has, not a
-    // question of whether an adapter exists.
-    const external = backend.name !== DEFAULT_BACKEND
+    // The saved-reply queue below is server surface the adapter declares (#322), not a question of
+    // whether an adapter exists or what it is called.
+    const external = !backend.capabilities.savedReplies
     // A `!` reply is the backend's shell route; the process-backed CLIs have no equivalent, and
     // sending the command as a prompt would run something else entirely.
     const shell = backend.shell

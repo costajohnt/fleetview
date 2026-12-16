@@ -4176,6 +4176,61 @@ test("/fork and peek on a non-opencode row that can fork and read messages use t
   expect(deps.client.listMessages).not.toHaveBeenCalled()
 })
 
+// #322: the server-style paths follow what the adapter declares, not whether it is named opencode.
+test('/fork on a backend declaring listsForks relists the server instead of tagging the fork', async () => {
+  const deps = makeDeps()
+  const claude = { ...fakeBackend('claude', { listsForks: true }, [claudeRow('c1', 'claude work')]), fork: vi.fn(async () => ({ id: 'c2' })) }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), claude },
+      initialBackend: 'claude',
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  await typeText(stdin, lastFrame, '/fork')
+  stdin.write('\r')
+  await waitFor(() => deps.persistRoster.mock.calls.some(([r]: any) => r.sessions.some((m: any) => m.id === 'c2')))
+  const members = (deps.persistRoster.mock.calls as any).findLast(([r]: any) => r.sessions.some((m: any) => m.id === 'c2'))[0].sessions
+  expect(members.find((m: any) => m.id === 'c2')).not.toHaveProperty('backend')
+  await waitFor(() => lastFrame().includes('forked → c2'))
+})
+
+test('a dispatch to a backend declaring serverDispatch takes the server route, `!` included', async () => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude', { serverDispatch: true })
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude }, initialBackend: 'claude' }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await typeText(stdin, lastFrame, '!npm test')
+  stdin.write('\r')
+  await waitFor(() => deps.client.runShell.mock.calls.length > 0)
+  expect(deps.client.createSession).toHaveBeenCalled()
+  expect(claude.dispatch).not.toHaveBeenCalled()
+  expect(lastFrame()).not.toContain('shell jobs run on opencode')
+})
+
+test('a failed peek reply is saved only when the backend declares savedReplies', async () => {
+  for (const savedReplies of [true, false]) {
+    const deps = makeDeps()
+    deps.client.promptAsync = vi.fn(() => Promise.reject(new Error('down')))
+    const base = opencodeStub(deps)
+    const srv = { ...base, name: 'srv', capabilities: { ...base.capabilities, savedReplies } }
+    const { stdin, lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: srv } }))
+    await waitFor(() => lastFrame().includes('fix tests'))
+    stdin.write(' ')
+    await waitFor(() => lastFrame().includes('reply · ! runs a shell command'))
+    stdin.write('try again')
+    await tick()
+    stdin.write('\r')
+    await waitFor(() => lastFrame().includes(savedReplies ? "couldn't send — saved" : "couldn't send — srv refused the resume"))
+    unmount()
+  }
+})
+
 // #233: the real claude adapter over a fake ~/.claude: peek on a claude row shows its transcript,
 // labelled as claude's, without asking the opencode server about a claude id.
 test("peek on a claude row shows the session's transcript", async () => {
