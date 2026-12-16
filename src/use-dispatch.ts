@@ -38,7 +38,6 @@ const isolationFailure = (e: unknown, target: string) => {
 const notIsolated = (refused: string) => `not isolated${refused ? ` (worktree failed: ${refused})` : ''}, it edits the checkout`
 
 export function useDispatch({
-  client,
   store,
   seen,
   backendRegistry,
@@ -73,7 +72,6 @@ export function useDispatch({
   setSelectedKey,
   dirExistsImpl = existsSync,
 }: {
-  client: RosterClient
   store: SessionStore
   seen?: SeenMap
   backendRegistry: Record<string, Backend>
@@ -135,7 +133,8 @@ export function useDispatch({
     failed: (worktreeRemoved: boolean) => string
   }
 
-  const opencodeRoute = (shell: boolean, agent: string | undefined): DispatchRoute => ({
+  // The server route, over the client the adapter itself exposes (Backend.serverClient), not App's.
+  const opencodeRoute = (client: RosterClient, shell: boolean, agent: string | undefined): DispatchRoute => ({
     on: '',
     noProjects: 'no opencode projects discovered yet',
     attaches: true,
@@ -249,7 +248,7 @@ export function useDispatch({
     // Coalesce to undefined (not null) when neither is set — createSession omits the field entirely.
     const effectiveAgent = agent ?? initialAgent ?? undefined
     let route: DispatchRoute
-    if (backend?.capabilities.serverDispatch) route = opencodeRoute(shell, effectiveAgent)
+    if (backend?.capabilities.serverDispatch && backend.serverClient) route = opencodeRoute(backend.serverClient, shell, effectiveAgent)
     else if (!isProcessBackend(backend)) return flash(`no ${name} backend`)
     // `!` is opencode's shell-job route (POST /session/:id/shell); a process-backed CLI has no
     // equivalent, and quietly sending the command as a prompt would run something else entirely.

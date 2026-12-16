@@ -4176,10 +4176,14 @@ test("/fork and peek on a non-opencode row that can fork and read messages use t
   expect(deps.client.listMessages).not.toHaveBeenCalled()
 })
 
-// #322: the server-style paths follow what the adapter declares, not whether it is named opencode.
-test('/fork on a backend declaring listsForks relists the server instead of tagging the fork', async () => {
+// #322: the server-style paths go through the adapter that owns the row, never App's opencode client.
+test("/fork relists through the forking adapter's own listServerSessions, and tags the fork with it", async () => {
   const deps = makeDeps()
-  const claude = { ...fakeBackend('claude', { listsForks: true }, [claudeRow('c1', 'claude work')]), fork: vi.fn(async () => ({ id: 'c2' })) }
+  const claude = {
+    ...fakeBackend('claude', {}, [claudeRow('c1', 'claude work')]),
+    fork: vi.fn(async () => ({ id: 'c2' })),
+    listServerSessions: vi.fn(async () => [claudeRow('c1', 'claude work'), claudeRow('c2', 'the fork')]),
+  }
   const { stdin, lastFrame } = render(
     React.createElement(App, {
       ...deps,
@@ -4192,15 +4196,34 @@ test('/fork on a backend declaring listsForks relists the server instead of tagg
   await waitFor(() => lastFrame().includes('claude work'))
   await typeText(stdin, lastFrame, '/fork')
   stdin.write('\r')
-  await waitFor(() => deps.persistRoster.mock.calls.some(([r]: any) => r.sessions.some((m: any) => m.id === 'c2')))
-  const members = (deps.persistRoster.mock.calls as any).findLast(([r]: any) => r.sessions.some((m: any) => m.id === 'c2'))[0].sessions
-  expect(members.find((m: any) => m.id === 'c2')).not.toHaveProperty('backend')
+  await waitFor(() => claude.listServerSessions.mock.calls.length > 0)
+  expect(claude.listServerSessions).toHaveBeenCalledWith('/x/alpha')
   await waitFor(() => lastFrame().includes('forked → c2'))
+  await waitFor(() => deps.persistRoster.mock.calls.some(([r]: any) => r.sessions.some((m: any) => m.id === 'c2' && m.backend === 'claude')))
+})
+
+// The listsForks flag became the adapter's listServerSessions; opencode's is GET /session, so its
+// fork is relisted from the server and its membership stays untagged (absent means opencode).
+test('/fork on a backend declaring listsForks relists the server instead of tagging the fork', async () => {
+  const deps = makeDeps()
+  // claude is registered (and the launch default) but has no rows, so the fork is opencode's.
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude: fakeBackend('claude') }, initialBackend: 'claude' }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  deps.client.listSessions.mockClear()
+  await typeText(stdin, lastFrame, '/fork')
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('forked → s10'))
+  await waitFor(() => deps.client.listSessions.mock.calls.some((c: any) => c[0] === '/x/alpha'))
+  const members = (deps.persistRoster.mock.calls as any).findLast(([r]: any) => r.sessions.some((m: any) => m.id === 's10'))[0].sessions
+  expect(members.find((m: any) => m.id === 's10')).not.toHaveProperty('backend')
 })
 
 test('a dispatch to a backend declaring serverDispatch takes the server route, `!` included', async () => {
   const deps = makeDeps()
-  const claude = fakeBackend('claude', { serverDispatch: true })
+  // The route's client is the one the adapter exposes, so a declaring backend brings its own.
+  const claude = { ...fakeBackend('claude', { serverDispatch: true }), serverClient: deps.client }
   const { stdin, lastFrame } = render(
     React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude }, initialBackend: 'claude' }),
   )
@@ -4229,6 +4252,41 @@ test('a failed peek reply is saved only when the backend declares savedReplies',
     await waitFor(() => lastFrame().includes(savedReplies ? "couldn't send — saved" : "couldn't send — srv refused the resume"))
     unmount()
   }
+})
+
+// #322: a queued reply is re-sent through the adapter of the row it was typed on, never through
+// the opencode client.
+test("a saved reply on a non-opencode backend is re-sent through that backend's own prompt()", async () => {
+  const deps = makeDeps()
+  let fail = true
+  const claude = {
+    ...fakeBackend('claude', { savedReplies: true }, [claudeRow('c1', 'claude work')]),
+    prompt: vi.fn(async (..._args: any[]) => {
+      if (fail) throw new Error('down')
+      return {}
+    }),
+  }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      projectPollMs: 40,
+      backends: { opencode: opencodeStub(deps), claude },
+      initialBackend: 'claude',
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('reply · ! runs a shell command'))
+  stdin.write('try again')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes("couldn't send — saved"))
+  fail = false
+  await waitFor(() => claude.prompt.mock.calls.length > 1, 4000)
+  expect(claude.prompt.mock.calls.at(-1)).toEqual(['c1', 'try again', '/x/alpha'])
+  expect(deps.client.promptAsync).not.toHaveBeenCalled()
 })
 
 // #233: the real claude adapter over a fake ~/.claude: peek on a claude row shows its transcript,

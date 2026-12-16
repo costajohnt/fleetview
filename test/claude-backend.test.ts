@@ -49,7 +49,7 @@ test('claude declares what it cannot do rather than inheriting opencode’s answ
   // fork is the interesting absence: `claude --resume --fork-session` works, but the adapter has no
   // fork() to reach it, so the absence describes fleetview, not the CLI.
   const { b } = backend()
-  expect(b.capabilities).toEqual({ rename: false, delete: false, savedReplies: false, serverDispatch: false, listsForks: false })
+  expect(b.capabilities).toEqual({ rename: false, delete: false, savedReplies: false, serverDispatch: false })
   expect([b.fork, b.shell, b.respondPermission, b.respondQuestion]).toEqual([undefined, undefined, undefined, undefined])
   expect(b.name).toBe('claude')
 })
