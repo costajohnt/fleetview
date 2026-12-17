@@ -52,11 +52,11 @@ export async function seedPending(
   await Promise.all([
     client
       .listPermissions(worktree)
-      .then((p) => store.seedPermissions(worktree, p, mark, { additive }))
+      .then((p) => store.seedPermissions(worktree, p, mark, { additive, owner: 'opencode' }))
       .catch(() => { outcome.permissions = false }),
     client
       .listQuestions(worktree)
-      .then((q) => store.seedQuestions(worktree, q, mark, { additive }))
+      .then((q) => store.seedQuestions(worktree, q, mark, { additive, owner: 'opencode' }))
       .catch(() => { outcome.questions = false }),
   ])
   return outcome
@@ -80,7 +80,7 @@ export async function seedDirectory(
   }: { mark?: number; statusOf?: StatusSnapshot; listed?: ListedSession[]; pending?: boolean; additive?: boolean; closeRuns?: boolean } = {},
 ): Promise<SeedOutcome> {
   await (statusOf ? statusOf(worktree, listed) : client.sessionStatus(worktree))
-    .then((s) => store.seedStatuses(worktree, s, mark, { closeRuns }))
+    .then((s) => store.seedStatuses(worktree, s, mark, { closeRuns, owner: 'opencode' }))
     .catch(() => {})
   if (!pending) return { permissions: true, questions: true }
   // M4: a half that fails here silently no-ops, so a session whose status just seeded idle can
