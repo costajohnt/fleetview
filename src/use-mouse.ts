@@ -22,6 +22,7 @@ export function useMouse({
   backgroundedNoticeRows,
   setSelectedKey,
   toggleCollapsed,
+  expandHidden,
   attach,
 }: {
   // The roster is live: roster mode, server ready, nothing attached.
@@ -37,6 +38,7 @@ export function useMouse({
   backgroundedNoticeRows: number
   setSelectedKey: (key: string | null) => void
   toggleCollapsed: (projectKey: string) => void
+  expandHidden: (projectKey: string) => void
   attach: (row: AttachTarget) => void
 }) {
   // Click-to-act, mirroring the keyboard: a click selects a row, a click on the selected row
@@ -63,6 +65,7 @@ export function useMouse({
       setSelectedKey(line.key)
       return toggleCollapsed(line.projectKey)
     }
+    if (line.type === 'hidden') return line.expandable ? expandHidden(line.projectKey) : undefined
     if (line.type !== 'session') return
     // One click launches: select and attach in the same press (John's ask; the old
     // select-then-click-again dance made the first click feel dead).

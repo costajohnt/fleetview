@@ -207,6 +207,13 @@ export function App({
   // key that session has now (#18).
   const selectedSessionRef = useRef<{ projectKey: string; id: string } | null>(null)
   const [view, setView] = useState('main') // main | browse
+  // How many rows each browse project shows once its `… N more` line has been opened, in steps of
+  // VISIBLE_PER_PROJECT (a project can hold thousands). Kept for as long as browse is open, so
+  // toggling ^b away and back starts capped again.
+  const [expandedCaps, setExpandedCaps] = useState<ReadonlyMap<string, number>>(new Map())
+  useEffect(() => {
+    if (view !== 'browse') setExpandedCaps((prev) => (prev.size ? new Map() : prev))
+  }, [view])
   const [rosterState, setRosterState] = useState<RosterState>(roster)
   const [mode, setMode] = useState('roster') // roster | rename | peek | help
   // The dispatch input is always mounted in roster mode and owns every printable key. Enter,
@@ -408,11 +415,13 @@ export function App({
       // Filters apply here too. The footer switched to "filtering" in browse while the list stayed
       // exactly as it was, which states something the view is not doing.
       const sessions = applyFilter(byRepoSessions.get(p.worktree) ?? [], activeFilter, agentOf, promptOf)
+      const groupCap = cap === Infinity ? cap : (expandedCaps.get(p.worktree) ?? cap)
       return {
         projectKey: p.worktree,
         repoName: basename(p.worktree) || p.worktree,
-        hidden: Math.max(0, sessions.length - cap),
-        sessions: sessions.slice(0, cap),
+        hidden: Math.max(0, sessions.length - groupCap),
+        sessions: sessions.slice(0, groupCap),
+        expandable: true,
       }
     })
   const browseGroups = () => browseGroupsWith(VISIBLE_PER_PROJECT)
@@ -609,11 +618,12 @@ export function App({
     setPendingSelect(null)
   }, [pendingSelect, navRows])
   const selectedHeader = navRow?.type === 'header' ? navRow.projectKey : null
+  const selectedHidden = navRow?.type === 'hidden' ? navRow.projectKey : null
   const found = flat.findIndex((row) => keyOf(row) === selectedKey)
   // Falls back to the top row when the selected session is gone (deleted, filtered out by a view
   // switch, or never set), which is also what makes the first ↑/↓ after startup work.
   const sel = found >= 0 ? found : 0
-  const current = selectedHeader ? undefined : navRow?.type === 'session' ? navRow.session : flat[sel]
+  const current = navRow?.type === 'session' ? navRow.session : navRow ? undefined : flat[sel]
   const memberKeySet = new Set(rosterState.sessions.map((s) => `${s.worktree}:${s.id}`))
   // Keyed on rendered rows, not roster.sessions.length: a ghost-only roster (members whose
   // sessions no longer exist) must still show the hint rather than an inert blank screen (F1).
@@ -957,6 +967,16 @@ export function App({
       }
     })
 
+  // Enter/space/click on a browse `… N more` line: reveal VISIBLE_PER_PROJECT more rows of that
+  // project and select the first one revealed, so repeated Enter walks down the list and the marker
+  // keeps counting what is still hidden.
+  const expandHidden = (projectKey: string) => {
+    const shown = expandedCaps.get(projectKey) ?? VISIBLE_PER_PROJECT
+    const revealed = unfoldedGroups.find((g) => g.projectKey === projectKey)?.sessions[shown]
+    setExpandedCaps((prev) => new Map(prev).set(projectKey, shown + VISIBLE_PER_PROJECT))
+    if (revealed) setSelectedKey(`${projectKey}:${revealed.id}`)
+  }
+
   // ^x — stop, then delete on a second press — lives in use-stop-delete.ts.
   const { deleteGroup, stopOrDelete } = useStopDelete({
     client,
@@ -998,6 +1018,7 @@ export function App({
     pastes,
     current,
     selectedHeader,
+    selectedHidden,
     navRows,
     navSel,
     unfoldedGroups,
@@ -1015,6 +1036,7 @@ export function App({
     deleteGroup,
     stopOrDelete,
     toggleCollapsed,
+    expandHidden,
     submit,
     attach,
     openPeek,
@@ -1037,6 +1059,7 @@ export function App({
     backgroundedNoticeRows,
     setSelectedKey,
     toggleCollapsed,
+    expandHidden,
     attach,
   })
 
