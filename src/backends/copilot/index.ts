@@ -7,25 +7,26 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProcessBackend } from '../../types.ts'
-import { copilotNormaliser, normaliseCopilotSessions } from '../../backend-normalise.ts'
+import { copilotNormaliser, normaliseCopilotSessions } from './normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { foldEvents, initialRun, parseJsonlChunk, type CopilotStatus, type RunState } from './events.ts'
-import { listSessions, lockInfo, runningPid, sessionStateDir } from './sessions.ts'
+import { listSessions, listSessionsIn, lockInfo, runningPid, sessionStateDir } from './sessions.ts'
 import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
 import { assertSessionId } from '../session-id.ts'
 
 // Measured, not aspirational — each `false` is a thing the CLI cannot do, not a thing left unbuilt.
-// `questions` is the load-bearing one: a headless run that lacks a permission fails the tool with
-// `code: "denied"`, tells nobody, and still exits 0. There is no request to surface and no channel
-// to answer it on, so a roster offering to approve something would be lying. No fork() (no
-// fork/branch/clone anywhere in `copilot --help`), listMessages() (the transcript is a file in
-// copilot's state dir, not a wire API peek can fetch) or shell() either.
+// No respondPermission()/respondQuestion() is the load-bearing absence: a headless run that lacks a
+// permission fails the tool with `code: "denied"`, tells nobody, and still exits 0. There is no
+// request to surface and no channel to answer it on, so a roster offering to approve something
+// would be lying. No fork() (no fork/branch/clone anywhere in `copilot --help`), listMessages() (the
+// transcript is a file in copilot's state dir, not a wire API peek can fetch) or shell() either.
 const CAPABILITIES = {
   rename: false, // -n/--name titles a session at creation; nothing renames one after
   delete: false, // the CLI has no surface for removing a stored session
-  questions: false, // headless denial is silent and unanswerable
+  savedReplies: false,
+  serverDispatch: false,
 } as const
 
 // How often events() re-reads the sessions in a directory. Every tick is a directory listing and a
@@ -137,6 +138,7 @@ export function createCopilotBackend({
     name: 'copilot',
     capabilities: CAPABILITIES,
     listSessions: async (directory) => listSessions(directory, stateDir),
+    listSessionsIn: async (directories) => listSessionsIn(directories, stateDir),
 
     // fleetview mints the id rather than reading it back. In JSON mode copilot only announces the
     // session id on the run's final `result` line, so a dispatch that waited to learn it would block
@@ -301,7 +303,7 @@ export function createCopilotBackend({
     attach: ({ id, directory }) => {
       assertSessionId(id)
       if (busy(id)) throw new Error(STILL_WORKING)
-      return ['copilot', '-C', directory, `--resume=${id}`]
+      return { argv: ['copilot', '-C', directory, `--resume=${id}`], env: childEnv(), survivesDetach: false }
     },
 
     async abort(id) {
@@ -361,8 +363,8 @@ export function createCopilotBackend({
     async delete() {
       throw new Error('copilot cannot delete a session')
     },
-    // The translation into the store's vocabulary lives in backend-normalise.ts with the rest of
-    // the vocabulary machinery; the contract is what puts it on this adapter (H3).
+    // The translation into the store's vocabulary lives in ./normalise.ts, on top of the shared
+    // vocabulary machinery in ../normalise.ts; the contract is what puts it on this adapter (H3).
     normaliseSessions: normaliseCopilotSessions,
     createNormaliser: copilotNormaliser,
   }

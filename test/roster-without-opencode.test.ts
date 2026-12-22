@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { App } from '../src/app.ts'
 import { createBackends, fallbackBackend, NO_AGENT_CLI, onPath } from '../src/backends/index.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
-import { claudeNormaliser, normaliseClaudeSessions } from '../src/backend-normalise.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
 import { tick, waitFor } from './helpers.ts'
 
 const live: any[] = []
@@ -44,12 +44,12 @@ const deadClient = () => {
 
 const fakeClaude = (sessions: any[] = []) => ({
   name: 'claude',
-  capabilities: { rename: false, delete: false, questions: false },
+  capabilities: { rename: false, delete: false },
   listSessions: vi.fn(async () => sessions),
   dispatch: vi.fn(async ({ directory }: any) => ({ id: 'claude-9', directory })),
   prompt: vi.fn(async () => ({})),
   events: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),
-  attach: ({ id }: any) => ['claude', '--resume', id],
+  attach: ({ id }: any) => ({ argv: ['claude', '--resume', id], env: {}, survivesDetach: false }),
   abort: vi.fn(async () => ({})),
   rename: vi.fn(async () => ({})),
   delete: vi.fn(async () => ({})),

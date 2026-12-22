@@ -17,7 +17,8 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { ownershipLost, ownershipVerified } from '../src/backends/opencode/request.ts'
-import { claudeNormaliser, copilotNormaliser, normaliseClaudeSessions, normaliseCopilotSessions } from '../src/backend-normalise.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
+import { copilotNormaliser, normaliseCopilotSessions } from '../src/backends/copilot/normalise.ts'
 import { headerRows } from '../src/ui/header.ts'
 
 // Every render is torn down after its test. Without this, each instance keeps its timers alive —
@@ -349,7 +350,7 @@ test('dispatch membership survives a promptAsync failure', async () => {
   expect(deps.persistRoster).toHaveBeenCalledWith(
     expect.objectContaining({
       sessions: expect.arrayContaining([expect.objectContaining({ worktree: '/x/alpha', id: 's9' })]),
-    }),
+    }), expect.any(Array)
   )
 })
 
@@ -377,7 +378,7 @@ test('browse: ^x twice also prunes the ghost roster membership + persists (F1)',
   stdin.write('\x18')
   await waitFor(() => deps.client.deleteSession.mock.calls.length > 0 && deps.persistRoster.mock.calls.some((c: any) => c[0].sessions.length === 0))
   expect(deps.client.deleteSession).toHaveBeenCalledWith('s1', '/x/alpha')
-  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }))
+  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }), expect.any(Array))
 })
 
 test('main: ^o removes from roster only — session NOT deleted or stopped', async () => {
@@ -402,7 +403,7 @@ test('main: ^x twice removes from roster AND deletes the session', async () => {
   stdin.write('\x18')
   await waitFor(() => deps.client.deleteSession.mock.calls.length > 0 && deps.persistRoster.mock.calls.some((c: any) => c[0].sessions.length === 0))
   expect(deps.client.deleteSession).toHaveBeenCalledWith('s1', '/x/alpha')
-  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }))
+  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }), expect.any(Array))
 })
 
 test('main: ^x twice — deleteSession failure re-adds membership so the row reappears, not silently gone (F2)', async () => {
@@ -418,7 +419,7 @@ test('main: ^x twice — deleteSession failure re-adds membership so the row rea
   expect(deps.persistRoster).toHaveBeenLastCalledWith(
     expect.objectContaining({
       sessions: expect.arrayContaining([expect.objectContaining({ worktree: '/x/alpha', id: 's1' })]),
-    }),
+    }), expect.any(Array)
   )
 })
 
@@ -594,7 +595,7 @@ test('session.deleted SSE event prunes roster membership and persists (explicit 
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
   onEvent('/x/alpha', { type: 'session.deleted', properties: { info: { id: 's1' } } })
   await waitFor(() => deps.persistRoster.mock.calls.some((c: any) => c[0].sessions.length === 0))
-  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }))
+  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }), expect.any(Array))
 })
 
 test('killing the selected last row clamps selection; Enter targets the remaining session', async () => {
@@ -657,6 +658,37 @@ test('an idle roster writes seen.json once, not on every tick', async () => {
   await new Promise((r) => setTimeout(r, 2_500)) // two more flush windows of relisting
   expect(deps.client.listSessions.mock.calls.length).toBeGreaterThan(5)
   expect(persistSeen).toHaveBeenCalledTimes(1)
+})
+
+// #315: a save skipped on a busy lock (persistSeen answers false) is not recorded as written, so the
+// identical payload is retried on the next tick, and again on the way out if it is still unsaved.
+test('a seen.json save skipped on a busy lock is retried with the same payload', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() => Promise.resolve([{ id: 's1', title: 'fix tests', time: { updated: 1_000 } }]))
+  let busy = true
+  const persistSeen = vi.fn(() => !busy)
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen, projectPollMs: 20 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => persistSeen.mock.calls.length >= 2) // retried though nothing changed
+  busy = false
+  const calls = persistSeen.mock.calls.length
+  await waitFor(() => persistSeen.mock.calls.length > calls)
+  await new Promise((r) => setTimeout(r, 1_500)) // written now: the idle ticks stop saving
+  const settled = persistSeen.mock.calls.length
+  unmount()
+  expect(persistSeen).toHaveBeenCalledTimes(settled)
+  expect(JSON.stringify(persistSeen.mock.calls.at(-1))).toBe(JSON.stringify(persistSeen.mock.calls[0]))
+})
+
+test('the exit flush retries a save the busy lock skipped', async () => {
+  const deps = makeDeps()
+  const persistSeen = vi.fn(() => false)
+  const { lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), persistSeen }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => persistSeen.mock.calls.length > 0)
+  const calls = persistSeen.mock.calls.length
+  unmount()
+  expect(persistSeen.mock.calls.length).toBe(calls + 1)
 })
 
 // The save runs on a timer, where a throw is an uncaught exception and cli.ts exits on those.
@@ -995,6 +1027,35 @@ test('a server-manager line that arrives while attached is shown on detach', asy
   }
 })
 
+// #279 item 5: recovery found a server on another port while attached; the remount waits for the
+// detach, and the roster seen in between must not call the server unreachable.
+test('a remount deferred by an attach runs after detach without an unreachable banner', async () => {
+  const deps = makeDeps()
+  let failing = false
+  deps.client.listProjects = vi.fn(() => (failing ? Promise.reject(new Error('down')) : Promise.resolve([project])))
+  deps.ensureServerImpl = vi.fn(() => Promise.resolve({ ok: true, server: { ...server, port: 4901 } }))
+  let detach: any
+  const onAction = vi.fn((a: any) => (a.type === 'enter' ? new Promise((r) => { detach = r }) : undefined))
+  const { lastFrame, stdin, unmount } = render(React.createElement(App, { ...deps, onAction, projectPollMs: 10 }))
+  let shown = false
+  const watch = setInterval(() => (shown ||= lastFrame().includes('unreachable')), 2)
+  try {
+    await waitFor(() => lastFrame().includes('fix tests'))
+    stdin.write('\r')
+    await waitFor(() => lastFrame() === '' && detach)
+    failing = true
+    await waitFor(() => deps.ensureServerImpl.mock.calls.length > 0)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(onAction).not.toHaveBeenCalledWith({ type: 'reconnect' }) // not while the pty owns the terminal
+    detach({ detached: true, sessionId: 's1', worktree: '/x/alpha' })
+    await waitFor(() => onAction.mock.calls.some((c: any) => c[0].type === 'reconnect'))
+    expect(shown).toBe(false)
+  } finally {
+    clearInterval(watch)
+    unmount()
+  }
+})
+
 test('errorText names the cause undici hides behind "fetch failed"', () => {
   expect(errorText(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))).toBe('fetch failed (ECONNREFUSED)')
   expect(errorText(new Error('plain'))).toBe('plain')
@@ -1130,12 +1191,12 @@ test('space in browse adds a non-member session to the roster and marks it; spac
   stdin.write('\x0f')
   await waitFor(() => deps.persistRoster.mock.calls.length > 0 && lastFrame().includes('[roster]'))
   expect(deps.persistRoster).toHaveBeenCalledWith(
-    expect.objectContaining({ sessions: [expect.objectContaining({ worktree: '/x/alpha', id: 's1' })] }),
+    expect.objectContaining({ sessions: [expect.objectContaining({ worktree: '/x/alpha', id: 's1' })] }), expect.any(Array)
   )
   expect(lastFrame()).toContain('[roster]')
   stdin.write('\x0f')
   await waitFor(() => deps.persistRoster.mock.lastCall?.[0].sessions.length === 0)
-  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [] }))
+  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [] }), expect.any(Array))
   expect(lastFrame()).not.toContain('[roster]')
 })
 
@@ -1146,11 +1207,11 @@ test('s toggles main groupBy between state and project, persists, and switches r
   expect(lastFrame().split('\n').some((l) => l.trim().replace(/^\u276f /, '').startsWith('alpha'))).toBe(false) // state mode: no project header
   stdin.write('\x13')
   await waitFor(() => deps.persistRoster.mock.calls.some((c: any) => c[0].groupBy === 'project') && lastFrame().split('\n').some((l) => l.trim().replace(/^\u276f /, '').startsWith('alpha')))
-  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'project' }))
+  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ groupBy: 'project' }), [{ op: 'view', set: { groupBy: 'project' } }])
   expect(lastFrame().split('\n').some((l) => l.trim().replace(/^\u276f /, '').startsWith('alpha'))).toBe(true) // project mode: v2-style project header
   stdin.write('\x13')
   await waitFor(() => deps.persistRoster.mock.lastCall?.[0].groupBy === 'state')
-  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ groupBy: 'state' }))
+  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ groupBy: 'state' }), expect.any(Array))
 })
 
 // A roster save that throws (full disk, unwritable config dir) used to propagate through
@@ -1489,13 +1550,13 @@ test('I1: a hanging delete does not resurrect a session removed from the roster 
   expect(lastFrame()).toContain('session C')
   stdin.write('\x0f')
   await waitFor(() => !lastFrame().includes('session C'))
-  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [] }))
+  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [] }), expect.any(Array))
 
   gate.reject(new Error('down')) // A's delete fails → restore A only
   await waitFor(() => lastFrame().includes('session A')) // restored
   expect(lastFrame()).not.toContain('session C') // must NOT be resurrected by the stale-state bug
   expect(deps.persistRoster).toHaveBeenLastCalledWith(
-    expect.objectContaining({ sessions: [expect.objectContaining({ worktree: '/x/alpha', id: 'a' })] }),
+    expect.objectContaining({ sessions: [expect.objectContaining({ worktree: '/x/alpha', id: 'a' })] }), expect.any(Array)
   )
 })
 
@@ -3026,6 +3087,43 @@ test('^x on a group header counts and deletes every session, not just the visibl
   expect(new Set(deps.client.deleteSession.mock.calls.map((c: any) => c[0]))).toEqual(new Set(ids))
 })
 
+test('browse: Enter on the `… N more` line reveals ten more at a time and recounts what is still hidden', async () => {
+  const now = Date.now()
+  const ids = Array.from({ length: 25 }, (_, i) => `s${i + 1}`)
+  const deps = makeDeps()
+  deps.roster = { groupBy: 'state', sessions: ids.map((id, i) => ({ worktree: '/x/alpha', id, addedAt: i + 1 })) }
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve(ids.map((id, i) => ({ id, title: `task ${id}`, time: { updated: now - i } }))),
+  )
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('task s1'))
+  stdin.write('\x02') // browse
+  await waitFor(() => lastFrame().includes('… 15 more'))
+  expect(lastFrame()).not.toContain('task s11')
+  for (let i = 0; i < 10; i++) {
+    stdin.write('\x1B[B') // down through the ten shown rows onto the marker
+    await tick()
+  }
+  await waitFor(() => lastFrame().includes('show more'))
+  stdin.write('\r')
+  // The cursor lands on the first revealed row (s11); the viewport follows it.
+  await waitFor(() => lastFrame().includes('task s17'))
+  // Walk s11 → s20 → the marker, which now counts only what is still hidden.
+  for (let i = 0; i < 10; i++) {
+    stdin.write('\x1B[B')
+    await tick()
+  }
+  await waitFor(() => lastFrame().includes('… 5 more'))
+  await waitFor(() => lastFrame().includes('show more'))
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('task s25'))
+  expect(lastFrame()).not.toMatch(/… \d+ more/) // the marker is gone once nothing is hidden
+  // Leaving browse and coming back starts capped again.
+  stdin.write('\x02')
+  await waitFor(() => !lastFrame().includes('task s25'))
+  stdin.write('\x02')
+  await waitFor(() => lastFrame().includes('… 15 more'))
+})
 
 // --- worktree isolation (agent view: background sessions edit in their own worktree) ---
 
@@ -3567,7 +3665,7 @@ test('/fork copies the selected session and sends the argument as the fork promp
   await waitFor(() => deps.client.promptAsync.mock.calls.some((c: any) => c[0] === 'ses_forked'))
   expect(deps.client.promptAsync).toHaveBeenCalledWith('ses_forked', 'try the other approach', '/x/alpha')
   expect(deps.persistRoster).toHaveBeenCalledWith(
-    expect.objectContaining({ sessions: expect.arrayContaining([expect.objectContaining({ id: 'ses_forked' })]) }),
+    expect.objectContaining({ sessions: expect.arrayContaining([expect.objectContaining({ id: 'ses_forked' })]) }), expect.any(Array)
   )
 })
 
@@ -3586,8 +3684,10 @@ test('^t pins the selected session: pinned group on top, bold name, ^t again unp
   expect(rowAt).toBeGreaterThan(pinnedAt)
   expect(rowAt).toBeLessThan(waitingAt) // pinned sits above the status groups
   expect(lastFrame().split('\n').filter((l) => l.includes('fix tests')).length).toBe(1) // partition holds
+  // Only the pin is written: one patch of s1's `pinned`, nothing about any other member.
   expect(deps.persistRoster).toHaveBeenCalledWith(
     expect.objectContaining({ sessions: expect.arrayContaining([expect.objectContaining({ id: 's1', pinned: true })]) }),
+    [{ op: 'patch', worktree: '/x/alpha', id: 's1', set: { pinned: true }, unset: [] }],
   )
   stdin.write('\x14') // ^t again — unpin
   await waitFor(() => !lastFrame().includes('pinned'))
@@ -3624,6 +3724,11 @@ test('shift+down moves the selected row within its group and the order persists 
         expect.objectContaining({ id: 's2', rank: 0 }),
       ]),
     }),
+    // A reorder writes rank and only rank.
+    [
+      { op: 'patch', worktree: '/x/alpha', id: 's1', set: { rank: 1 }, unset: [] },
+      { op: 'patch', worktree: '/x/alpha', id: 's2', set: { rank: 0 }, unset: [] },
+    ],
   )
   // The selection rides along with the row it moved (#18: selection is a session, not a slot), so
   // undoing the move is shift+↑ on the same row — and that proves a second reorder over rows that
@@ -3648,7 +3753,7 @@ test('a failed delete restores the member it removed, not a bare one', async () 
   await tick()
   stdin.write('\x18') // second press deletes; the delete fails
   await waitFor(() => lastFrame().includes('delete failed'))
-  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [member] }))
+  expect(deps.persistRoster).toHaveBeenLastCalledWith(expect.objectContaining({ sessions: [member] }), expect.any(Array))
 })
 
 // L12: the notice used to say `stopped "<title>"` before the abort had been sent, and never
@@ -3711,7 +3816,7 @@ function fakeBackend(name: string, capabilities: any = {}, sessions: any[] = [])
   const captured: any = { handlers: null, stop: vi.fn() }
   return {
     name,
-    capabilities: { rename: false, delete: false, questions: false, ...capabilities },
+    capabilities: { rename: false, delete: false, ...capabilities },
     captured,
     listSessions: vi.fn(async () => sessions),
     dispatch: vi.fn(async ({ directory }: any) => ({ id: `${name}-9`, directory })),
@@ -3720,7 +3825,7 @@ function fakeBackend(name: string, capabilities: any = {}, sessions: any[] = [])
       captured.handlers = handlers
       return { done: Promise.resolve(), stop: captured.stop }
     }),
-    attach: ({ id }: any) => [name, '--resume', id],
+    attach: ({ id }: any) => ({ argv: [name, '--resume', id], env: {}, survivesDetach: false }),
     abort: vi.fn(async () => ({ aborted: true })),
     rename: vi.fn(async () => {
       throw new Error(`${name} cannot rename`)
@@ -3908,6 +4013,79 @@ test('a claude row restored from the roster survives the opencode status sweep',
   expect(lastFrame()).toContain('1 working')
 })
 
+// #261: answering goes through the row's own adapter, so a backend that implements
+// respondPermission gets the answer by its own request id, and the opencode client never sees it.
+test('peek answers a permission through the owning backend, never the opencode client', async () => {
+  const deps = makeDeps()
+  const fourth: any = { ...fakeBackend('fourth', {}, [claudeRow('f1', 'fourth work')]), respondPermission: vi.fn(async () => ({})) }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), fourth },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'f1', addedAt: 1, backend: 'fourth' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('fourth work'))
+  fourth.captured.handlers.onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 'f1', id: 'pf', permission: 'bash' } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  stdin.write('d')
+  await waitFor(() => fourth.respondPermission.mock.calls.length > 0)
+  expect(fourth.respondPermission).toHaveBeenCalledWith('pf', 'reject', '/x/alpha')
+  expect(deps.client.respondPermission).not.toHaveBeenCalled()
+})
+
+// #322: opencode's GET /permission and /question cannot know another backend's requests, so a
+// failed answer on such a row re-applies the request instead of reconciling it away.
+test('a failed answer on a non-opencode row brings the permission back, without an opencode reconcile', async () => {
+  const deps = makeDeps()
+  const fourth: any = { ...fakeBackend('fourth', {}, [claudeRow('f1', 'fourth work')]), respondPermission: vi.fn(async () => { throw new Error('down') }) }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), fourth },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'f1', addedAt: 1, backend: 'fourth' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('fourth work'))
+  fourth.captured.handlers.onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 'f1', id: 'pf', permission: 'bash' } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('⚠ permission'))
+  stdin.write('d')
+  await waitFor(() => lastFrame().includes("couldn't answer permission"))
+  // opencode's (empty) GET /permission "succeeding" used to leave it cleared.
+  await waitFor(() => lastFrame().includes('⚠ permission: bash'))
+})
+
+test('a failed answer on a non-opencode row brings the question back', async () => {
+  const deps = makeDeps()
+  const fourth: any = { ...fakeBackend('fourth', {}, [claudeRow('f1', 'fourth work')]), respondQuestion: vi.fn(async () => { throw new Error('down') }) }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), fourth },
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'f1', addedAt: 1, backend: 'fourth' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('fourth work'))
+  fourth.captured.handlers.onEvent('/x/alpha', {
+    type: 'question.asked',
+    properties: { sessionID: 'f1', id: 'qf', questions: [{ question: 'go on?', header: 'go', options: [{ label: 'yes', description: '' }] }] },
+  })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('1. yes'))
+  stdin.write('1')
+  await waitFor(() => lastFrame().includes("couldn't answer question"))
+  await waitFor(() => lastFrame().includes('1. yes'))
+  expect(fourth.respondQuestion).toHaveBeenCalledWith('qf', [['yes']], '/x/alpha')
+})
+
 test('rows carry a backend tag only once a second backend has sessions', async () => {
   const deps = makeDeps()
   // Titled so the tag is the only place the word 'claude' can come from.
@@ -4033,6 +4211,119 @@ test("/fork and peek on a non-opencode row that can fork and read messages use t
   stdin.write(' ') // peek the selected claude row
   await waitFor(() => lastFrame().includes('from the claude adapter'))
   expect(deps.client.listMessages).not.toHaveBeenCalled()
+})
+
+// #322: the server-style paths go through the adapter that owns the row, never App's opencode client.
+test("/fork relists through the forking adapter's own listServerSessions, and tags the fork with it", async () => {
+  const deps = makeDeps()
+  const claude = {
+    ...fakeBackend('claude', {}, [claudeRow('c1', 'claude work')]),
+    fork: vi.fn(async () => ({ id: 'c2' })),
+    listServerSessions: vi.fn(async () => [claudeRow('c1', 'claude work'), claudeRow('c2', 'the fork')]),
+  }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), claude },
+      initialBackend: 'claude',
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  await typeText(stdin, lastFrame, '/fork')
+  stdin.write('\r')
+  await waitFor(() => claude.listServerSessions.mock.calls.length > 0)
+  expect(claude.listServerSessions).toHaveBeenCalledWith('/x/alpha')
+  await waitFor(() => lastFrame().includes('forked → c2'))
+  await waitFor(() => deps.persistRoster.mock.calls.some(([r]: any) => r.sessions.some((m: any) => m.id === 'c2' && m.backend === 'claude')))
+})
+
+// The listsForks flag became the adapter's listServerSessions; opencode's is GET /session, so its
+// fork is relisted from the server and its membership stays untagged (absent means opencode).
+test('/fork on a backend declaring listsForks relists the server instead of tagging the fork', async () => {
+  const deps = makeDeps()
+  // claude is registered (and the launch default) but has no rows, so the fork is opencode's.
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude: fakeBackend('claude') }, initialBackend: 'claude' }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  deps.client.listSessions.mockClear()
+  await typeText(stdin, lastFrame, '/fork')
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('forked → s10'))
+  await waitFor(() => deps.client.listSessions.mock.calls.some((c: any) => c[0] === '/x/alpha'))
+  const members = (deps.persistRoster.mock.calls as any).findLast(([r]: any) => r.sessions.some((m: any) => m.id === 's10'))[0].sessions
+  expect(members.find((m: any) => m.id === 's10')).not.toHaveProperty('backend')
+})
+
+test('a dispatch to a backend declaring serverDispatch takes the server route, `!` included', async () => {
+  const deps = makeDeps()
+  // The route's client is the one the adapter exposes, so a declaring backend brings its own.
+  const claude = { ...fakeBackend('claude', { serverDispatch: true }), serverClient: deps.client }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude }, initialBackend: 'claude' }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await typeText(stdin, lastFrame, '!npm test')
+  stdin.write('\r')
+  await waitFor(() => deps.client.runShell.mock.calls.length > 0)
+  expect(deps.client.createSession).toHaveBeenCalled()
+  expect(claude.dispatch).not.toHaveBeenCalled()
+  expect(lastFrame()).not.toContain('shell jobs run on opencode')
+})
+
+test('a failed peek reply is saved only when the backend declares savedReplies', async () => {
+  for (const savedReplies of [true, false]) {
+    const deps = makeDeps()
+    deps.client.promptAsync = vi.fn(() => Promise.reject(new Error('down')))
+    const base = opencodeStub(deps)
+    const srv = { ...base, name: 'srv', capabilities: { ...base.capabilities, savedReplies } }
+    const { stdin, lastFrame, unmount } = render(React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: srv } }))
+    await waitFor(() => lastFrame().includes('fix tests'))
+    stdin.write(' ')
+    await waitFor(() => lastFrame().includes('reply · ! runs a shell command'))
+    stdin.write('try again')
+    await tick()
+    stdin.write('\r')
+    await waitFor(() => lastFrame().includes(savedReplies ? "couldn't send — saved" : "couldn't send — srv refused the resume"))
+    unmount()
+  }
+})
+
+// #322: a queued reply is re-sent through the adapter of the row it was typed on, never through
+// the opencode client.
+test("a saved reply on a non-opencode backend is re-sent through that backend's own prompt()", async () => {
+  const deps = makeDeps()
+  let fail = true
+  const claude = {
+    ...fakeBackend('claude', { savedReplies: true }, [claudeRow('c1', 'claude work')]),
+    prompt: vi.fn(async (..._args: any[]) => {
+      if (fail) throw new Error('down')
+      return {}
+    }),
+  }
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      projectPollMs: 40,
+      backends: { opencode: opencodeStub(deps), claude },
+      initialBackend: 'claude',
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('reply · ! runs a shell command'))
+  stdin.write('try again')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes("couldn't send — saved"))
+  fail = false
+  await waitFor(() => claude.prompt.mock.calls.length > 1, 4000)
+  expect(claude.prompt.mock.calls.at(-1)).toEqual(['c1', 'try again', '/x/alpha'])
+  expect(deps.client.promptAsync).not.toHaveBeenCalled()
 })
 
 // #233: the real claude adapter over a fake ~/.claude: peek on a claude row shows its transcript,
@@ -4171,7 +4462,7 @@ test('@claude into a git repository runs in a fresh worktree, streamed and remem
   await waitFor(() => lastFrame().includes(`dispatched into ${basename(repo)} on claude`))
   expect(lastFrame()).not.toContain('edits the checkout')
   expect(deps.persistRoster).toHaveBeenCalledWith(
-    expect.objectContaining({ sessions: [expect.objectContaining({ worktree: directory, id: 'claude-9', backend: 'claude', repo })] }),
+    expect.objectContaining({ sessions: [expect.objectContaining({ worktree: directory, id: 'claude-9', backend: 'claude', repo })] }), expect.any(Array)
   )
 })
 
@@ -4573,7 +4864,7 @@ test('#34: a member whose session is gone renders a selectable row and ^x drops 
   )
   stdin.write('\x18') // one press: there is no server call to confirm, only a membership to drop
   await waitFor(() => !lastFrame().includes('phantom dispatch'))
-  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }))
+  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }), expect.any(Array))
   // Nothing was asked of the server: there is no session to abort, delete, or clean a worktree for.
   expect(deps.client.abortSession).not.toHaveBeenCalled()
   expect(deps.client.deleteSession).not.toHaveBeenCalled()
@@ -4620,7 +4911,7 @@ test('#43: a member whose worktree is in no project record renders a ghost row a
   // to confirm a delete against.
   stdin.write('\x18')
   await waitFor(() => !lastFrame().includes('dispatch into a deleted worktree'))
-  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }))
+  expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }), expect.any(Array))
   expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 
@@ -4886,7 +5177,7 @@ test('#47: Escape inside the post-resume quiet window does not clear the just-ed
 // The TUI reads roster.json once at mount and holds membership in React state from then on, so a
 // bg append was invisible until restart — the session streamed fine in browse, the member row just
 // never appeared. These drive the real makePersistRoster over a real file, because `reload` and the
-// merge-on-write are two halves of the same contract.
+// op-based write are two halves of the same contract.
 const rosterFileDeps = (sessions: any[]) => {
   const deps = makeDeps()
   const dir = mkdtempSync(join(tmpdir(), 'fleetview-roster-'))
@@ -4894,8 +5185,8 @@ const rosterFileDeps = (sessions: any[]) => {
   const initial = { groupBy: 'state' as const, sessions, collapsed: [] }
   writeFileSync(file, JSON.stringify(initial, null, 2))
   deps.roster = initial
-  deps.persistRoster = makePersistRoster({ roster: initial, file })
-  deps.projectPollMs = 30 // the sync rides the projects poll; this test should not wait 30s for it
+  deps.persistRoster = makePersistRoster({ file })
+  deps.projectPollMs = 30 // the roster sync rides the project poll; these tests should not wait its default for it
   deps.client.listSessions = vi.fn(() =>
     Promise.resolve([
       { id: 's1', title: 'fix tests', time: { updated: Date.now() } },
@@ -4907,7 +5198,7 @@ const rosterFileDeps = (sessions: any[]) => {
   return { deps, file, writeExternally }
 }
 
-test('#44: a member appended to roster.json externally appears on the next poll tick', async () => {
+test('#44: a member appended to roster.json externally appears on the next sync tick', async () => {
   const { deps, writeExternally } = rosterFileDeps([{ worktree: '/x/alpha', id: 's1', addedAt: 1, pinned: true, rank: 3 }])
   const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -4918,31 +5209,68 @@ test('#44: a member appended to roster.json externally appears on the next poll 
     { worktree: '/x/alpha', id: 'bg1', addedAt: 2, prompt: 'from another terminal' },
   ])
   await waitFor(() => lastFrame().includes('bg dispatch'))
-  // And the union did not overwrite what this instance holds: s1 is still pinned (its own group,
-  // above the status sections), which the on-disk copy would have had to be re-read to lose.
+  // And s1 is still pinned (its own group, above the status sections), as the file says.
   const lines = lastFrame().split('\n')
   expect(lines.findIndex((l) => l.includes('fix tests'))).toBeGreaterThan(
     lines.findIndex((l) => l.trim() === 'pinned'),
   )
 })
 
-// The other half, and the reason removals are not synced: two instances would fight over deletes,
-// and one terminal's ^x would silently eat a membership the other is still using.
-test('#44: a member REMOVED from roster.json externally stays in the running TUI', async () => {
-  const { deps, writeExternally } = rosterFileDeps([{ worktree: '/x/alpha', id: 's1', addedAt: 1 }])
-  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+// The other half. Removals used to be deliberately not synced, which is exactly how they got
+// undone: this instance still held the member, and its next write appended it back to the file.
+// Every writer now writes only what it changed, so the file is the truth and a removal elsewhere
+// leaves this TUI too.
+test('#44: a member REMOVED from roster.json by another instance leaves the running TUI', async () => {
+  const { deps, file, writeExternally } = rosterFileDeps([{ worktree: '/x/alpha', id: 's1', addedAt: 1 }])
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  // First prove the sync is live at all, so the assertion below cannot pass by doing nothing.
   writeExternally([
     { worktree: '/x/alpha', id: 's1', addedAt: 1 },
     { worktree: '/x/alpha', id: 'bg1', addedAt: 2 },
   ])
   await waitFor(() => lastFrame().includes('bg dispatch'))
-  // Now the other instance drops both. Neither row may leave this one.
-  writeExternally([])
-  await new Promise((r) => setTimeout(r, 150)) // several poll ticks
-  expect(lastFrame()).toContain('fix tests')
+  writeExternally([{ worktree: '/x/alpha', id: 'bg1', addedAt: 2 }]) // the other instance drops s1
+  await waitFor(() => !lastFrame().includes('fix tests'))
   expect(lastFrame()).toContain('bg dispatch')
+  // And this instance's next change does not write s1 back.
+  stdin.write('\x14') // ^T pins the selected (only) row
+  await waitFor(() => JSON.parse(readFileSync(file, 'utf8')).sessions[0]?.pinned === true)
+  expect(JSON.parse(readFileSync(file, 'utf8')).sessions.map((m: any) => m.id)).toEqual(['bg1'])
+})
+
+test('two running instances: a pin in each survives, and each shows the other\'s', async () => {
+  const sessions = [
+    { worktree: '/x/alpha', id: 's1', addedAt: 1 },
+    { worktree: '/x/alpha', id: 'bg1', addedAt: 2 },
+  ]
+  const a = rosterFileDeps(sessions)
+  const b = makeDeps()
+  b.roster = a.deps.roster
+  b.client.listSessions = a.deps.client.listSessions
+  b.persistRoster = makePersistRoster({ file: a.file })
+  b.projectPollMs = 60_000 // B stays stale until we let it look
+  const ra = render(React.createElement(App, { ...a.deps, onAction: vi.fn() }))
+  const rb = render(React.createElement(App, { ...b, onAction: vi.fn() }))
+  await waitFor(() => ra.lastFrame().includes('bg dispatch') && rb.lastFrame().includes('bg dispatch'))
+  const onDisk = () => JSON.parse(readFileSync(a.file, 'utf8')).sessions
+  ra.stdin.write('\x14') // ^T in A on its selected row
+  await waitFor(() => onDisk().some((m: any) => m.pinned))
+  const pinnedByA = onDisk().find((m: any) => m.pinned).id
+  rb.stdin.write('\x1B[B') // B moves to the other row...
+  await tick()
+  rb.stdin.write('\x14') // ...and pins it
+  await waitFor(() => onDisk().some((m: any) => m.id !== pinnedByA && m.pinned))
+  expect(onDisk().map((m: any) => [m.id, Boolean(m.pinned)]).sort()).toEqual([['bg1', true], ['s1', true]])
+  // A syncs on its own tick and shows both rows pinned: both under the pinned header.
+  await waitFor(() => {
+    const lines = ra.lastFrame().split('\n')
+    const header = lines.findIndex((l) => l.trim() === 'pinned')
+    const next = lines.findIndex((l, i) => i > header && /^\s*\S/.test(l) && !l.includes('fix tests') && !l.includes('bg dispatch'))
+    const rows = ['fix tests', 'bg dispatch'].map((t) => lines.findIndex((l) => l.includes(t)))
+    return header >= 0 && rows.every((i) => i > header && (next < 0 || i < next))
+  })
+  ra.unmount()
+  rb.unmount()
 })
 
 // #177: a member the sync brought in was never in makePersistRoster's `prev`, so removing it here

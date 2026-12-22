@@ -5,12 +5,13 @@
 // verified against claude 2.1.220.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ProcessBackend, BackendEventHandlers, EventSubscription, SessionRef } from '../../types.ts'
-import { claudeNormaliser, normaliseClaudeSessions } from '../../backend-normalise.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from './normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
+import { atomicWrite } from '../../paths.ts'
 import { encodeProjectDir, listTranscripts, projectsDir, readTranscriptMessages, TAIL_WINDOW } from './projects.ts'
 import { emptyRunState, emptyTranscriptState, parseStreamChunk, reduceRun, type ClaudeRunState } from './stream.ts'
 import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
@@ -20,11 +21,13 @@ import { assertSessionId } from '../session-id.ts'
 
 // Every flag is a "fleetview can't", stated rather than inherited. No fork() or shell() either:
 // `claude --resume --fork-session` exists but nothing here drives it yet, and there is no shell
-// surface.
+// surface. No respondPermission()/respondQuestion(): a headless run can't be answered mid-flight;
+// denials are reported after the fact.
 const CAPABILITIES = {
   rename: false, // no CLI surface for renaming a stored session (-n only names one at start)
   delete: false, // would mean unlinking a transcript out of ~/.claude/projects, which is Claude Code state
-  questions: false, // a headless run can't be answered mid-flight; denials are reported after the fact
+  savedReplies: false,
+  serverDispatch: false,
 } as const
 
 // How long between reads of a run log. There is no stream to block on, so this is the whole of the
@@ -146,12 +149,11 @@ export function createClaudeBackend({
       // already closed, or never valid
     }
     const meta: RunMeta = { id, directory, pid: child.pid ?? null, startedAt: now() }
-    // tmp+rename, not a plain write: readMeta runs on every poll, and a concurrent read landing
-    // mid-write got torn JSON → null → the session looked never-dispatched. Rename is atomic, so a
-    // reader sees either the old meta or the new one, never half. (Mirrors registry.saveServer.)
-    const tmp = `${metaPath(id)}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(meta, null, 2), { mode: 0o600 })
-    renameSync(tmp, metaPath(id))
+    // atomicWrite, not a plain write: readMeta runs on every poll, and a concurrent read landing
+    // mid-write got torn JSON → null → the session looked never-dispatched. Its rename is atomic, so a
+    // reader sees either the old meta or the new one, never half, and its fsync means a crash can't
+    // leave a truncated one.
+    atomicWrite(metaPath(id), JSON.stringify(meta, null, 2))
     // A resume rewrites the meta with the new child's pid, so the cache entry from the first run
     // must go with it — abort() reading the old pid would signal a dead group and leave the live
     // resume running.
@@ -383,7 +385,9 @@ export function createClaudeBackend({
     attach: ({ id }: SessionRef) => {
       assertSessionId(id)
       if (isLiveRun(freshMeta(id)?.pid, id, psImpl)) throw new Error(STILL_WORKING)
-      return ['claude', '--resume', id]
+      // childEnv: no server password, no Claude Code session markers (see childEnv). Detaching
+      // kills the interactive child, so it does not survive a detach.
+      return { argv: ['claude', '--resume', id], env: childEnv(), survivesDetach: false }
     },
 
     // Negative signal, so the whole process group goes: `detached: true` made the child a group
@@ -426,8 +430,8 @@ export function createClaudeBackend({
     delete: async () => {
       throw new Error('claude cannot delete a session: it would mean unlinking a transcript out of ~/.claude/projects, which is Claude Code state')
     },
-    // The translation into the store's vocabulary lives in backend-normalise.ts with the rest of
-    // the vocabulary machinery; the contract is what puts it on this adapter (H3).
+    // The translation into the store's vocabulary lives in ./normalise.ts, on top of the shared
+    // vocabulary machinery in ../normalise.ts; the contract is what puts it on this adapter (H3).
     normaliseSessions: normaliseClaudeSessions,
     createNormaliser: claudeNormaliser,
   }

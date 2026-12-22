@@ -49,8 +49,8 @@ test('claude declares what it cannot do rather than inheriting opencode’s answ
   // fork is the interesting absence: `claude --resume --fork-session` works, but the adapter has no
   // fork() to reach it, so the absence describes fleetview, not the CLI.
   const { b } = backend()
-  expect(b.capabilities).toEqual({ rename: false, delete: false, questions: false })
-  expect([b.fork, b.shell]).toEqual([undefined, undefined])
+  expect(b.capabilities).toEqual({ rename: false, delete: false, savedReplies: false, serverDispatch: false })
+  expect([b.fork, b.shell, b.respondPermission, b.respondQuestion]).toEqual([undefined, undefined, undefined, undefined])
   expect(b.name).toBe('claude')
 })
 
@@ -179,7 +179,18 @@ test('a follow-up prompt resumes the session in its own directory', async () => 
 })
 
 test('attach hands back the interactive resume command', () => {
-  expect(backend().b.attach({ id: 'aaaa-1111', directory: '/repo/alpha' })).toEqual(['claude', '--resume', 'aaaa-1111'])
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', 'secret')
+  vi.stubEnv('CLAUDE_CODE_CHILD_SESSION', '1')
+  try {
+    const spec = backend().b.attach({ id: 'aaaa-1111', directory: '/repo/alpha' })
+    expect(spec.argv).toEqual(['claude', '--resume', 'aaaa-1111'])
+    // #50: no server password, and no session marker (it turns transcript saving off in the child).
+    expect(spec.env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
+    expect(spec.env.CLAUDE_CODE_CHILD_SESSION).toBeUndefined()
+    expect(spec.survivesDetach).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 // Negative pid: `detached: true` made the run a process group leader, and a session's tool

@@ -2,6 +2,7 @@
 // dynamic — the server can add fields between versions — so these describe only the fields fleetview
 // actually reads, and stay permissive (index signatures / optional) rather than claiming a closed
 // shape. Anything looser than this lives inline with a // TODO(types) note where it is used.
+import type { RosterClient } from './backends/opencode/client.ts'
 
 // The one narrowing gate every read of a dynamic payload goes through. `unknown` is the honest type
 // for a value the server chose the shape of, and this is what turns one into something a field can
@@ -185,9 +186,9 @@ export type AttachOutcome = {
   message?: string
 }
 
-// The per-worktree live-state seed use-discovery publishes back through App's refs, and which the
-// peek failure paths reconcile through. Named here rather than in the hook because App holds the ref
-// and use-peek calls it — three modules, so the shape belongs to none of them.
+// The per-worktree live-state seed the discovery controller exposes, and which the peek failure
+// paths reconcile through. Named here rather than in use-discovery because App hands it on and
+// use-peek calls it — three modules, so the shape belongs to none of them.
 // Several directories' statuses off one server-wide answer (2.x's active map): each call cuts it to
 // one directory, using `listed` as that directory's sessions when the caller already has a listing.
 export type StatusSnapshot = (directory: string, listed?: ListedSession[]) => Promise<Record<string, OpencodeSessionStatus> | null>
@@ -232,12 +233,29 @@ export type ServerRef = {
 
 // What a backend can actually do, so the UI can degrade honestly instead of offering a key that
 // silently does nothing. Every flag is required — a new backend has to state its answer rather than
-// inherit opencode's by omission. Fork, a readable transcript and shell are optional Backend methods
-// instead of flags (#187).
+// inherit opencode's by omission. Fork, a readable transcript, shell and answering are optional
+// Backend methods instead of flags (#187, #261).
 export type BackendCapabilities = {
   rename: boolean
   delete: boolean // the CLI can remove a stored session; false means ^x^x can only stop, not delete
-  questions: boolean // server-side questions/permissions fleetview can answer from the roster
+  // #322: the server-style surface, declared rather than inferred from the name `opencode`.
+  // A failed peek reply is saved and re-sent later through this adapter's own prompt() instead of
+  // reported as refused.
+  savedReplies: boolean
+  // This adapter exposes an opencode-compatible server client (Backend.serverClient), and dispatch
+  // takes the server route through it (createSession, server worktrees, `!` shell jobs) rather than
+  // the process route (backend.dispatch, local `git worktree add`).
+  serverDispatch: boolean
+}
+
+// How to hand the terminal to a session (#261). `env` is the child's whole environment: opencode's
+// attach authenticates with the server password, a process-backed resume must not inherit it.
+// `survivesDetach`: the session keeps running when the attached client goes away (opencode's lives
+// on the server), so a detach mid-turn loses nothing and a clean exit counts as backgrounding.
+export type AttachSpec = {
+  argv: string[]
+  env: NodeJS.ProcessEnv
+  survivesDetach: boolean
 }
 
 // Where a session lives. `directory` is the project/worktree every opencode call is scoped by
@@ -287,7 +305,7 @@ export type Backend = {
   prompt(id: string, text: string, directory: string): Promise<unknown>
   // argv, command included — `opencode attach …` and `claude --resume …` don't share a program, so
   // handing back only the arguments would leave the caller deciding what to run.
-  attach(session: SessionRef): string[]
+  attach(session: SessionRef): AttachSpec
   abort(id: string, directory: string): Promise<unknown>
   rename(id: string, title: string, directory: string): Promise<unknown>
   delete(id: string, directory: string): Promise<unknown>
@@ -297,6 +315,16 @@ export type Backend = {
   fork?(id: string, directory: string): Promise<{ id: string }>
   listMessages?(id: string, directory: string): Promise<OpencodeMessage[]>
   shell?(id: string, command: string, directory: string): Promise<unknown>
+  // Answering a pending permission or question, by the backend's own request id. Absent means the
+  // backend has no channel to deliver an answer on (a headless run's denials are after the fact).
+  respondPermission?(requestID: string, reply: 'once' | 'always' | 'reject', directory: string): Promise<unknown>
+  respondQuestion?(requestID: string, answers: unknown, directory: string): Promise<unknown>
+  // The backend's own listing of a project, which already knows a fork it just made, so /fork
+  // relists through it. Absent: the fork is tagged with its backend and left to that backend's
+  // periodic listing.
+  listServerSessions?(directory: string): Promise<ListedSession[]>
+  // Present only when capabilities.serverDispatch is set: the client the server dispatch route uses.
+  serverClient?: RosterClient
 }
 
 // The process-backed family (claude, copilot): no server, so the roster lists, dispatches and
@@ -307,6 +335,10 @@ export type ProcessBackend = Backend & {
   // idPrefix: only sessions whose id starts with it. A hint for a backend that can skip reading the
   // rest (#235); callers still match ids themselves, so a backend may ignore it.
   listSessions(directory: string, idPrefix?: string): Promise<ListedSession[]>
+  // Many directories from one scan, keyed by the directory as passed. For a backend whose state is
+  // machine-wide (copilot), so the roster's tick reads it once rather than once per directory (#252).
+  // Absent: the caller lists each directory.
+  listSessionsIn?(directories: string[]): Promise<Map<string, ListedSession[]>>
   // create-then-prompt as one call: no backend exposes a session that exists but was never asked
   // anything, and splitting it would leave every caller repeating the two-step.
   dispatch(input: { prompt: string; directory: string; agent?: string; model?: string }): Promise<SessionRef>
@@ -315,7 +347,7 @@ export type ProcessBackend = Backend & {
   // satisfy this by polling and calling onEvent themselves.
   events(target: { directory: string }, handlers: BackendEventHandlers): EventSubscription
   // Normalisation is part of the contract (H3), not a string-keyed chain beside it: each adapter
-  // states how its listings and events become the store's vocabulary (backend-normalise.ts is the
+  // states how its listings and events become the store's vocabulary (backends/normalise.ts is the
   // vocabulary's home and documents the rules). opencode needs none — its payloads ARE the
   // vocabulary — and a new backend cannot silently pass its wire format through unnormalised.
   normaliseSessions(rows: ListedSession[] | null | undefined): ListedSession[]

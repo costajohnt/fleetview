@@ -1,0 +1,115 @@
+// #260: discovery is a plain controller with a subscribable snapshot, so its state (the seeded and
+// known sets the ghost rows read, the offline set, the projects) notifies on change instead of
+// living in refs App only happens to read on some other re-render.
+import { test, expect, vi } from 'vitest'
+import { createDiscovery } from '../src/use-discovery.ts'
+import { createStore } from '../src/session-store.ts'
+import { tick, waitFor } from './helpers.ts'
+
+const project = { id: 'a-1', worktree: '/x/alpha', vcs: 'git', time: { created: 1, updated: 1000 } }
+
+const options = (over: Record<string, unknown> = {}) => {
+  const conns: { stop: ReturnType<typeof vi.fn> }[] = []
+  const opts: any = {
+    serverReady: false,
+    client: {
+      listProjects: vi.fn(async () => [project]),
+      listSessions: vi.fn(async () => []),
+      sessionStatus: vi.fn(async () => ({})),
+      listPermissions: vi.fn(async () => []),
+      listQuestions: vi.fn(async () => []),
+    },
+    store: createStore(),
+    server: { host: '127.0.0.1', port: 4900 },
+    connectEventsImpl: vi.fn(() => {
+      const conn = { stop: vi.fn(), done: Promise.resolve() }
+      conns.push(conn)
+      return conn
+    }),
+    onAction: vi.fn(),
+    exit: vi.fn(),
+    projectPollMs: 20,
+    prPollMs: 60_000,
+    resyncMs: 60_000,
+    initialBackend: 'opencode',
+    backendRegistry: { opencode: {} },
+    fetchPullRequestsImpl: vi.fn(async () => ({ prs: [], reason: null })),
+    branchOfImpl: () => null,
+    roster: () => ({ groupBy: 'state', sessions: [] }),
+    replaceRoster: vi.fn(),
+    onSessionDeleted: vi.fn(),
+    ...over,
+  }
+  return { opts, conns }
+}
+
+test('streamProject publishes the known and seeded sets as new snapshots, and streams once', async () => {
+  const { opts, conns } = options()
+  const d = createDiscovery(opts)
+  const before = d.snapshot()
+  const notified = vi.fn()
+  d.subscribe(notified)
+  await d.streamProject('/x/new')
+  const after = d.snapshot()
+  expect(after.knownWorktrees.has('/x/new')).toBe(true)
+  expect(after.seededProjectKeys.has('/x/new')).toBe(true)
+  // Never mutated in place: a reader holding the old snapshot sees the old sets.
+  expect(before.knownWorktrees.has('/x/new')).toBe(false)
+  expect(notified).toHaveBeenCalled()
+  await d.streamProject('/x/new')
+  expect(opts.connectEventsImpl).toHaveBeenCalledTimes(1)
+  d.stop()
+  expect(conns[0].stop).toHaveBeenCalled()
+})
+
+test('setOffline and noteSeeded notify only when they change something', () => {
+  const d = createDiscovery(options().opts)
+  const notified = vi.fn()
+  const unsubscribe = d.subscribe(notified)
+  d.setOffline('/x/alpha', false)
+  expect(notified).not.toHaveBeenCalled()
+  d.setOffline('/x/alpha', true)
+  d.setOffline('/x/alpha', true)
+  expect(notified).toHaveBeenCalledTimes(1)
+  expect(d.snapshot().offlineProjects.has('/x/alpha')).toBe(true)
+  d.noteSeeded('/x/alpha')
+  d.noteSeeded('/x/alpha')
+  expect(notified).toHaveBeenCalledTimes(2)
+  unsubscribe()
+  d.setOffline('/x/alpha', false)
+  expect(notified).toHaveBeenCalledTimes(2)
+})
+
+test('the poll fills the snapshot, then an idle tick notifies nobody', async () => {
+  const { opts } = options({ serverReady: true })
+  const d = createDiscovery(opts)
+  const notified = vi.fn()
+  d.subscribe(notified)
+  d.start()
+  await waitFor(() => d.snapshot().listed && d.snapshot().seededProjectKeys.has('/x/alpha'))
+  const snap = d.snapshot()
+  expect(snap.projectsListed).toBe(true)
+  expect(snap.projects.map((p) => p.worktree)).toEqual(['/x/alpha'])
+  expect(snap.serverDown).toBeNull()
+  await waitFor(() => opts.client.listProjects.mock.calls.length >= 3)
+  await tick()
+  const settled = notified.mock.calls.length
+  const calls = opts.client.listProjects.mock.calls.length
+  await waitFor(() => opts.client.listProjects.mock.calls.length >= calls + 2)
+  expect(notified).toHaveBeenCalledTimes(settled)
+  d.stop()
+})
+
+test('activateBackend lists the new backend in the directory the dispatch just made', async () => {
+  const backend = {
+    name: 'claude',
+    listSessions: vi.fn(async () => []),
+    events: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),
+    normaliseSessions: () => [],
+    createNormaliser: () => () => [],
+  }
+  const d = createDiscovery(options({ backendRegistry: { claude: backend }, initialBackend: 'claude' }).opts)
+  await d.activateBackend('claude', '/x/made')
+  expect(backend.listSessions).toHaveBeenCalledWith('/x/made')
+  d.stop()
+})

@@ -47,6 +47,9 @@ export type RosterGroup = {
   hint?: string
   // How many sessions the caller trimmed off the end (the `… N more` line).
   hidden?: number
+  // Browse only: the `… N more` line can be selected and opened to show ten more of the group.
+  // The state view's fold is arithmetic over the screen height, so its marker stays inert.
+  expandable?: boolean
 }
 
 // What buildLines() emits and windowLines() slices: one entry per rendered row. A discriminated
@@ -57,7 +60,7 @@ export type RosterLine =
   | { type: 'header'; key: string; projectKey: string; collapsed: boolean; text: string }
   | { type: 'session'; key: string; session: RosterSession }
   | { type: 'placeholder'; key: string; text: string }
-  | { type: 'hidden'; key: string; text: string }
+  | { type: 'hidden'; key: string; projectKey: string; expandable: boolean; text: string }
 
 // A membership test over row keys. Structural rather than `Set<string>` on purpose: every consumer
 // only ever asks `has(key)`, and callers hand over anything set-shaped (App's `new Set(...)`, the

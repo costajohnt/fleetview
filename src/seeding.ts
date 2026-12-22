@@ -2,7 +2,7 @@
 // commands.ts) both run, kept out of React so the two cannot drift apart (#187): how a
 // process-backed backend's events and listings reach the store, and opencode's pending
 // permission/question round.
-import type { EventSubscription, ListedSession, ProcessBackend, SeedOutcome } from './types.ts'
+import type { EventSubscription, ListedSession, ProcessBackend, SeedOutcome, StatusSnapshot } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
@@ -29,10 +29,8 @@ export function streamProcessBackend(store: SessionStore, name: string, backend:
 }
 
 // A process backend's normalised listing into the store, each row tagged with its origin first.
-// setSessions, never reconcileListing: that sweep is scoped to a project, not to a backend, so a
-// claude listing reconciled would delete the opencode rows in the same directory. Leaving these records unlisted
-// is also what keeps opencode's own retiring listing from deleting them — it only sweeps records its
-// own listings armed.
+// setSessions, never reconcileListing: a process listing never arms retirement, which is what keeps
+// opencode's own retiring listing (owner-scoped since #321) from sweeping these records.
 export function applyProcessListing(store: SessionStore, name: string, directory: string, list: ListedSession[], seen: SeenMap | undefined): void {
   for (const s of list) store.noteOrigin(directory, s.id, name)
   store.setSessions(directory, list, seen)
@@ -54,12 +52,39 @@ export async function seedPending(
   await Promise.all([
     client
       .listPermissions(worktree)
-      .then((p) => store.seedPermissions(worktree, p, mark, { additive }))
+      .then((p) => store.seedPermissions(worktree, p, mark, { additive, owner: 'opencode' }))
       .catch(() => { outcome.permissions = false }),
     client
       .listQuestions(worktree)
-      .then((q) => store.seedQuestions(worktree, q, mark, { additive }))
+      .then((q) => store.seedQuestions(worktree, q, mark, { additive, owner: 'opencode' }))
       .catch(() => { outcome.questions = false }),
   ])
   return outcome
+}
+
+// One opencode directory's live state, the seeding both the roster's seedLiveState and `ls`/`status`
+// run: its statuses, then (unless `pending` is off) its pending permissions and questions, all
+// against one watermark taken before the first GET. `statusOf` is a server-wide status answer (2.x's
+// active map) cut to this directory with `listed` as its sessions; without one, GET /session/status.
+export async function seedDirectory(
+  store: SessionStore,
+  client: Pick<RosterClient, 'sessionStatus' | 'listPermissions' | 'listQuestions'>,
+  worktree: string,
+  {
+    mark = store.seedMark(),
+    statusOf,
+    listed,
+    pending = true,
+    additive = false,
+    closeRuns = false,
+  }: { mark?: number; statusOf?: StatusSnapshot; listed?: ListedSession[]; pending?: boolean; additive?: boolean; closeRuns?: boolean } = {},
+): Promise<SeedOutcome> {
+  await (statusOf ? statusOf(worktree, listed) : client.sessionStatus(worktree))
+    .then((s) => store.seedStatuses(worktree, s, mark, { closeRuns, owner: 'opencode' }))
+    .catch(() => {})
+  if (!pending) return { permissions: true, questions: true }
+  // M4: a half that fails here silently no-ops, so a session whose status just seeded idle can
+  // still show "waiting" off a stale pending entry until the next authoritative seed. Self-healing;
+  // accepted rather than adding retry/backoff to a best-effort catch-up path.
+  return seedPending(store, client, worktree, mark, additive)
 }

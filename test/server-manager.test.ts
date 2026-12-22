@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, readOpencodeService, startOpencodeService, makeEnsureServer } from '../src/backends/opencode/server-manager.ts'
 import { serverHome } from '../src/backends/opencode/client-v2.ts'
 import { homedir, tmpdir } from 'node:os'
-import { mkdtempSync, existsSync, closeSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, existsSync, closeSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { SERVER_FILE } from './helpers.ts'
 
@@ -597,6 +597,23 @@ test('moves off the service and back onto it are each announced once', async () 
   await ensure(own)
   expect(said()).toHaveLength(3)
   expect(said()[2]).toContain('could not use')
+})
+
+// #279 item 4: server.json vanishing mid-session must not send recovery to the caller's default
+// port (and a second spawn there) while fleetview's own server is alive on another.
+test('a pass that finds server.json gone recovers the server the last pass landed on', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fv-279-')), 'server.json')
+  const moved = { ...own, port: 4901 }
+  writeFileSync(file, JSON.stringify(moved))
+  const probed: number[] = []
+  const ensure = makeEnsureServer(ensureDeps({ env: {}, serverFile: file, opencodeService: () => null, startService: () => {}, probeServer: async (s: { port: number }) => (probed.push(s.port), 'healthy') }) as any)
+  expect((await ensure(moved)).server.port).toBe(4901)
+  rmSync(file)
+  probed.length = 0
+  expect((await ensure(own, { mounted: true })).server.port).toBe(4901)
+  expect(probed).not.toContain(4900)
+  writeFileSync(file, JSON.stringify(own)) // a record that names another port again wins
+  expect((await ensure(own, { mounted: true })).server.port).toBe(4900)
 })
 
 test('a launch on fleetview\'s own server says nothing when the service later appears', async () => {

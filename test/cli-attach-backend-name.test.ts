@@ -8,7 +8,7 @@ vi.mock('../src/pty-host.ts', async (orig) => ({ ...(await (orig() as Promise<ob
 const { attachLoop } = await import('../src/cli.ts')
 
 const out = () => ({ close: vi.fn(), open: vi.fn(), write: vi.fn() })
-const backends = { claude: { attach: ({ id }: any) => ['claude', '--resume', id] } } as any
+const backends = { claude: { attach: ({ id }: any) => ({ argv: ['claude', '--resume', id], env: {}, survivesDetach: false }) } } as any
 
 test('an instant silent exit names the backend', async () => {
   attachPty.mockResolvedValueOnce({ type: 'exit', exitCode: 1, drewNothing: true, ms: 100 })

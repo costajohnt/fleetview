@@ -14,6 +14,8 @@ const fakeClient = () => ({
   forkSession: vi.fn(() => Promise.resolve({ id: 's2' })),
   listMessages: vi.fn(() => Promise.resolve([])),
   runShell: vi.fn(() => Promise.resolve(null)),
+  respondPermission: vi.fn(() => Promise.resolve(true)),
+  respondQuestion: vi.fn(() => Promise.resolve(true)),
 })
 
 // As probeServer leaves it for a 1.x server; attach reads the probed API.
@@ -34,6 +36,10 @@ test('every call carries the directory through to the client', async () => {
   await b.fork!('s1', '/x/alpha')
   await b.listMessages!('s1', '/x/alpha')
   await b.shell!('s1', 'git status', '/x/alpha')
+  await b.respondPermission!('per_1', 'once', '/x/alpha')
+  await b.respondQuestion!('que_1', [['merge']], '/x/alpha')
+  expect(client.respondPermission).toHaveBeenCalledWith('per_1', 'once', '/x/alpha')
+  expect(client.respondQuestion).toHaveBeenCalledWith('que_1', [['merge']], '/x/alpha')
   expect(client.promptAsync).toHaveBeenCalledWith('s1', 'run the tests', '/x/alpha')
   expect(client.abortSession).toHaveBeenCalledWith('s1', '/x/alpha')
   expect(client.renameSession).toHaveBeenCalledWith('s1', 'alpha', '/x/alpha')
@@ -44,7 +50,7 @@ test('every call carries the directory through to the client', async () => {
 })
 
 test('attach argv is the opencode attach command, pointed at the session and its worktree', () => {
-  expect(backend().attach({ id: 's1', directory: '/x/alpha' })).toEqual([
+  expect(backend().attach({ id: 's1', directory: '/x/alpha' }).argv).toEqual([
     'opencode',
     'attach',
     'http://127.0.0.1:4900',
@@ -55,10 +61,18 @@ test('attach argv is the opencode attach command, pointed at the session and its
   ])
 })
 
+// #261: the attach client authenticates with the server password, and the session lives on the
+// server, so the spec carries the full env and says a detach loses nothing.
+test('attach hands the client the full env and survives a detach', () => {
+  const spec = backend().attach({ id: 's1', directory: '/x/alpha' })
+  expect(spec.env).toBe(process.env)
+  expect(spec.survivesDetach).toBe(true)
+})
+
 // opencode is the parity baseline, so every flag is true — the flags exist to describe the backends
 // that can't do these things, and this pins the baseline they're compared against.
 test('opencode declares the full capability set', () => {
-  expect(backend().capabilities).toEqual({ rename: true, delete: true, questions: true })
+  expect(backend().capabilities).toEqual({ rename: true, delete: true, savedReplies: true, serverDispatch: true })
   expect(backend().name).toBe('opencode')
 })
 
@@ -79,7 +93,7 @@ test('1.x attach refuses a directory that is not absolute', () => {
 // #186: the API comes from the probe, and a server nothing probed gets no guessed 1.x argv.
 test('attach follows the probed API, and refuses a server that was never probed', () => {
   noteOpencodeApi('http://127.0.0.1:4900', 2)
-  expect(backend().attach({ id: 's1', directory: '/x/alpha' })).toEqual(['opencode', '--server', 'http://127.0.0.1:4900', '-s', 's1', '/x/alpha'])
+  expect(backend().attach({ id: 's1', directory: '/x/alpha' }).argv).toEqual(['opencode', '--server', 'http://127.0.0.1:4900', '-s', 's1', '/x/alpha'])
   resetOpencodeApiMemo()
   expect(() => backend().attach({ id: 's1', directory: '/x/alpha' })).toThrow(/not been probed/)
 })
@@ -91,7 +105,7 @@ test('attach waits for a re-verified server after a lost connection when a passw
     ownershipLost('http://127.0.0.1:4900')
     expect(() => backend().attach({ id: 's1', directory: '/x/alpha' })).toThrow(/lost the connection/)
     ownershipVerified('http://127.0.0.1:4900')
-    expect(backend().attach({ id: 's1', directory: '/x/alpha' })[1]).toBe('attach')
+    expect(backend().attach({ id: 's1', directory: '/x/alpha' }).argv[1]).toBe('attach')
   } finally {
     vi.unstubAllEnvs()
   }
