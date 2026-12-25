@@ -14,7 +14,9 @@ const tmp = (prefix: string) => mkdtempSync(join(tmpdir(), `fleetview-claude-${p
 const fakeSpawn = () => {
   const calls: any[] = []
   const impl: any = (command: string, argv: string[], options: any) => {
-    calls.push({ command, argv, options })
+    // Read at spawn, as claude would: the descriptor is closed right after.
+    const stdin = readFileSync(options.stdio[0], 'utf8')
+    calls.push({ command, argv, options, stdin })
     return { pid: 4242, on: vi.fn(), unref: vi.fn() }
   }
   impl.calls = calls
@@ -59,15 +61,32 @@ test('dispatch spawns a detached headless run in the target directory, with an i
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha', model: 'haiku', agent: 'build' })
   const [call] = spawnImpl.calls
   expect(call.command).toBe('claude')
-  // The prompt is positional and rides last behind `--`: a prompt starting with `-` would otherwise
-  // be parsed as flags (`claude -p '--version'` prints the version instead of running).
-  expect(call.argv).toEqual(['-p', '--output-format=stream-json', '--verbose', '--session-id', ref.id, '--model', 'haiku', '--agent', 'build', '--', 'fix the flake'])
+  // The prompt is delivered via stdin, not argv (#359), so argv carries only flags.
+  expect(call.argv).toEqual(['-p', '--output-format=stream-json', '--verbose', '--session-id', ref.id, '--model', 'haiku', '--agent', 'build'])
   expect(call.options.cwd).toBe('/repo/alpha')
   expect(call.options.detached).toBe(true)
   expect(ref.directory).toBe('/repo/alpha')
   // The id is known before the process is: no waiting on the init event to name the session.
   expect(ref.id).toMatch(/^[0-9a-f-]{36}$/)
   expect(readdirSync(runDir).sort()).toEqual([`${ref.id}.json`, `${ref.id}.jsonl`])
+})
+
+// #359: the prompt must not appear in ps output, which shows all argv of running processes.
+// All local users can read argv via `ps aux`, so a prompt in argv leaks user intent to the machine.
+// The fix: pass the prompt via stdin, not argv; stdin is not visible in ps.
+test('dispatch passes the prompt via stdin, not argv, so it does not appear in ps output', async () => {
+  const { b, spawnImpl } = backend()
+  await b.dispatch({ prompt: 'secret prompt text', directory: '/repo/alpha' })
+  const [call] = spawnImpl.calls
+  expect(call.argv.join(' ')).not.toContain('secret prompt text')
+  expect(call.stdin).toBe('secret prompt text')
+})
+
+test('a follow-up prompt also passes text via stdin, not argv', async () => {
+  const { b, spawnImpl } = backend()
+  await b.prompt('aaaa-1111', 'secret follow-up', '/repo/alpha')
+  expect(spawnImpl.calls[0].argv.join(' ')).not.toContain('secret follow-up')
+  expect(spawnImpl.calls[0].stdin).toBe('secret follow-up')
 })
 
 // M1: a dispatched agent runs attacker-influenced prompts, and the opencode server password is
@@ -102,7 +121,7 @@ test('stdout and stderr both go to the session log, appended', async () => {
   const { b, spawnImpl, runDir } = backend()
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   const [, out, err] = spawnImpl.calls[0].options.stdio
-  expect(spawnImpl.calls[0].options.stdio[0]).toBe('ignore')
+  expect(spawnImpl.calls[0].options.stdio[0]).not.toBe(out)
   expect(out).toBe(err)
   expect(typeof out).toBe('number')
   expect(readdirSync(runDir)).toContain(`${ref.id}.jsonl`)
@@ -174,7 +193,8 @@ test('error and exit together write exactly one synthetic result', async () => {
 test('a follow-up prompt resumes the session in its own directory', async () => {
   const { b, spawnImpl } = backend()
   await b.prompt('aaaa-1111', 'now run the tests', '/repo/alpha')
-  expect(spawnImpl.calls[0].argv).toEqual(['--resume', 'aaaa-1111', '-p', '--output-format=stream-json', '--verbose', '--', 'now run the tests'])
+  // The text rides via stdin (#359), not argv.
+  expect(spawnImpl.calls[0].argv).toEqual(['--resume', 'aaaa-1111', '-p', '--output-format=stream-json', '--verbose'])
   expect(spawnImpl.calls[0].options.cwd).toBe('/repo/alpha')
 })
 

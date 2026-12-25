@@ -285,6 +285,7 @@ test('a parent on a detached HEAD is not a base, so real commits are not approve
 // false, so without the guard an unread count read as "nothing unpushed" and approved the delete.
 test('worktreeSafety refuses when the unpushed count cannot be parsed', () => {
   const run = ((cmd: any, args: string[]) => {
+    if (args.includes('ls-files')) return '' // no gitlinks
     if (args.includes('status')) return ''
     if (args.includes('rev-parse')) return 'origin/main'
     if (args.includes('rev-list')) return 'warning: refname is ambiguous'
@@ -292,6 +293,18 @@ test('worktreeSafety refuses when the unpushed count cannot be parsed', () => {
     throw new Error(`unexpected git ${args.join(' ')}`)
   }) as any
   expect(worktreeSafety('/wt', '/repo', run)).toEqual({ removable: false, dirty: false, unpushed: true, reason: 'could not count unpushed commits' })
+})
+
+// #356: if ls-files -s fails (e.g. maxBuffer exceeded on a large repo), worktreeSafety must
+// refuse rather than pass the worktree as safe. The call is inside the try-catch that yields
+// 'could not read the worktree', so errors are fail-closed.
+test('worktreeSafety refuses when ls-files -s throws, treating the worktree as unreadable', () => {
+  const run = ((cmd: any, args: string[]) => {
+    if (args.includes('config')) return '' // no filter drivers configured
+    if (args.includes('ls-files')) throw new Error('stdout maxBuffer length exceeded')
+    throw new Error(`unexpected git ${args.join(' ')}`)
+  }) as any
+  expect(worktreeSafety('/wt', '/repo', run)).toMatchObject({ removable: false, reason: 'could not read the worktree' })
 })
 
 // --- issue #71: `dir` and `parentDir` are paths the unauthenticated opencode server named, so the
@@ -433,6 +446,43 @@ test('a worktree with a submodule is kept, by worktreeSafety and by removeLocalW
   expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, reason: 'contains submodules' })
   expect(() => removeLocalWorktree(wt, repo.dir)).toThrow(/submodules/)
   expect(existsSync(wt)).toBe(true)
+})
+
+// #356: `git add <dir>` where <dir> is a git repository stages a gitlink (mode 160000) in the
+// index without creating `.gitmodules`. The `.gitmodules` check alone passes such a worktree as
+// safe; the `ls-files -s` check catches the gitlink entry and refuses.
+test('a worktree with an embedded repo staged as a gitlink (no .gitmodules) is kept', () => {
+  const inner = makeRepo()
+  const outer = makeRepo()
+  const wt = makeWorktree(outer, 'embedded')
+  // Add inner repo as a plain directory inside the worktree, then stage it.
+  // git treats it as a gitlink (mode 160000) and does not create .gitmodules.
+  const nestedDir = join(wt, 'inner')
+  mkdirSync(nestedDir)
+  execFileSync('git', ['-C', nestedDir, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'config', 'user.email', 't@t'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'config', 'user.name', 't'], { stdio: 'ignore' })
+  writeFileSync(join(nestedDir, 'x.txt'), 'x\n')
+  execFileSync('git', ['-C', nestedDir, 'add', '-A'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'commit', '-qm', 'init'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', wt, 'add', 'inner'], { stdio: 'ignore' })
+  expect(existsSync(join(wt, '.gitmodules'))).toBe(false) // no .gitmodules — the old check would miss this
+  const lsOut = execFileSync('git', ['-C', wt, 'ls-files', '-s', 'inner'], { encoding: 'utf8' }).trim()
+  expect(lsOut.startsWith('160000 ')).toBe(true) // gitlink entry confirms an embedded repo
+  expect(worktreeSafety(wt, outer.dir)).toMatchObject({ removable: false, reason: 'contains submodules' })
+  expect(() => removeLocalWorktree(wt, outer.dir)).toThrow(/submodules/)
+  expect(existsSync(wt)).toBe(true)
+})
+
+test('a worktree whose index listing is over 1MB can still be removed', () => {
+  const repo = makeRepo()
+  const git = (args: string[], input?: string) => execFileSync('git', ['-C', repo.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', input }).trim()
+  const blob = git(['hash-object', '-w', '--stdin'], 'x')
+  const pad = 'd'.repeat(200)
+  git(['update-index', '--index-info'], Array.from({ length: 5000 }, (_, i) => `100644 ${blob}\t${pad}/${i}\n`).join(''))
+  git(['commit', '-qm', 'many files'])
+  const wt = makeWorktree(repo, 'large')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: true })
 })
 
 // --- #113.4: the merge-back command line ---
