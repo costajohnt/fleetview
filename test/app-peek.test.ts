@@ -2,7 +2,7 @@ import React from 'react'
 import { test, expect, vi } from 'vitest'
 import { tick, waitFor } from './helpers.ts'
 import { App } from '../src/app.ts'
-import { deferred, makeDeps, render, sectionBody } from './app-helpers.ts'
+import { deferred, makeDeps, pressUntil, render, sectionBody } from './app-helpers.ts'
 
 test('space opens peek: loading then content (text parts only — reasoning excluded); roster chords stay inactive while open', async () => {
   const deps = makeDeps()
@@ -808,11 +808,14 @@ test('a ! reply whose command fails after it started is reported in peek', async
 })
 
 // Peek a session, run `!npm test` in it, and close peek: `fail` then ends the command on 1.x.
-const startShellReply = async () => {
-  const deps = makeDeps()
+const startShellReply = async (deps = makeDeps(), browse = false) => {
   let fail: (e: Error) => void = () => {}
   deps.client.runShell = vi.fn(() => Promise.resolve({ running: new Promise((_, reject) => { fail = reject }) }))
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  if (browse) {
+    await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+    stdin.write('\x02')
+  }
   await waitFor(() => lastFrame().includes('fix tests'))
   deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   stdin.write(' ')
@@ -861,6 +864,27 @@ test.each([
   h.fail()
   for (let i = 0; i < 5; i++) await tick()
   expect(h.lastFrame()).not.toContain('failed after it started')
+})
+
+// The delete stops the session first, which ends the command while the row is still there; one found
+// in browse is not on the roster, so leaving the roster can't be what tells the two apart.
+test('a ! command ended by deleting its group in browse raises no failure', async () => {
+  const deps = makeDeps()
+  deps.roster.sessions = []
+  const { stdin, lastFrame, fail } = await startShellReply(deps, true)
+  let answer: (v: unknown) => void = () => {}
+  deps.client.deleteSession = vi.fn(() => new Promise((resolve) => (answer = resolve)))
+  await pressUntil(stdin, '\x1B[A', () => lastFrame().includes('▾ expanded'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete 1 session'))
+  stdin.write('\x18')
+  await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
+  fail()
+  for (let i = 0; i < 5; i++) await tick()
+  expect(lastFrame()).not.toContain('failed after it started')
+  answer({})
+  await waitFor(() => !lastFrame().includes('fix tests'))
+  expect(lastFrame()).not.toContain('failed after it started')
 })
 
 test('typing in peek and pressing ⏎ sends a follow-up prompt to that session', async () => {

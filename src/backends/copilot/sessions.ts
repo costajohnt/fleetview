@@ -45,38 +45,30 @@ export function parseWorkspace(text: string): CopilotWorkspace | null {
   return { id: fields.id, cwd: fields.cwd, name: fields.name, created_at: fields.created_at, updated_at: fields.updated_at }
 }
 
-// The pid holding the session, or null when nothing is running it. The lock's name carries the pid
+// The locks on a session: who holds it, and when each was written. The lock's name carries the pid
 // and its content repeats it; the name is used because it survives the file being mid-write, and it
 // is the only running/finished signal copilot exposes — there is no status field anywhere on disk.
-export function runningPid(dir: string): number | null {
-  return lockInfo(dir)?.pid ?? null
-}
-
-// The lock plus when it was written. The mtime is the only birth certificate a foreign session's
-// pid has (there is no run meta for a session fleetview never started), and abort compares it
-// against the process's actual start time before trusting the pid — a lock left by a crash can name
-// a pid the OS has since handed to something unrelated.
-export function lockInfo(dir: string): { pid: number; mtimeMs: number } | null {
+// All of them, because a crash leaves its lock behind for the next run's to sit beside. The mtime is
+// the only birth certificate a foreign session's pid has (there is no run meta for a session
+// fleetview never started): a process that started after it is not the one that wrote the lock.
+export function locks(dir: string): { pid: number; mtimeMs: number }[] {
   let entries: string[]
   try {
     entries = readdirSync(dir)
   } catch {
-    return null
+    return []
   }
-  for (const entry of entries) {
-    const match = /^inuse\.(\d+)\.lock$/.exec(entry)
-    if (!match) continue
-    const pid = Number(match[1])
+  return entries.flatMap((entry) => {
+    const pid = Number(/^inuse\.(\d+)\.lock$/.exec(entry)?.[1])
     // pid 0 addresses the caller's own process group to kill(2) — a corrupt or planted
     // `inuse.0.lock` must not turn abort into fleetview signalling itself.
-    if (pid <= 0 || !Number.isSafeInteger(pid)) continue
+    if (!Number.isSafeInteger(pid) || pid <= 0) return []
     try {
-      return { pid, mtimeMs: statSync(join(dir, entry)).mtimeMs }
+      return [{ pid, mtimeMs: statSync(join(dir, entry)).mtimeMs }]
     } catch {
-      return null // removed between the readdir and the stat: an orderly exit just happened
+      return [] // removed between the readdir and the stat: an orderly exit just happened
     }
-  }
-  return null
+  })
 }
 
 export type CopilotSession = {
@@ -143,7 +135,7 @@ export function sessionsIn(scan: CopilotScan, directories: string[]): Map<string
     // Resolved lazily: only a cwd no directory matches raw pays the realpath.
     const matches = wants.filter(({ directory, want }) => cwd === want || cwd === directory || (s.real ??= resolved(cwd)) === want)
     if (!matches.length) continue
-    const running = runningPid(dir) !== null
+    const running = locks(dir).length > 0
     for (const { directory } of matches) {
       out.get(directory)!.push({
         id: workspace.id,

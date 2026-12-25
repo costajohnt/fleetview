@@ -1,8 +1,10 @@
 import { test, expect } from 'vitest'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { psInfo, sameRun } from '../src/backends/ps.ts'
+import { waitFor } from './helpers.ts'
 
 // The one place the real `ps` invocation runs in the suite: every backend abort test injects a fake
 // psImpl, so without this the lstart parse and the format string would ship with zero runnable
@@ -48,6 +50,27 @@ test('psInfo reports a dead pid as null, not unavailable', () => {
   // rejects it loudly (to the stderr psInfo drops), Linux ps just finds nothing — both exit
   // non-zero, which is the "no such process" answer.
   expect(psInfo(2 ** 22 + 7)).toBeNull()
+})
+
+// The parent (sleep, after the exec) never reaps its child, as a hung fleetview would not.
+test('psInfo reports a zombie as dead: it has exited, only its parent has not noticed', async () => {
+  const parent = spawn('bash', ['-c', 'sleep 0.2 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+  try {
+    const pid = Number(await new Promise<string>((resolve) => parent.stdout!.once('data', (d) => resolve(String(d)))))
+    await waitFor(() => psInfo(pid) === null)
+  } finally {
+    parent.kill('SIGKILL')
+  }
+})
+
+// Claude's argv can hold anything a user typed, and a run read as dead loses its worktree.
+test('psInfo does not take "<defunct>" in the arguments for a zombie', async () => {
+  const child = spawn('bash', ['-c', 'while :; do sleep 0.05; done', 'why is it <defunct>'], { stdio: 'ignore' })
+  try {
+    await waitFor(() => (psInfo(child.pid!) as { command?: string })?.command?.endsWith('<defunct>'))
+  } finally {
+    child.kill('SIGKILL')
+  }
 })
 
 // The abort guard both process-backed backends share: only argv naming the session is accepted as

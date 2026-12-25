@@ -11,6 +11,10 @@ import type { RosterClient } from './backends/opencode/client.ts'
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
+// The status a server refused a request with (request.ts puts it on the error); undefined when it
+// never answered, which is the only failure that says a project is offline.
+export const httpStatus = (e: unknown): number | undefined => (isRecord(e) && typeof e.status === 'number' ? e.status : undefined)
+
 // "The host answered with something it will settle later." App's `onAction` returns `unknown`
 // because what comes back depends on the action: an attach host and an editor host both hand over a
 // promise, and a caller that has neither (a test stub, an older embedder) hands back nothing.
@@ -338,7 +342,11 @@ export type Backend = {
 // streams through the adapter itself. opencode does all of that over its own client and event
 // stream, which is why these are not on Backend (#187): an adapter member nothing calls in
 // production is one that drifts.
-export type ProcessBackend = Backend & {
+export type ProcessBackend = Omit<Backend, 'abort'> & {
+  // Signals the run once. `aborted: false` means it was not there to signal; when a process may be it
+  // but can't be told for sure, or refuses the signal, this throws. `left` answers, each time it is
+  // asked, which of the run's processes still exist: a signal sent is not a run that has exited.
+  abort(id: string, directory: string): Promise<{ aborted: boolean; left?: () => number[] }>
   // Keyed by the directory as passed. Many directories per call because a backend's state can be
   // machine-wide (copilot): one scan answers them all (#252, #343).
   // idPrefix: only sessions whose id starts with it. A hint for a backend that can skip reading the

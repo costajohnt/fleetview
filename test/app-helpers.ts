@@ -80,6 +80,7 @@ export function makeDeps(): Deps {
     // path and run in the repository. Tests about isolation itself use isolatingDeps below.
     listWorktrees: vi.fn(() => Promise.resolve([])),
     createWorktree: vi.fn(() => Promise.resolve(null)),
+    removeWorktree: vi.fn(() => Promise.resolve(true)),
   } satisfies RosterClient
   return {
     server,

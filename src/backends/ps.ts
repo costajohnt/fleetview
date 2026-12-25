@@ -4,6 +4,8 @@
 // unrelated process — so before either backend group-SIGTERMs a stored pid, it asks whether the
 // process still looks like the run the pid was recorded for.
 import { execFileSync } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { ProcessBackend } from '../types.ts'
 
 // null = the pid does not exist (ps exited non-zero): the run already finished.
 // 'unavailable' = ps itself is missing or does not speak this dialect (busybox has neither -o nor
@@ -25,15 +27,15 @@ export function psInfo(pid: number): PidInfo {
     // fleetview's alt-screen.
     // -ww: BSD ps cuts the command to $COLUMNS otherwise, and sameRun needs the session id, which
     // sits at the end of a long argv. procps and macOS both accept it.
-    out = execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'lstart=,command='], {
+    out = execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'stat=,lstart=,command='], {
       encoding: 'utf8',
       env: { ...process.env, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'ignore'],
     })
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return 'unavailable' // no ps on the PATH at all
-    // ps exits non-zero (with no error code) both for a dead pid and for options it does not speak
-    // (busybox rejects -o lstart the same way it reports an absent pid). Signal 0 is the tiebreak:
+  } catch {
+    // There may be no ps on the PATH at all, and ps exits non-zero (with no error code) both for a
+    // dead pid and for options it does not speak (busybox rejects -o lstart the same way it reports
+    // an absent pid). Signal 0 is the tiebreak:
     // a pid that demonstrably exists means the dialect, not the process, is what failed — without
     // this, every abort on such a host would read as "already finished" forever. EPERM counts as
     // exists: it is someone's process, just not ours to signal.
@@ -44,7 +46,8 @@ export function psInfo(pid: number): PidInfo {
       return (killErr as NodeJS.ErrnoException)?.code === 'EPERM' ? 'unavailable' : null
     }
   }
-  const tokens = out.trim().split(/\s+/)
+  const [stat, ...tokens] = out.trim().split(/\s+/)
+  if (stat.startsWith('Z')) return null // a zombie has exited; only its parent has yet to notice
   if (tokens.length < 6) return 'unavailable' // a ps that ignored the format string
   const startedAt = Date.parse(tokens.slice(0, 5).join(' '))
   if (!Number.isFinite(startedAt)) return 'unavailable'
@@ -74,4 +77,60 @@ export const isLiveRun = (pid: number | null | undefined, id: string, psImpl: (p
   if (!pid) return false
   const info = psImpl(pid)
   return info !== 'unavailable' && sameRun(info, id)
+}
+
+// A process that started well after its pid was recorded is another program on a recycled pid. One
+// that did not may be the run after all, whatever its argv says: ps can truncate argv, a process can
+// retitle itself, and a copilot started by hand never names its session. The minute is for clock steps.
+export const maybeRun = (info: PidInfo, recordedAt: number, slackMs = 60_000): boolean =>
+  info !== null && info !== 'unavailable' && info.startedAt <= recordedAt + slackMs
+// Not signalled, since it may be somebody else's, and not called finished either.
+export const unsureRun = (pid: number) => new Error(`pid ${pid} may be its run; end it if so`)
+
+// Every live process and its parent; empty when ps can't say. Zombies have exited.
+const psParents = () => {
+  let out = ''
+  try {
+    out = execFileSync('ps', ['-axo', 'pid=,ppid=,stat='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {}
+  return new Map([...out.matchAll(/^\s*(\d+)\s+(\d+)\s+[^Z\s]/gm)].map(([, pid, ppid]) => [Number(pid), Number(ppid)]))
+}
+
+// Asked before a run is signalled, for abort()'s `left`: its leader and everything under it, by
+// pid, because Claude Code gives its tools process groups of their own. Once the leader is gone
+// that link is lost: what the run left behind is known only through the `left` of the stop that
+// ended it. A pid reused during the wait is only waited for, never signalled. Without ps, the
+// leader is all there is to watch.
+export function runProcesses(leader: number): () => number[] {
+  const pids = new Set([leader])
+  const parents = psParents()
+  // A Set's loop also visits what is added during it, which is what walks down the tree.
+  for (const parent of pids) for (const [pid, ppid] of parents) if (ppid === parent) pids.add(pid)
+  return () => {
+    const live = psParents()
+    return [...pids].filter((pid) => (live.size ? live.has(pid) : psInfo(pid) !== null))
+  }
+}
+
+// Stops a process-backed run and waits until its processes are gone, so that its worktree can go.
+// Resolves to whether there was a run to stop; throws, with the reason, when one may still be live.
+export async function endRun(
+  backend: Pick<ProcessBackend, 'abort'>,
+  id: string,
+  directory: string,
+  // `left`: from a stop the caller already made, waited for like this one's own.
+  { left, onWait, waitMs = 5000 }: { left?: () => number[]; onWait?: () => void; waitMs?: number } = {},
+): Promise<boolean> {
+  const deadline = Date.now() + waitMs
+  for (let stopped = left !== undefined; ; stopped = true) {
+    for (let pids = left?.() ?? []; pids.length; pids = left?.() ?? []) {
+      if (Date.now() >= deadline) throw new Error(`pid ${pids.slice(0, 2).join(', ')}${pids.length > 2 ? ` +${pids.length - 2}` : ''} still running`)
+      onWait?.()
+      await sleep(200)
+    }
+    // Asked again once a stopped run is gone: another process may hold the session too.
+    const run = await backend.abort(id, directory)
+    if (!run.aborted) return stopped
+    left = run.left
+  }
 }

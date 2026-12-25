@@ -1,6 +1,6 @@
 import type { Session, ListedSession, OpencodeMessage, Project, PermissionAsked, QuestionAsked, OpencodeSessionStatus, ShellRun, StatusSnapshot, Worktree } from '../../types.ts'
 import { opencodeRequest, REQUEST_MS, waitingFetch } from './request.ts'
-import { isRecord } from '../../types.ts'
+import { httpStatus, isRecord } from '../../types.ts'
 import { OpencodeV2Client } from './client-v2.ts'
 import { CONTROL } from '../../text-utils.ts'
 
@@ -171,7 +171,11 @@ class OpencodeV1Client implements RosterClient {
   renameSession(id: string, title: string, directory?: string) {
     return this.#req('PATCH', `/session/${encodeURIComponent(id)}`, { title }, directory)
   }
-  deleteSession(id: string, directory?: string) {
+  // 1.x's DELETE leaves a running turn going (2.x stops it), so it is stopped first.
+  async deleteSession(id: string, directory?: string) {
+    await this.abortSession(id, directory).catch((e: unknown) => {
+      if (httpStatus(e) !== 404) throw e
+    })
     return this.#req('DELETE', `/session/${encodeURIComponent(id)}`, undefined, directory)
   }
   listMessages(id: string, directory?: string) {

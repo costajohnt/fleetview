@@ -23,7 +23,8 @@ import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdP
 import { CONTROL, stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
-import { isListedSession, isRecord } from './types.ts'
+import { httpStatus, isListedSession, isRecord } from './types.ts'
+import { endRun } from './backends/ps.ts'
 import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
 import type { AttachSpec, Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -197,7 +198,7 @@ export async function runBg(
   const unsent = (e: unknown): never => {
     const what = args.exec ? 'command' : 'prompt'
     // Only an HTTP status is the server saying no; after a timeout or a dropped connection it may have the work.
-    const refused = typeof (e as { status?: unknown } | null)?.status === 'number'
+    const refused = httpStatus(e) !== undefined
     throw new Error(`${session.id} was created and is on the roster, but ${refused ? `its ${what} was not accepted` : `sending its ${what} failed, and the server may have received it`}: ${reason(e)}`)
   }
   if (!args.exec) return void (await client.promptAsync(session.id, args.prompt ?? '', dir).catch(unsent))
@@ -288,6 +289,14 @@ export async function runRm(
     // forgetOnly path, the row is forgotten (the CLI's transcript stays) and the worktree goes with it
     // under the same guards — another member still in it, or uncommitted/unpushed work, keeps it.
     if (!adapter.capabilities.delete && isLocalWorktreeImpl(found.worktree)) {
+      // Before the prune: the roster entry is what leads `fleetview stop` to this directory.
+      try {
+        if (await endRun(adapter, found.id, found.worktree)) log(`stopped ${found.id}`)
+      } catch (e) {
+        error(`kept ${found.id} and its worktree: ${stripControl(e instanceof Error ? e.message : String(e))}`)
+        setExitCode(1)
+        return
+      }
       const members = (() => {
         try {
           return loadRoster(rosterFile).sessions
@@ -323,7 +332,9 @@ export async function runRm(
     return
   }
   const { client } = found.opencode
-  await client.deleteSession(found.id, found.worktree)
+  await client.deleteSession(found.id, found.worktree).catch((e: unknown) => {
+    if (httpStatus(e) !== 404) throw e // 404: already gone, which is what was asked for
+  })
   prune()
   // "`claude rm <id>` keeps the worktree if it has uncommitted changes" — and fleetview keeps it for
   // commits that exist nowhere else too (worktreeSafety). Reported either way, because a worktree

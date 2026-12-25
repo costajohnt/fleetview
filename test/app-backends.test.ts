@@ -13,7 +13,7 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
 import { copilotNormaliser, normaliseCopilotSessions } from '../src/backends/copilot/normalise.ts'
-import { STILL_WORKING } from '../src/backends/ps.ts'
+import { endRun, STILL_WORKING, unsureRun } from '../src/backends/ps.ts'
 import { headerRows } from '../src/ui/header.ts'
 import { deferred, isolatingDeps, makeDeps, pressUntil, project, render, sectionBody, server, withVocab } from './app-helpers.ts'
 
@@ -47,7 +47,8 @@ function fakeBackend(name: string, capabilities: any = {}, sessions: any[] = [])
       return { done: Promise.resolve(), stop: captured.stop }
     }),
     attach: ({ id }: any) => ({ argv: [name, '--resume', id], env: {}, survivesDetach: false }),
-    abort: vi.fn(async () => ({ aborted: true })),
+    // One run to stop, which is gone once it has been signalled.
+    abort: vi.fn(async () => ({ aborted: false })).mockResolvedValueOnce({ aborted: true }),
     rename: vi.fn(async () => {
       throw new Error(`${name} cannot rename`)
     }),
@@ -1605,6 +1606,187 @@ test('^x^x keeps a local worktree another session still runs in', async () => {
   await waitFor(() => lastFrame().includes('sibling work') && !lastFrame().includes('claude work'))
   await tick()
   expect(existsSync(wt)).toBe(true)
+})
+
+// #337: forgetting a row leaves its process alone, so a group delete stops each run first, and a run
+// that may still be live keeps both its row and its worktree. Finished and opencode rows still go.
+test('^x^x on a group stops its running claude rows, and keeps the one it could not stop', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const wts = Object.fromEntries(['stuck', 'busy', 'done'].map((id) => [id, createLocalWorktree(repo, id, root)]))
+  const claude = fakeBackend('claude')
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) =>
+    Object.entries(wts).filter(([, wt]) => wt === dir).map(([id, wt]) => ({ id, title: `${id} work`, directory: wt, updatedAt: Date.now() })),
+  )
+  const live = new Set(['stuck', 'busy'])
+  const order: string[] = []
+  ;(claude.abort as any).mockReset().mockImplementation(async (id: string) => {
+    order.push(`abort ${id} ${existsSync(wts[id])}`)
+    if (id === 'stuck') throw new Error('kill EPERM')
+    return { aborted: live.delete(id) }
+  })
+  deps.client.listSessions = vi.fn((dir: string) => Promise.resolve(dir === repo ? [{ id: 's1', title: 'opencode work', time: { updated: Date.now() } }] : []))
+  const persisted = () => deps.persistRoster.mock.calls.at(-1)?.[0].sessions.map((m: any) => m.id)
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      roster: {
+        groupBy: 'project',
+        sessions: [...Object.entries(wts).map(([id, wt]) => ({ worktree: wt, id, addedAt: 1, backend: 'claude', repo })), { worktree: repo, id: 's1', addedAt: 1 }],
+        collapsed: [],
+      },
+      backends: { opencode: opencodeStub(deps), claude },
+    }),
+  )
+  await waitFor(() => ['stuck work', 'busy work', 'done work', 'opencode work'].every((t) => lastFrame().includes(t)))
+  await pressUntil(stdin, '\x1B[A', () => lastFrame().includes('▾ expanded'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete 4 sessions'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept "stuck work" and its worktree: kill EPERM'))
+  expect(order).toContain('abort busy true') // stopped while its worktree was still there
+  expect(existsSync(wts.stuck)).toBe(true)
+  expect(existsSync(wts.busy)).toBe(false)
+  expect(existsSync(wts.done)).toBe(false)
+  expect(deps.client.deleteSession).toHaveBeenCalledWith('s1', repo)
+  expect(persisted()).toEqual(['stuck'])
+})
+
+// The adapter throws when a process may be the run, so "nothing to stop" is an answer: a row left
+// reading as running with no process behind it must not be stuck in the roster for good.
+test('a row that reads as running with nothing to stop can be removed, by itself and with its group', async () => {
+  for (const grouped of [false, true]) {
+    const { deps, repo, root } = localRepoDeps()
+    const { wt, claude, members } = await localMember(repo, root)
+    ;(claude.abort as any).mockReset().mockResolvedValue({ aborted: false })
+    const { stdin, lastFrame, unmount } = render(
+      React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
+    )
+    await waitFor(() => lastFrame().includes('claude work') && claude.captured.handlers)
+    claude.captured.handlers.onEvent(wt, { type: 'system', subtype: 'init', session_id: 'c1' })
+    await waitFor(() => lastFrame().includes('1 working'))
+    if (grouped) await pressUntil(stdin, '\x1B[A', () => lastFrame().includes('▾ expanded'))
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes('again to delete'))
+    stdin.write('\x18')
+    await waitFor(() => !existsSync(wt))
+    await waitFor(() => !lastFrame().includes('claude work'))
+    unmount()
+  }
+})
+
+test('^x on a run the backend could not tell for sure names the process and offers no delete', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { claude, members } = await localMember(repo, root)
+  ;(claude.abort as any).mockReset().mockRejectedValue(unsureRun(777))
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes(`couldn't stop "claude work": pid 777 may be its run; end it if so`))
+  expect(lastFrame()).not.toContain('again to delete')
+})
+
+// The delete waits for the run to exit. Meanwhile it says so, takes no second ^x, and a session that
+// turns up in the worktree counts when the wait is over.
+test('^x^x that waits for a run to exit says so, ignores more ^x, and sees a session started meanwhile', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root)
+  let left = [42]
+  ;(claude.abort as any).mockReset().mockImplementation(async () => ({ aborted: left.length > 0, left: () => left }))
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
+  )
+  await waitFor(() => lastFrame().includes('claude work') && claude.captured.handlers)
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('stopping "claude work"'))
+  stdin.write('\x18')
+  await tick()
+  stdin.write('\x18')
+  await tick()
+  expect(claude.abort).toHaveBeenCalledTimes(1) // still waiting for what the first press signalled
+  claude.captured.handlers.onEvent(wt, { type: 'system', subtype: 'init', session_id: 'c2' })
+  await tick()
+  left = []
+  await waitFor(() => !lastFrame().includes('claude work'))
+  await new Promise((r) => setTimeout(r, 100))
+  expect(existsSync(wt)).toBe(true)
+})
+
+// The stop was sent on the first press, but the run is still there on the second.
+test('^x^x on a claude row whose run can no longer be stopped keeps the row and its worktree', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root)
+  ;(claude.abort as any).mockReset().mockResolvedValueOnce({ aborted: true }).mockRejectedValue(new Error('kill EPERM'))
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept "claude work" and its worktree'))
+  expect(existsSync(wt)).toBe(true)
+  expect(deps.persistRoster).not.toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }), expect.anything())
+})
+
+// #348: worktreeSafety says yes here so that only the isolated-worktree check stands in the way.
+test('deleting an ordinary session never asks for the checkout to be removed', async () => {
+  const deps = makeDeps()
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn(), worktreeSafetyImpl: () => ({ removable: true, reason: null }) }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete'))
+  stdin.write('\x18')
+  await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
+  await tick()
+  expect(deps.client.removeWorktree).not.toHaveBeenCalled()
+})
+
+// #349: the session whose delete failed still exists, so it keeps its row and the shared worktree.
+test('^x^x on a group where one delete fails keeps that row and the worktree it shares', async () => {
+  const { deps, wt } = isolatingDeps()
+  deps.client.listSessions = vi.fn((dir: string) =>
+    Promise.resolve(dir === wt ? [{ id: 's9', title: 'first', time: { updated: Date.now() } }, { id: 's10', title: 'second', time: { updated: Date.now() - 1000 } }] : []),
+  )
+  deps.client.deleteSession = vi.fn((id: string) => (id === 's9' ? Promise.reject(new Error('down')) : Promise.resolve({})))
+  const failing = { worktree: wt, id: 's9', addedAt: 1, prompt: 'the first one' }
+  deps.roster = { groupBy: 'state', sessions: [failing, { worktree: wt, id: 's10', addedAt: 2 }], collapsed: [] }
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn(), worktreeSafetyImpl: () => ({ removable: true, reason: null }) }))
+  await waitFor(() => lastFrame().includes('first') && lastFrame().includes('second'))
+  await pressUntil(stdin, '\x1B[A', () => lastFrame().includes('▾ expanded'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete 2 sessions'))
+  stdin.write('\x18')
+  await waitFor(() => deps.client.deleteSession.mock.calls.length === 2)
+  expect(deps.client.deleteSession.mock.calls.map((c: any[]) => c[0])).toEqual(['s9', 's10'])
+  await waitFor(() => !lastFrame().includes('second'))
+  await tick()
+  expect(deps.persistRoster.mock.calls.at(-1)?.[0].sessions).toEqual([failing])
+  expect(deps.client.removeWorktree).not.toHaveBeenCalled()
+})
+
+// The notice is one line: at 100 columns, with a long title, it must still end with the reason.
+test('why a run was kept fits the notice line', async () => {
+  const title = 'a title of thirty characters..'
+  const reasons = [unsureRun(4194304).message, await endRun({ abort: async () => ({ aborted: true, left: () => [4194301, 4194302, 4194303] }) }, 'x', '/', { waitMs: 0 }).catch((e) => e.message)]
+  for (const reason of reasons) {
+    const { deps, repo, root } = localRepoDeps()
+    const { claude, members } = await localMember(repo, root, [{ id: 'c1', title }])
+    ;(claude.abort as any).mockReset().mockResolvedValueOnce({ aborted: true }).mockRejectedValue(new Error(reason))
+    const { stdin, lastFrame, unmount } = render(
+      React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
+    )
+    await waitFor(() => lastFrame().includes(title))
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes('again to delete'))
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes(`kept "${title}" and its worktree: ${reason}`))
+    unmount()
+  }
 })
 
 // The sibling has no row at all: its CLI has not written it, and it is too new to be judged gone.
