@@ -102,3 +102,15 @@ test('withFileLockIfFree skips while another holder has the lock, and withFileLo
   expect(withFileLockIfFree(file, () => { ran = true })).toBe(true)
   expect(ran).toBe(true)
 })
+
+// #356: writeSync returns the number of bytes actually written and does not loop on a short
+// write, so ignoring its return value and proceeding to fsync+rename can produce a truncated
+// state file. writeFileSync calls writeAll internally, which loops until every byte is on disk.
+// ESM module namespaces are immutable so vi.spyOn cannot intercept a named import; this test
+// verifies the correctness invariant directly — the renamed file must contain all bytes written.
+test('atomicWrite fully writes the data before fsync and rename: no bytes are lost', () => {
+  const data = '{"a":1,"long":"' + 'z'.repeat(1000) + '"}'
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state', 'thing.json')
+  atomicWrite(file, data)
+  expect(readFileSync(file, 'utf8')).toBe(data)
+})
