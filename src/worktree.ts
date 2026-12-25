@@ -224,7 +224,9 @@ export function createLocalWorktree(repo: string, prompt: string, root = localWo
     git(dir, ['reset', '--hard', '-q', '--no-recurse-submodules'], run, [repo, dir])
   } catch (e) {
     try {
-      git(repo, ['worktree', 'remove', '--force', dir], run, [repo, dir])
+      // Not `dir`'s config: a name refused there may be why the reset failed, and a forced remove
+      // runs nothing it defines.
+      git(repo, ['worktree', 'remove', '--force', dir], run)
       git(repo, ['branch', '-D', `${LOCAL_BRANCH_PREFIX}${name}`], run)
     } catch {} // the reset's failure is the one to report
     throw e

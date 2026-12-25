@@ -1,5 +1,5 @@
 import { beforeEach, test, expect, vi } from 'vitest'
-import { OpencodeClient, resetOpencodeApiMemo } from '../src/backends/opencode/client.ts'
+import { OpencodeClient, noteOpencodeApi, resetOpencodeApiMemo } from '../src/backends/opencode/client.ts'
 
 // Every test here shares a base URL, and the API-version answer is memoised per URL module-wide.
 beforeEach(resetOpencodeApiMemo)
@@ -269,8 +269,11 @@ test('catalogue and project rows whose name holds a control byte are dropped', a
 })
 
 test('a project answer that is not a list is an error, not an empty list', async () => {
-  const c = new OpencodeClient('http://127.0.0.1:4801', vi.fn(() => ok({ error: 'x' })) as any)
-  await expect(c.listProjects()).rejects.toThrow('not a list')
+  for (const api of [1, 2] as const) {
+    noteOpencodeApi('http://127.0.0.1:4801', api)
+    const c = new OpencodeClient('http://127.0.0.1:4801', vi.fn(() => ok({ error: 'x' })) as any)
+    await expect(c.listProjects()).rejects.toThrow('not a list')
+  }
 })
 
 test('an answer that is not JSON is reported without quoting it', async () => {

@@ -187,7 +187,9 @@ export class OpencodeV2Client implements RosterClient {
     // 2.x names the repository root `canonical`; 1.x called it `worktree`. 1.x also listed a
     // project's worktrees in `sandboxes`, which is how the roster finds worktree sessions after a
     // restart; 2.3.2 leaves it empty (verified live), so it is filled from the worktree list.
-    const projects = records(unwrap(await this.req('GET', '/api/project')))
+    const answer = unwrap(await this.req('GET', '/api/project'))
+    if (!Array.isArray(answer)) return answer as Project[] // OpencodeClient refuses it
+    const projects = records(answer)
     // Drop the pinned directory, and the ~ an earlier fleetview registered (#172): a ~ with no
     // opencode sessions of its own was never a project anyone chose. Even when it is a repository,
     // since a dotfiles ~/.git makes 2.x resolve the pinned directory itself up to ~.

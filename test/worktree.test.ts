@@ -1,6 +1,6 @@
 import { test, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, utimesSync, symlinkSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, utimesSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import {
@@ -530,6 +530,28 @@ test('no hook defined in config runs while making, checking or removing a worktr
   removeLocalWorktree(wt, repo.dir)
   expect(existsSync(wt)).toBe(false)
   expect(existsSync(ran)).toBe(false)
+})
+
+test('a driver or hook whose name is not UTF-8 is refused, since it cannot be overridden', () => {
+  for (const section of ['filter', 'hook']) {
+    const repo = makeRepo()
+    const wt = makeWorktree(repo, 'bytes')
+    appendFileSync(join(repo.dir, '.git', 'config'), Buffer.concat([Buffer.from(`[${section} "x`), Buffer.from([0xff]), Buffer.from('"]\n\tcommand = true\n')]))
+    expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, reason: 'could not read the worktree' })
+    expect(() => createLocalWorktree(repo.dir, 'more', join(repo.dir, '..', `${section}-worktrees`))).toThrow('unoverridable')
+  }
+})
+
+test('a name refused only inside the new worktree still leaves nothing behind', () => {
+  const repo = makeRepo()
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-gated-'))
+  repos.push(base)
+  writeFileSync(join(base, 'gated'), '[hook "a=b"]\n\tcommand = true\n')
+  repo.g('config', 'includeIf.onbranch:fleetview/**.path', join(base, 'gated'))
+  expect(() => createLocalWorktree(repo.dir, 'gated', join(base, 'worktrees'))).toThrow('unoverridable')
+  const listed = (...args: string[]) => execFileSync('git', ['-C', repo.dir, ...args], { encoding: 'utf8' }).trim().split('\n')
+  expect(listed('worktree', 'list')).toHaveLength(1)
+  expect(listed('branch', '--list', 'fleetview/*')).toEqual([''])
 })
 
 test('a worktree whose index listing is over 1MB can still be removed', () => {

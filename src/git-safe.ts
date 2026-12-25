@@ -65,8 +65,9 @@ export function gitCommandOverrides(dir: string, run = execFileSync) {
     if (dot <= section.length) continue // blank line, or `filter.<var>` with no subsection: no driver
     // An empty subsection (`[filter ""]`, listed as `filter..clean`) is a real driver `filter=` selects.
     const name = key.slice(section.length + 1, dot)
-    // `-c` splits at the first `=`, so one named `a=b` cannot be overridden: refuse it outright.
-    if (name.includes('=')) throw new Error(`unoverridable git ${section} name: ${name}`)
+    // `-c` splits at the first `=`, so one named `a=b` cannot be overridden: refuse it outright. Nor
+    // can one whose bytes are not UTF-8: it decodes to U+FFFD, and `-c` would name something else.
+    if (/[=\ufffd]/.test(name)) throw new Error(`unoverridable git ${section} name: ${name}`)
     ;(section === 'hook' ? hooks : drivers).add(name)
   }
   return [...hooks].flatMap((h) => ['-c', `hook.${h}.enabled=false`]).concat([...drivers].flatMap((d) => ['clean', 'smudge', 'process', 'required'].flatMap((v) => ['-c', `filter.${d}.${v}=${v === 'required' ? 'false' : ''}`])))
