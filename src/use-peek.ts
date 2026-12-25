@@ -20,6 +20,19 @@ import type { RosterLine, RosterSession } from './ui/view-types.ts'
 // held or pressed twice for one request never approves the next. Longer than the usual delay before a
 // held key starts repeating (about half a second).
 const FRESH_REQUEST_MS = 1000
+// Returns the check a key makes before answering request `id`: true means ignore the press.
+function useRepeatGuard(target: RosterSession | null, id: string | undefined) {
+  // `since` is when a different request replaced the one on screen; 0 for the one peek opened on. Kept
+  // when a request leaves and comes back (a failed answer), which the user has already read.
+  const oldest = useRef<{ target: RosterSession | null; id?: string; since: number }>({ target: null, since: 0 })
+  if (oldest.current.target !== target) oldest.current = { target, id, since: 0 }
+  else if (id && id !== oldest.current.id) oldest.current = { target, id, since: Date.now() }
+  return () => {
+    if (Date.now() - oldest.current.since >= FRESH_REQUEST_MS) return false
+    oldest.current.since = Date.now()
+    return true
+  }
+}
 
 export function usePeek({
   store,
@@ -128,15 +141,12 @@ export function usePeek({
 
   // Oldest-first: session-store's pendingFor sorts by asked-order (M5).
   const peekPending = mode === 'peek' && peekTarget ? store.pendingFor(peekTarget.projectKey, peekTarget.id) : []
-  // `since` is when a different request replaced the one on screen; 0 for the one peek opened on. Kept
-  // when a request leaves and comes back (a failed answer), which the user has already read.
-  const oldest = useRef<{ target: RosterSession | null; id?: string; since: number }>({ target: null, since: 0 })
-  if (oldest.current.target !== peekTarget) oldest.current = { target: peekTarget, id: peekPending[0]?.id, since: 0 }
-  else if (peekPending[0] && peekPending[0].id !== oldest.current.id) oldest.current = { target: peekTarget, id: peekPending[0].id, since: Date.now() }
   // Answerable in place now: a question's options are pickable by number, and anything else can
   // be answered by typing in the peek reply input.
   const peekPendingQuestions =
     mode === 'peek' && peekTarget ? store.pendingQuestionsFor(peekTarget.projectKey, peekTarget.id) : []
+  const repeatsPermission = useRepeatGuard(peekTarget, peekPending[0]?.id)
+  const repeatsQuestion = useRepeatGuard(peekTarget, peekPendingQuestions[0]?.id)
 
   // Sends a follow-up to the peeked session. A `!` prefix runs the rest as a shell command
   // instead: "Prefix a reply with `!` to send a Bash command instead."
@@ -322,7 +332,7 @@ export function usePeek({
         // reply, and that reply is allowed to start with a digit.
         questionOptions(peekPendingQuestions[0]).length > 0
       ) {
-        void answerQuestion(Number(input) - 1, peekTarget)
+        if (!repeatsQuestion()) void answerQuestion(Number(input) - 1, peekTarget)
       } else if (replyEmpty && /^[1-9]$/.test(input) && peekTarget && severalQuestions(peekPendingQuestions[0])) {
         setPeekError({ id: peekTarget.id, message: `it ${severalQuestions(peekPendingQuestions[0])}: → to attach and answer them` })
       } else if (replyEmpty && (input === 'y' || input === 'a' || input === 'd') && peekTarget && peekPending.length > 0) {
@@ -339,10 +349,8 @@ export function usePeek({
         // says why in the error line rather than doing nothing.
         const problem = input === 'd' ? null : approvalProblem(permissionFit.current, payload, input === 'a' ? 'a' : 'y')
         if (problem) return setPeekError({ id: peekTarget.id, message: problem })
-        if (input !== 'd' && Date.now() - oldest.current.since < FRESH_REQUEST_MS) {
-          oldest.current.since = Date.now()
-          return setPeekError({ id: peekTarget.id, message: `new request: read it, then press ${input} again` })
-        }
+        // Silently: an error line would take the row a request that just fits needs, and withdraw y/a.
+        if (input !== 'd' && repeatsPermission()) return
         const reply = input === 'y' ? 'once' : input === 'a' ? 'always' : 'reject'
         setPeekError(null)
         // optimistic: apply the reply locally exactly as the real SSE permission.replied would,

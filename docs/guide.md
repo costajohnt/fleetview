@@ -187,7 +187,8 @@ from the output below it. `a` is offered only when the session reports what it w
 (opencode 2.x `save`, 1.x `always`); that scope is shown next to it, and if it is not reported or
 is too long for its row, `a` alone is withdrawn. If the request is too long for the terminal, peek
 offers only `d` and `→` to attach and read it there. When the next request takes an answered one's
-place, `y` and `a` do nothing for its first second, so a held or doubled key can't approve it. A withdrawn key does not answer; it says why
+place, `y`, `a` and the number keys do nothing until a second has passed without a press, so a held or
+doubled key can't answer it. A withdrawn key does not answer; it says why
 in the panel instead. `tab` fills the reply with
 the choice the session offered so you can edit it before sending. A blocked session also shows how long it has been waiting
 (`waiting 3m`), which is a different number from the row's age.
