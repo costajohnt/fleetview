@@ -1665,3 +1665,39 @@ test('^x^x on a claude row whose run can no longer be stopped keeps the row and 
   expect(existsSync(wt)).toBe(true)
   expect(deps.persistRoster).not.toHaveBeenCalledWith(expect.objectContaining({ sessions: [] }), expect.anything())
 })
+
+// #348: worktreeSafety says yes here so that only the isolated-worktree check stands in the way.
+test('deleting an ordinary session never asks for the checkout to be removed', async () => {
+  const deps = makeDeps()
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn(), worktreeSafetyImpl: () => ({ removable: true, reason: null }) }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete'))
+  stdin.write('\x18')
+  await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
+  await tick()
+  expect(deps.client.removeWorktree).not.toHaveBeenCalled()
+})
+
+// #349: the session whose delete failed still exists, so it keeps its row and the shared worktree.
+test('^x^x on a group where one delete fails keeps that row and the worktree it shares', async () => {
+  const { deps, wt } = isolatingDeps()
+  deps.client.listSessions = vi.fn((dir: string) =>
+    Promise.resolve(dir === wt ? [{ id: 's9', title: 'first', time: { updated: Date.now() } }, { id: 's10', title: 'second', time: { updated: Date.now() - 1000 } }] : []),
+  )
+  deps.client.deleteSession = vi.fn((id: string) => (id === 's9' ? Promise.reject(new Error('down')) : Promise.resolve({})))
+  const failing = { worktree: wt, id: 's9', addedAt: 1, prompt: 'the first one' }
+  deps.roster = { groupBy: 'state', sessions: [failing, { worktree: wt, id: 's10', addedAt: 2 }], collapsed: [] }
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn(), worktreeSafetyImpl: () => ({ removable: true, reason: null }) }))
+  await waitFor(() => lastFrame().includes('first') && lastFrame().includes('second'))
+  await pressUntil(stdin, '\x1B[A', () => lastFrame().includes('▾ expanded'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete 2 sessions'))
+  stdin.write('\x18')
+  await waitFor(() => deps.client.deleteSession.mock.calls.length === 2)
+  expect(deps.client.deleteSession.mock.calls.map((c: any[]) => c[0])).toEqual(['s9', 's10'])
+  await waitFor(() => !lastFrame().includes('second'))
+  await tick()
+  expect(deps.persistRoster.mock.calls.at(-1)?.[0].sessions).toEqual([failing])
+  expect(deps.client.removeWorktree).not.toHaveBeenCalled()
+})

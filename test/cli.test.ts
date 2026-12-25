@@ -1306,6 +1306,16 @@ test('rm keeps a worktree with unpushed commits and says why', async () => {
   expect(h.out).toEqual([`removed ses_abc123 — kept its worktree (2 unpushed commits): ${h.worktree}`])
 })
 
+// #360: the session still exists, so its roster entry and its worktree must too.
+test('rm whose delete the server refuses keeps the roster entry and the worktree', async () => {
+  const h = rmHarness({ sandbox: true })
+  h.client.deleteSession = vi.fn(() => Promise.reject(new Error('DELETE /session/ses_abc123 → 500: boom')))
+  await expect(runRm({ command: 'rm', id: 'ses_abc1' }, h.deps)).rejects.toThrow('boom')
+  expect(h.roster().sessions.map((m: any) => m.id)).toEqual(['ses_abc123', 'ses_other'])
+  expect(h.client.removeWorktree).not.toHaveBeenCalled()
+  expect(h.out).toEqual([])
+})
+
 test('rm of an id that matches nothing deletes nothing and leaves the roster alone', async () => {
   const h = rmHarness()
   await runRm({ command: 'rm', id: 'ses_nope' }, h.deps)
