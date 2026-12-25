@@ -167,3 +167,30 @@ test('onPath finds an executable on PATH and ignores a non-executable one', () =
 test('createBackends without a server builds no opencode adapter', () => {
   expect(Object.keys(createBackends()).sort()).toEqual(['claude', 'copilot'])
 })
+
+// #354: nothing else re-renders an idle roster here, so its row ages used to stand still.
+test('row ages move on with no key pressed and nothing happening', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: 1_800_000_000_000 })
+  try {
+    const { lastFrame } = mount({ projectPollMs: 20, prPollMs: 30_000 })
+    const age = () => lastFrame().split('\n').find((l) => l.includes('claude work'))
+    await vi.waitFor(() => expect(age()).toContain('now'), { timeout: 5000 })
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    await vi.waitFor(() => expect(age()).toContain('5m'), { timeout: 5000 })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The save says which backend listed what, so another backend's entries in the same directory stay.
+test('the seen save names claude as the lister, and never opencode, even after a dispatch', async () => {
+  const persistSeen = vi.fn((_snapshot: any, _listed: string[]) => true)
+  const { stdin, lastFrame, claude } = mount({ persistSeen })
+  await waitFor(() => lastFrame().includes('claude work'))
+  await submit(stdin, 'fix the tests')
+  await waitFor(() => claude.dispatch.mock.calls.length > 0)
+  await waitFor(() => persistSeen.mock.calls.some(([snapshot]) => snapshot['/x/alpha:claude-9']))
+  const [snapshot, listed] = persistSeen.mock.calls.at(-1)!
+  expect(listed).toEqual(['claude:/x/alpha'])
+  expect(snapshot['/x/alpha:c1'].origin).toBe('claude')
+})

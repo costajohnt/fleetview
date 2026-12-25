@@ -371,7 +371,10 @@ export function App({
       timer = null
       try {
         const snapshot = store.snapshot()
-        const keys = [...discovery.snapshot().seededProjectKeys]
+        // Without opencode a seeded project is one a dispatch listed, which says nothing about
+        // opencode's own sessions there.
+        const { seededProjectKeys, processListed } = discovery.snapshot()
+        const keys = [...(hasOpencode ? seededProjectKeys : []), ...processListed]
         const payload = JSON.stringify([snapshot, keys])
         if (payload === written) return
         skipped = persistSeen(snapshot, keys) === false

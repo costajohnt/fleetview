@@ -1033,7 +1033,7 @@ export async function runStop(args: ParsedArgs, deps: SessionCommandDeps) {
         // turn writes its abort error (bumping it) after the abort call returns.
         // ponytail: stamped STOP_SETTLE_MS ahead to outlast that bump, so a new run inside that window
         // still reads stopped until it does something more; wait for idle and read time.updated if not.
-        d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true } })
+        d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true, ...(found.opencode ? {} : { origin: found.backend }) } })
       })
     } catch (e) {
       d.error(`couldn't record the stop in ${file}, so ls may show ${found.id} as done: ${reason(e)}`)

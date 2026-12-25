@@ -218,7 +218,10 @@ test('stop reports an abort the server refused instead of throwing', async () =>
 test('stop on a claude session signals its run through the claude adapter', async () => {
   const h = setup({ opencodeUp: false })
   startRun(h.runDir)
-  await runStop({ command: 'stop', id: CLAUDE_ID.slice(0, 8) }, h.deps)
+  const saveSeenImpl = vi.fn()
+  await runStop({ command: 'stop', id: CLAUDE_ID.slice(0, 8) }, { ...h.deps, saveSeenImpl })
+  // Owned by claude, so an opencode-only roster does not prune the stop (#354).
+  expect(saveSeenImpl.mock.calls[0][1][`/x/beta:${CLAUDE_ID}`]).toMatchObject({ stopped: true, origin: 'claude' })
   expect(h.killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
   expect(h.out).toEqual([`stopped ${CLAUDE_ID}`])
 })

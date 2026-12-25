@@ -883,6 +883,7 @@ export function createStore() {
           hasRun: r.hasRun,
           stopped: r.stopped,
           error: r.lastError ? errorLabel(r.lastError) ?? true : undefined,
+          origin: r.origin,
         }
       }
       return out

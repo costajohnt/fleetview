@@ -5,7 +5,7 @@ import { byBranch } from './pull-requests.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import { asNumber, asString, isRecord } from './types.ts'
 import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, ProcessBackend, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from './types.ts'
-import type { SeenMap } from './seen-store.ts'
+import { listedKey, type SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 import { ownershipKnown } from './backends/opencode/request.ts'
@@ -56,6 +56,8 @@ export type DiscoverySnapshot = {
   pullRequests: PullRequestIndex
   // Worktrees that successfully listed their sessions this process lifetime.
   seededProjectKeys: ReadonlySet<string>
+  // The same for the process backends: listedKey of each directory one has listed.
+  processListed: ReadonlySet<string>
   // Worktrees already handed to seedAndStream: the poll's new-vs-repeat gate, and (#43) the
   // just-dispatched window the ghost arm must not judge.
   knownWorktrees: ReadonlySet<string>
@@ -169,6 +171,7 @@ export function createDiscovery({
     offlineProjects: new Set(),
     pullRequests: { byBranch: new Map(), branches: new Map(), reasons: new Map() },
     seededProjectKeys: new Set(),
+    processListed: new Set(),
     knownWorktrees: new Set(),
     projectsListed: false,
     listed: false,
@@ -420,6 +423,7 @@ export function createDiscovery({
       const byDir = await backend.listSessionsIn(dirs)
       if (cancelled) return
       for (const d of dirs) applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d)), seen)
+      update({ processListed: dirs.reduce((s, d) => withAdded(s, listedKey(d, name)), state.processListed) })
     } catch {
       // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
       // here", and neither is worth flagging the project offline for.
@@ -474,6 +478,8 @@ export function createDiscovery({
       )
       if (cancelled) return
     }
+    // A new object even when nothing changed: without opencode this re-render is what moves the row
+    // ages and `waiting Ns` along on an idle roster (#354).
     update({ pullRequests: { byBranch: merged, branches, reasons } })
   }
   // Pull requests refresh on the tick that already re-lists projects: no second timer and no
