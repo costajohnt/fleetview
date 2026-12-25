@@ -38,8 +38,13 @@ export const mergeProjects = (prev: Project[], fresh: Project[]) => {
 // elsewhere), and it costs a listing plus the status/permission/question reads per worktree — so it
 // runs at the old 30s cadence while the cheap tick above it stays at a couple of seconds.
 export const RESYNC_MS = 30_000
-// How many `git rev-parse` a pull-request refresh runs at a time.
-const BRANCH_READS = 8
+// How many `gh` or `git` processes a pull-request refresh runs at a time.
+const PR_PROCESSES = 8
+const inBatches = async <T>(dirs: string[], run: (dir: string) => Promise<T>): Promise<T[]> => {
+  const out: T[] = []
+  for (let i = 0; i < dirs.length; i += PR_PROCESSES) out.push(...(await Promise.all(dirs.slice(i, i + PR_PROCESSES).map(run))))
+  return out
+}
 // How long recovery may run before the server-down banner goes up without waiting for its answer.
 export const SLOW_RECOVERY_MS = 1000
 
@@ -448,7 +453,7 @@ export function createDiscovery({
     // asking it the same question again would double the subprocesses for identical answers.
     const parentsNow = rememberSandboxes(new Map(), fresh, members)
     const repoDirs = [...new Set(dirs.map((dir) => displayProject(parentsNow, dir)))]
-    const results = await Promise.all(repoDirs.map((dir) => fetchPullRequestsImpl(dir)))
+    const results = await inBatches(repoDirs, fetchPullRequestsImpl)
     if (cancelled) return
     // Keyed by repository dir + branch, not bare branch: branch names are not unique across
     // repositories (every repo dependabot touches has a `dependabot/github_actions/...` branch),
@@ -469,15 +474,11 @@ export function createDiscovery({
     // Branches are read for every directory including worktrees, because a session's key is the
     // branch of the directory it actually runs in, not of the repository that owns it.
     const branches = new Map<string, string>()
-    for (let i = 0; i < dirs.length; i += BRANCH_READS) {
-      await Promise.all(
-        dirs.slice(i, i + BRANCH_READS).map(async (dir) => {
-          const branch = await branchOfImpl(dir)
-          if (branch) branches.set(dir, branch)
-        }),
-      )
-      if (cancelled) return
-    }
+    await inBatches(dirs, async (dir) => {
+      const branch = await branchOfImpl(dir)
+      if (branch) branches.set(dir, branch)
+    })
+    if (cancelled) return
     // A new object even when nothing changed: without opencode this re-render is what moves the row
     // ages and `waiting Ns` along on an idle roster (#354).
     update({ pullRequests: { byBranch: merged, branches, reasons } })
@@ -676,7 +677,8 @@ export function createDiscovery({
       const dirs = [...new Set([...(cwd ? [cwd] : []), ...roster().sessions.map((m) => m.worktree), ...state.knownWorktrees])]
       for (const d of dirs) noteKnown(d)
       update({ projects: mergeProjects(state.projects, dirs.map((worktree) => ({ id: worktree, worktree }))) })
-      pollPullRequests(state.projects)
+      // Not `dirs`: opencode's members have no rows here, and a directory once seen stays listed.
+      pollPullRequests(cwd ? [{ id: cwd, worktree: cwd }] : [])
       for (const name of activeBackends) await streamBackendIn(name, dirs)
     } finally {
       if (!cancelled) update({ listed: true })

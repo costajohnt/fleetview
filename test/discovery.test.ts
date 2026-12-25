@@ -149,25 +149,56 @@ test('a member another process added is in the store, as its own backend\'s, bef
   expect(origins).toEqual(['claude'])
 })
 
+// Without opencode its members have no rows, and each worktree of theirs cost a gh call per round.
+test('without opencode, pull requests are asked only for cwd and claude members still on the roster', async () => {
+  const claude = fakeClaude()
+  const open = Array.from({ length: 40 }, (_, i) => ({ worktree: `/oc/${i}`, id: `s${i}` }))
+  let sessions: any[] = [...open, { worktree: '/x/gone', id: 'c2', backend: 'claude' }]
+  const rounds: string[][] = []
+  const fetchPullRequestsImpl = vi.fn(async (dir: string) => {
+    if (dir === '/x/alpha') rounds.push([])
+    rounds.at(-1)!.push(dir)
+    return { prs: [], reason: null }
+  })
+  const { opts } = options({ serverReady: true, initialBackend: 'claude', backendRegistry: { claude }, cwd: '/x/alpha', prPollMs: 0, roster: () => ({ groupBy: 'state', sessions }), fetchPullRequestsImpl })
+  const d = createDiscovery(opts)
+  d.start()
+  await waitFor(() => rounds.length > 1)
+  expect(rounds[0]).toEqual(['/x/alpha', '/x/gone'])
+  sessions = open
+  const before = rounds.length
+  await waitFor(() => rounds.length > before + 2)
+  d.stop()
+  expect(rounds.at(-2)).toEqual(['/x/alpha'])
+})
+
 // #344: one git read per directory, on the render thread's timer: never all at once, and none lost.
-test('a pull-request refresh reads the branches a few at a time', async () => {
+test('a pull-request refresh runs gh and git a few at a time', async () => {
   const dirs = Array.from({ length: 30 }, (_, i) => `/x/p${i}`)
-  let running = 0
-  let peak = 0
-  const branchOfImpl = async (dir: string) => {
-    peak = Math.max(peak, ++running)
-    await tick()
-    running--
-    return `b${dir}`
+  const counted = <T>(answer: (dir: string) => T) => {
+    let running = 0
+    const probe = {
+      peak: 0,
+      run: async (dir: string) => {
+        probe.peak = Math.max(probe.peak, ++running)
+        await tick()
+        running--
+        return answer(dir)
+      },
+    }
+    return probe
   }
-  const { opts } = options({ serverReady: true, projectPollMs: 60_000, branchOfImpl })
+  const git = counted((dir) => `b${dir}`)
+  const gh = counted((dir) => ({ prs: [], reason: dir }))
+  const { opts } = options({ serverReady: true, projectPollMs: 60_000, branchOfImpl: git.run, fetchPullRequestsImpl: gh.run })
   opts.client.listProjects.mockImplementation(async () => dirs.map((worktree) => ({ id: worktree, worktree })))
   const d = createDiscovery(opts)
   d.start()
   await waitFor(() => d.snapshot().pullRequests.branches.size > 0)
   d.stop()
   expect([...d.snapshot().pullRequests.branches]).toEqual(dirs.map((dir) => [dir, `b${dir}`]))
-  expect(peak).toBe(8)
+  expect([...d.snapshot().pullRequests.reasons]).toEqual(dirs.map((dir) => [dir, dir]))
+  expect([gh.peak, git.peak]).toEqual([8, 8])
 })
 
 test('activateBackend lists the new backend in the directory the dispatch just made', async () => {
