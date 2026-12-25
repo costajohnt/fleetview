@@ -131,9 +131,8 @@ export function App({
   // The local tick: projects, live-state reconcile, claude/copilot discovery, the roster re-read.
   // All local (the opencode server, files on disk), so it runs often enough that anything the
   // stream doesn't report — a project made outside fleetview, a session started in another
-  // terminal — shows up within a couple of seconds. The costly part, re-listing every worktree
-  // already streaming (the store notifies on every listing, which rewrites seen.json), runs on
-  // resyncMs instead.
+  // terminal — shows up within a couple of seconds. The costly part, re-listing every opencode
+  // worktree already streaming, runs on resyncMs instead.
   projectPollMs = 2000,
   // GitHub, not local: `gh pr list` per repository, against the user's API rate limit.
   prPollMs = PR_POLL_MS,
@@ -862,7 +861,7 @@ export function App({
     mode,
     setMode,
     rerender,
-    reconcileRef: { current: discovery.reconcile },
+    reconcile: discovery.reconcile,
     serverReady,
     attached,
     permissionFit,

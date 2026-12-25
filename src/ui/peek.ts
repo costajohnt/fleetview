@@ -189,8 +189,8 @@ export function Peek({
   now,
   prReason = null,
   mergeBack = null,
-  // Whether this session's backend can take an answer from the roster (backend.capabilities.
-  // questions). The banners are unaffected — a blocked session is blocked either way — but the
+  // Whether this session's backend can take an answer from the roster (respondPermission /
+  // respondQuestion). The banners are unaffected — a blocked session is blocked either way — but the
   // `y allow · a always · d deny` line would be an offer fleetview cannot keep, so it is replaced by
   // what the user actually has to do.
   canAnswer = true,

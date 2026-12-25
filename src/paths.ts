@@ -15,7 +15,8 @@ const defaultExitLogFile = () => join(stateDir(), 'exit.log')
 // Why fleetview went away, for the times stderr cannot say so: a dropped SSH session HUPs the
 // process with the tty already gone, so the only place the reason can survive is disk. Best effort
 // by design — a crash path that throws while reporting a crash reports nothing at all.
-// ponytail: appends and never rotates. Only signals and crashes write here, one short line each.
+// ponytail: appends and never rotates. Signals, crashes, server notices and failed polls (each
+// distinct one once, use-discovery's logOnce) write here, one short line each.
 export function noteExit(reason: string, file = defaultExitLogFile(), now = () => new Date()) {
   try {
     appendPrivate(file, `${now().toISOString()} pid ${process.pid} ${reason}\n`)

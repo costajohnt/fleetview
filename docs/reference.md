@@ -29,7 +29,7 @@ sessions are found the way the roster finds them, by asking each CLI's state dir
 directories fleetview already knows: opencode's projects, the roster's worktrees, and the current
 directory (or `--cwd`). A session in some other directory is not listed. If opencode is not
 installed or its server can't be reached, these commands print one line saying so on stderr and
-carry on with claude and copilot. `add`, `answer`, `watch` and `bg` act on opencode sessions only.
+carry on with claude and copilot. `answer`, `watch` and `bg` act on opencode sessions only.
 
 Two verbs can't do everything for claude and copilot sessions. `rm` can't delete the stored
 session, because neither CLI can (`stop` ends a running one). On a session in a worktree fleetview
@@ -52,8 +52,7 @@ before it is matched against opencode's project paths, so `--cwd .` means this r
 tmux binding can act on a waiting session without opening the roster: `y`, `a` and `d` answer the
 oldest pending permission once / always / reject, a number picks that option of a pending question,
 and anything else is sent as a follow-up prompt. A letter reply with no permission waiting is
-refused rather than sent as text, and a number is only an option pick when a question is actually
-waiting. A request that asks several questions at once is refused, since one number can't answer them
+refused rather than sent as text, and so is a number with no question waiting. A request that asks several questions at once is refused, since one number can't answer them
 all; attach to answer it. A permission answer prints, on one line, the request it answered: its id and the same
 label peek shows (line breaks in it shown as `⏎`), plus what `a` saved when opencode reports it.
 Pass `--request <request-id>` to answer only that request, taking the id from `permissionId` in
@@ -176,7 +175,8 @@ directory in an `x-opencode-directory` header. Live status comes from one server
   dispatched; the log holds the prompt. Run logs untouched for 30 days are removed on the next dispatch
 - `~/.local/state/fleetview/seen.json` — per-session read/watermark state
 - `~/.local/state/fleetview/pull-requests.json`: the shared cache of pull request lookups
-- `~/.local/state/fleetview/exit.log`: one line per signal or crash that ended fleetview
+- `~/.local/state/fleetview/exit.log`: one line per signal or crash that ended fleetview, per server
+  notice, and per distinct failed poll
 - `~/.local/state/fleetview/dispatch-debug.ndjson`: dispatch diagnostics (name collisions keep the
   first 200 characters of the prompt)
 - `~/.local/state/fleetview/opencode-home/`: an empty directory used as the opencode server's
