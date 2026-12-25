@@ -56,6 +56,10 @@ What it does touch:
   arguments. A `copilot` dispatch runs with `--allow-all-tools`, so it
   auto-approves every tool call, shell commands and file writes included;
   worktree isolation is not a sandbox. `claude` runs without skip-permissions.
+  **Claude prompts are delivered via stdin, not argv**, so they do not appear in
+  `ps aux` output visible to other local users (fixed in #359). Copilot's
+  `-p <prompt>` flag does not have an equivalent stdin path in the CLI; copilot
+  prompts remain visible in `ps aux` on shared machines.
 - **Untrusted text is sanitized before it reaches your terminal.** Session
   titles, snippets, and model/tool output can contain terminal escape sequences;
   fleetview strips control bytes (`stripControl`) on the output paths so a
