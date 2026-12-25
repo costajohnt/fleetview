@@ -1,10 +1,12 @@
 import { test, expect, vi } from 'vitest'
-import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listSessions, runAdd, runAnswer, runAttach, runLogs, runRm, runStatus, runStop, runWatch } from '../src/commands.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
+import { createLocalWorktree } from '../src/worktree.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { noteOpencodeApi } from '../src/backends/opencode/client.ts'
 import { listIn, SERVER_FILE } from './helpers.ts'
@@ -390,6 +392,27 @@ test('add adopts a claude session, recording its backend', async () => {
   expect(JSON.parse(readFileSync(h.rosterFile, 'utf8')).sessions).toEqual([
     expect.objectContaining({ worktree: '/x/beta', id: CLAUDE_ID, backend: 'claude' }),
   ])
+})
+
+// #340: opencode never lists a worktree fleetview made, so the membership has to name its repository,
+// or the row has no group and `fleetview rm` keeps the worktree.
+test('add of a claude session in a fleetview-made worktree records the repository', async () => {
+  const h = setup({ opencodeUp: false })
+  writeFileSync(h.rosterFile, JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [] }))
+  vi.stubEnv('XDG_DATA_HOME', realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-all-data-'))))
+  try {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-all-repo-')))
+    const g = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'ignore' })
+    g('init', '-q', '-b', 'main')
+    g('commit', '-q', '--allow-empty', '-m', 'init')
+    const wt = createLocalWorktree(repo, 'fix it')
+    const claude = { ...h.claude, listSessionsIn: listIn((dir) => (dir === wt ? [{ id: 'wt-session' }] : [])) }
+    await runAdd({ command: 'add', id: 'wt-session', cwd: wt }, { ...h.deps, backends: { claude } })
+    expect(h.out).toEqual(['added wt-session'])
+    expect(JSON.parse(readFileSync(h.rosterFile, 'utf8')).sessions).toEqual([expect.objectContaining({ worktree: wt, id: 'wt-session', backend: 'claude', repo })])
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 test('add of an opencode session with claude in the mix records no backend', async () => {

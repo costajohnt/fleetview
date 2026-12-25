@@ -1584,3 +1584,20 @@ test('^x^x keeps a local worktree another session still runs in', async () => {
   await tick()
   expect(existsSync(wt)).toBe(true)
 })
+
+// #340: `fleetview add`, or a dispatch that wasn't isolated, from another process. Nothing in this
+// roster had asked for claude, so nothing listed it and the live session drew as gone.
+test('a claude member another process adds is listed by claude', async () => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude')
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) => (dir === '/x/elsewhere' ? [{ ...claudeRow(), directory: dir }] : []))
+  let disk: any = null
+  deps.persistRoster = Object.assign(vi.fn(), { reload: () => disk })
+  const { lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 20, backends: { opencode: opencodeStub(deps), claude } as any }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  expect(claude.listSessions).not.toHaveBeenCalled()
+  disk = { ...deps.roster, sessions: [...deps.roster.sessions, { worktree: '/x/elsewhere', id: 'c1', addedAt: 2, backend: 'claude' }] }
+  await waitFor(() => lastFrame().includes('claude work'))
+})

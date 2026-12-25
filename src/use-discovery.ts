@@ -9,7 +9,7 @@ import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 import { ownershipKnown } from './backends/opencode/request.ts'
-import type { Roster, RosterOp } from './roster-store.ts'
+import type { Roster, RosterOp, RosterSession } from './roster-store.ts'
 import type { connectEvents } from './backends/opencode/event-mux.ts'
 import { noteExit } from './paths.ts'
 
@@ -380,10 +380,18 @@ export function createDiscovery({
   // is active from the start: they are the whole roster now, not an opt-in beside opencode.
   const hasOpencode = Boolean(backendRegistry[DEFAULT_BACKEND])
   const activeBackends = new Set<string>(hasOpencode ? [DEFAULT_BACKEND, initialBackend] : Object.keys(backendRegistry))
-  // A roster membership left by a previous run activates its backend; start() tags those rows.
-  for (const m of roster().sessions) {
-    const memberBackend = asString(m.backend)
-    if (memberBackend && memberBackend !== DEFAULT_BACKEND) activeBackends.add(memberBackend)
+  // A roster membership, left by a previous run or added by another process, activates its backend.
+  // `backend` is a member field the roster file carries, so it is read like every other one:
+  // narrowed first. Absent (or anything but a name) means opencode, which is the default.
+  const adoptMembers = (sessions: RosterSession[]) => {
+    for (const m of sessions) {
+      const memberBackend = asString(m.backend)
+      if (!memberBackend || memberBackend === DEFAULT_BACKEND) continue
+      activeBackends.add(memberBackend)
+      // Without this the row is untagged in the store, and so swept as opencode's by the three
+      // seeds the moment its project comes online.
+      store.noteOrigin(m.worktree, m.id, memberBackend)
+    }
   }
   const backendConns = new Map<string, EventSubscription>() // `${name}:${worktree}` → subscription, for stop()
 
@@ -482,6 +490,8 @@ export function createDiscovery({
     const sessions = disk.sessions
     const current = roster()
     if (JSON.stringify(sessions) === JSON.stringify(current.sessions)) return
+    // Before App sees them: a member whose backend nothing lists would be judged gone (#340).
+    adoptMembers(sessions)
     // App's replaceRoster moves its ref first, as everywhere else (F1): updateRoster writes through
     // the ref, and a call site that fires before the state flush must see these members.
     replaceRoster({ ...current, sessions })
@@ -665,14 +675,7 @@ export function createDiscovery({
     start: () => {
       if (started || cancelled) return
       started = true
-      for (const m of roster().sessions) {
-        // `backend` is a member field the roster file carries, so it is read like every other one:
-        // narrowed first. Absent (or anything but a name) means opencode, which is the default.
-        const memberBackend = asString(m.backend)
-        // Without this a restored row is untagged in the store, and so swept as opencode's by the
-        // three seeds the moment its project comes online.
-        if (memberBackend && memberBackend !== DEFAULT_BACKEND) store.noteOrigin(m.worktree, m.id, memberBackend)
-      }
+      adoptMembers(roster().sessions)
       if (!serverReady) return
       ;(async () => {
         await refresh()

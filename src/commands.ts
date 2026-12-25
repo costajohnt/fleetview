@@ -17,7 +17,7 @@ import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isA
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
-import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
+import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, localWorktreeRepo, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
 import { CONTROL, stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
@@ -339,8 +339,10 @@ export async function runAdd(args: ParsedArgs, deps: RunAddDeps) {
   if (!found) return
   // #106: the already-on-the-roster check and the append are one locked add op — an add of a member
   // already present changes nothing and writes nothing, so two `add`s of the same id make one row.
-  // The backend is recorded the way App records it: only when it is not opencode.
-  const member = { worktree: found.worktree, id: found.id, addedAt: now(), ...(found.backend === DEFAULT_BACKEND ? {} : { backend: found.backend }) }
+  // The backend is recorded the way App records it: only when it is not opencode. So is `repo`, for a
+  // worktree fleetview made: opencode never lists it, so only the membership names its repository.
+  const repo = !found.opencode && isLocalWorktree(found.worktree) ? localWorktreeRepo(found.worktree) : undefined
+  const member = { worktree: found.worktree, id: found.id, addedAt: now(), ...(found.backend === DEFAULT_BACKEND ? {} : { backend: found.backend }), ...(repo ? { repo } : {}) }
   const added = commitRosterOps(d.rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   d.log(added ? `added ${found.id}` : `${found.id} is already on the roster`)
 }

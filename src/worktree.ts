@@ -234,6 +234,16 @@ export function createLocalWorktree(repo: string, prompt: string, root = localWo
   return dir
 }
 
+// The repository a local worktree was made from, for a membership that has to record it. The first
+// entry of git's own list is always the main checkout. Undefined when git can't say.
+export function localWorktreeRepo(dir: string, run = execFileSync) {
+  try {
+    return git(dir, ['worktree', 'list', '--porcelain'], run).split('\n')[0].replace(/^worktree /, '') || undefined
+  } catch {
+    return undefined
+  }
+}
+
 // Callers check worktreeSafety first (or know the worktree is empty). Both steps still refuse on
 // their own: `worktree remove` without --force keeps a dirty or untracked tree, and `branch -d`
 // keeps a branch with unmerged commits. Only a `fleetview/` branch is deleted, so a branch the

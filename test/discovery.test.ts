@@ -131,6 +131,24 @@ test('each tick lists projects and member worktrees in one call, before listProj
   expect(order.slice(0, 7)).toEqual(['/x/wt', 'projects', '/x/alpha', '/x/alpha,/x/wt', 'projects', '/x/alpha,/x/wt', 'projects'])
 })
 
+// #340: App draws a member with no session in the store as gone, so the session has to be there by the
+// time App hears of the member, not a listing later.
+test('a member another process added is in the store, as its own backend\'s, before App gets it', async () => {
+  let disk: any = { groupBy: 'state', collapsed: [], sessions: [{ worktree: '/x/alpha', id: 'c1', backend: 'claude' }] }
+  const persistRoster = Object.assign(vi.fn(), { reload: () => disk })
+  const { opts } = options({ serverReady: true, backendRegistry: { opencode: {}, claude: fakeClaude() }, persistRoster })
+  const origins: unknown[] = []
+  opts.replaceRoster = vi.fn(() => {
+    origins.push(opts.store.get('/x/alpha', 'c1')?.origin)
+    disk = null
+  })
+  const d = createDiscovery(opts)
+  d.start()
+  await waitFor(() => origins.length > 0)
+  d.stop()
+  expect(origins).toEqual(['claude'])
+})
+
 test('activateBackend lists the new backend in the directory the dispatch just made', async () => {
   const backend = fakeClaude()
   const d = createDiscovery(options({ backendRegistry: { claude: backend }, initialBackend: 'claude' }).opts)
