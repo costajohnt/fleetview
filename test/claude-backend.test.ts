@@ -306,6 +306,17 @@ test('aborting a run that already finished is a no-op, not a failure', async () 
   expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: false })
 })
 
+// #337: a refused signal means the run is still going; reading it as "nothing to stop" let ^x^x and
+// rm take its worktree.
+test('a signal refused with EPERM rejects instead of reading as nothing to stop', async () => {
+  const killImpl = vi.fn(() => {
+    throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  })
+  const { b } = backend({ killImpl })
+  const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
+  await expect(b.abort(ref.id, '/repo/alpha')).rejects.toThrow('EPERM')
+})
+
 // The old fallback accepted any claude-or-node born within a minute of the meta, which reopened the
 // recycled-pid group-kill through that window — a right-class process with no session id in its
 // argv is now unverifiable and refused, whatever the clock says.

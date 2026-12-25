@@ -301,7 +301,9 @@ checks before calling it.
 
 A claude or copilot session can't be deleted (its transcript belongs to the CLI), so on one of
 those rows in its own worktree `^x^x` drops the row from the roster and removes the worktree under
-the same rules, plus a sibling check: another session still running there keeps it. The removal
+the same rules, plus a sibling check: another session still running there keeps it. The run has to
+be over first: a group delete stops each running session, and a row whose run can't be stopped, or
+has not exited within about 5 seconds, stays with its worktree and a message says why. The removal
 is `git worktree remove` without `--force`, then `git branch -d` on the `fleetview/` branch only,
 so git refuses on its own as well. `fleetview rm <id>` does the same for such a session from the
 shell. On a claude or copilot session outside a fleetview worktree it refuses, since there is

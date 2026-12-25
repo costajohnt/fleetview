@@ -432,8 +432,10 @@ export function createClaudeBackend({
       try {
         killImpl(-meta.pid, 'SIGTERM')
         return { aborted: true }
-      } catch {
+      } catch (e) {
         // ESRCH: the run already finished. Aborting a finished session is a no-op, not a failure.
+        // Anything else (EPERM) is a run that is still going, and the callers must hear so.
+        if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
         return { aborted: false }
       }
     },

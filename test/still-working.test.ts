@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { createCopilotBackend } from '../src/backends/copilot/index.ts'
-import { STILL_WORKING } from '../src/backends/ps.ts'
+import { endRun, STILL_WORKING } from '../src/backends/ps.ts'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'fleetview-still-working-'))
 const child = (pid: number) => ({ pid, on: vi.fn(), unref: vi.fn() })
@@ -211,4 +211,38 @@ test('claude attach and prompt read the pid another instance wrote, not the cach
   writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: 0 }), { mode: 0o600 })
   expect(() => b.attach({ id, directory: '/repo/alpha' })).toThrow(STILL_WORKING)
   await expect(b.prompt(id, 'more', '/repo/alpha')).rejects.toThrow(STILL_WORKING)
+})
+
+// #337: what has to be true before a run's worktree may go. `alive` is what attach() reports.
+const run = (alive: () => boolean, abort: () => Promise<unknown>) => ({
+  abort: vi.fn(abort),
+  attach: vi.fn(() => {
+    if (alive()) throw new Error(STILL_WORKING)
+    return { argv: [], env: {}, survivesDetach: false }
+  }),
+})
+
+test('endRun waits for a stopped run to exit, and signals it once', async () => {
+  let checks = 0
+  const b = run(() => ++checks < 3, async () => ({ aborted: checks === 0 }))
+  expect(await endRun(b, 'x', '/repo')).toBe(true)
+  expect(checks).toBe(3)
+  expect(b.abort).toHaveBeenCalledTimes(2) // the stop, then the check that nothing is left
+})
+
+test('endRun gives up on a run that ignores the stop', async () => {
+  await expect(endRun(run(() => true, async () => ({ aborted: true })), 'x', '/repo', 300)).rejects.toThrow('has not exited yet')
+})
+
+test('endRun does not take "nothing signalled" for "nothing running"', async () => {
+  await expect(endRun(run(() => true, async () => ({ aborted: false })), 'x', '/repo')).rejects.toThrow('could not be stopped')
+  expect(await endRun(run(() => false, async () => ({ aborted: false })), 'x', '/repo')).toBe(false)
+})
+
+// Without a usable ps, attach() never refuses; only abort() can see that the process is gone.
+test('endRun keeps asking abort when attach cannot tell', async () => {
+  let left = 2
+  expect(await endRun(run(() => false, async () => ({ aborted: left-- > 0 })), 'x', '/repo')).toBe(true)
+  left = Infinity
+  await expect(endRun(run(() => false, async () => ({ aborted: left-- > 0 })), 'x', '/repo', 300)).rejects.toThrow('has not exited yet')
 })

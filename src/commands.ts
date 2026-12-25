@@ -23,6 +23,7 @@ import { CONTROL, stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import { isListedSession, isRecord } from './types.ts'
+import { endRun } from './backends/ps.ts'
 import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
 import type { AttachSpec, Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -265,6 +266,14 @@ export async function runRm(
     // forgetOnly path, the row is forgotten (the CLI's transcript stays) and the worktree goes with it
     // under the same guards — another member still in it, or uncommitted/unpushed work, keeps it.
     if (!adapter.capabilities.delete && isLocalWorktreeImpl(found.worktree)) {
+      // Before the prune: the roster entry is what leads `fleetview stop` to this directory.
+      try {
+        if (await endRun(adapter, found.id, found.worktree)) log(`stopped ${found.id}`)
+      } catch (e) {
+        error(`kept ${found.id} and its worktree: ${stripControl(e instanceof Error ? e.message : String(e))}`)
+        setExitCode(1)
+        return
+      }
       const members = (() => {
         try {
           return loadRoster(rosterFile).sessions

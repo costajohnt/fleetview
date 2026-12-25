@@ -1,8 +1,10 @@
 import { useEffect, useRef } from 'react'
 import { withMember, withoutMember, type Roster } from './roster-store.ts'
 import { isSandbox, isLocalWorktree, removeSessionWorktree } from './worktree.ts'
+import { stripControl } from './text-utils.ts'
 import { STATE_GROUPS } from './state-groups.ts'
 import { httpStatus, isRecord } from './types.ts'
+import { endRun } from './backends/ps.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import type { AttachTarget, Backend, BackendCapabilities } from './types.ts'
 import { abortStopped } from './session-store.ts'
@@ -76,6 +78,19 @@ export function useStopDelete({
       if (httpStatus(e) !== 404) throw e // 404: already gone, which is what was asked for
     }
   }
+  // Forgetting a row leaves its process alone, so its run has to be over first. Returns why the row
+  // and its worktree must stay, or null once nothing is running. `wasRunning`: the row read as
+  // running, so a backend that found nothing to stop could not tell which process it is (as in
+  // stopOrDelete).
+  const whyKept = async (row: AttachTarget, wasRunning = false) => {
+    if (!forgetOnly(row)) return null
+    try {
+      const stopped = await endRun(backendFor(row), row.id, row.projectKey)
+      return wasRunning && !stopped ? 'no live run found to stop, it may have just finished' : null
+    } catch (e) {
+      return stripControl(e instanceof Error ? e.message : String(e))
+    }
+  }
   // The same lookup off the ref rather than the render closure, for the optimistic-delete paths: by
   // the time one of those runs, earlier rows in the same loop have already changed the roster, and
   // the member it is about to remove has to be the one that is actually there.
@@ -133,6 +148,7 @@ export function useStopDelete({
     // Track which sessions have been deleted within this call so removeWorktreeFor can exclude
     // them from the remaining count — they are still in the render snapshot but already gone.
     const deletedInGroup = new Set<string>()
+    const kept: string[] = []
     // Sequential rather than parallel: each one may take its worktree with it, and the safety
     // check reads git state that the previous removal just changed.
     for (const row of rows) {
@@ -146,6 +162,13 @@ export function useStopDelete({
       // would flag the whole project offline over a session that was never deletable to begin with.
       if (!capabilitiesOf(row).delete && !forgetOnly(row)) {
         flash(`${backendNameOf(row)} can't delete a session`, 4000)
+        continue
+      }
+      const wasRunning = store.isRunning(row.projectKey, row.id)
+      if (wasRunning && forgetOnly(row)) flash(`stopping "${row.title}"`)
+      const why = await whyKept(row, wasRunning)
+      if (why) {
+        kept.push(`kept "${row.title}" and its worktree: ${why}`)
         continue
       }
       // Captured before the optimistic removal, and restored verbatim below. Rebuilding a member
@@ -165,6 +188,8 @@ export function useStopDelete({
         flash('delete failed')
       }
     }
+    // Last, so no later row's notice covers it.
+    if (kept.length) flash(kept.length === 1 ? kept[0] : `kept ${kept.length} sessions and their worktrees: their runs may still be going`, 5000)
   }
 
   const stopOrDelete = async (row: RosterSession) => {
@@ -185,6 +210,8 @@ export function useStopDelete({
       // as a generic "delete failed", and — worst — flag the whole project offline, blanking the
       // opencode rows sharing the directory. The first ^x already stopped the run; that stays.
       if (!capabilitiesOf(row).delete && !forgetOnly(row)) return flash(`${backendNameOf(row)} can't delete a session`, 4000)
+      const why = await whyKept(row)
+      if (why) return flash(`kept "${row.title}" and its worktree: ${why}`, 5000)
       const member = takeMember(row.projectKey, row.id) // see deleteGroup: the rollback restores this object, not a bare one
       updateRoster((prev) => withoutMember(prev, row.projectKey, row.id))
       try {

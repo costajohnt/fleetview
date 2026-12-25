@@ -4,6 +4,8 @@
 // unrelated process — so before either backend group-SIGTERMs a stored pid, it asks whether the
 // process still looks like the run the pid was recorded for.
 import { execFileSync } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { isRecord, type Backend } from '../types.ts'
 
 // null = the pid does not exist (ps exited non-zero): the run already finished.
 // 'unavailable' = ps itself is missing or does not speak this dialect (busybox has neither -o nor
@@ -74,4 +76,36 @@ export const isLiveRun = (pid: number | null | undefined, id: string, psImpl: (p
   if (!pid) return false
   const info = psImpl(pid)
   return info !== 'unavailable' && sameRun(info, id)
+}
+
+// Stops a process-backed run and waits until nothing of it is left, so that its worktree can go.
+// Resolves to whether there was a run to stop; throws, with the reason, when one may still be live.
+// attach() is the liveness probe: it refuses exactly while the run is alive, and signals nothing.
+// abort() has the last word, because without a usable ps attach() cannot tell and abort() can: it
+// answers {aborted:false} once there is no process left to signal.
+export async function endRun(backend: Pick<Backend, 'attach' | 'abort'>, id: string, directory: string, waitMs = 5000): Promise<boolean> {
+  const alive = () => {
+    try {
+      backend.attach({ id, directory })
+      return false
+    } catch {
+      return true
+    }
+  }
+  const abort = async () => {
+    const result = await backend.abort(id, directory).catch((e: unknown) => {
+      throw new Error(`its run could not be stopped (${e instanceof Error ? e.message : String(e)})`)
+    })
+    return !(isRecord(result) && result.aborted === false)
+  }
+  if (!(await abort())) {
+    if (alive()) throw new Error('its run could not be stopped')
+    return false
+  }
+  const deadline = Date.now() + waitMs
+  while (alive() || (await abort())) {
+    if (Date.now() >= deadline) throw new Error('its run was told to stop but has not exited yet')
+    await sleep(200)
+  }
+  return true
 }

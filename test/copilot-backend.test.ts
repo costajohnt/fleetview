@@ -185,6 +185,24 @@ test('abort signals the whole process group of a run fleetview started', async (
   expect(killImpl).toHaveBeenCalledWith(-777, 'SIGTERM')
 })
 
+// #337: signalled is not exited. A run stopped before copilot wrote its lock has only this pid to
+// say it is still there, and its worktree must not go until it is not.
+test('a run that was told to stop still counts as live until its process is gone', async () => {
+  let alive = true
+  const killImpl = vi.fn(() => {
+    if (!alive) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+  })
+  const psImpl = () => (alive ? { startedAt: 1, command: 'copilot --session-id session-1' } : null)
+  const spawnImpl = vi.fn(() => ({ pid: 4242, on: vi.fn(), unref: vi.fn() })) as any
+  const backend = createCopilotBackend({ spawnImpl, killImpl, psImpl, stateDir: mkdtempSync(join(tmpdir(), 'fleetview-copilot-')), logDir: mkdtempSync(join(tmpdir(), 'fleetview-copilot-')), randomUUIDImpl: () => 'session-1' })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: true })
+  expect(() => backend.attach({ id: 'session-1', directory: '/repo/alpha' })).toThrow('still working')
+  alive = false
+  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: false })
+  expect(backend.attach({ id: 'session-1', directory: '/repo/alpha' }).argv).toContain('--resume=session-1')
+})
+
 // The pid of a run this process started is remembered until the row is removed, which can be long
 // after the run ended. By then the OS may have handed the pid to something else, and a group signal
 // to it would kill that instead.

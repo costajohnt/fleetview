@@ -327,7 +327,8 @@ export function createCopilotBackend({
         // — a no-op, not a failure, and throwing would be the one abort in three backends that can.
         try {
           killImpl(-own.pid, 'SIGTERM')
-          started.delete(id)
+          // The pid is kept: signalled is not exited, and until it is gone attach() must still refuse
+          // and endRun must still see it. The next abort that finds nothing there forgets it.
           return { aborted: true }
         } catch (e) {
           // EPERM or anything else is a real failure; the callers report it as one, and the pid is
