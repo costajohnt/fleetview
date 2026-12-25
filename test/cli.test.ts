@@ -11,7 +11,7 @@ import { loadSeen, saveSeen } from '../src/seen-store.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
-import { SERVER_FILE, ROSTER_FILE } from './helpers.ts'
+import { SERVER_FILE, ROSTER_FILE, waitFor } from './helpers.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -1124,7 +1124,7 @@ const bgHarness = ({ createSession, ...clientOverrides }: any = {}) => {
   const client = {
     createSession: record('createSession', createSession ?? (() => Promise.resolve({ id: 'ses_new' }))),
     renameSession: record('renameSession'),
-    runShell: record('runShell'),
+    runShell: record('runShell', () => Promise.resolve({})),
     promptAsync: record('promptAsync'),
     ...clientOverrides,
   }
@@ -1201,6 +1201,36 @@ test('--exec routes to runShell with build as the default agent and flags the ro
   ])
   expect(h.saved[0][1].sessions[0]).toEqual({ worktree: '/x', id: 'ses_new', addedAt: 1_700_000_000_000, shell: true, prompt: 'npm test' })
   expect(h.out).toEqual(['ses_new  !npm test'])
+})
+
+// #339: opencode 1.x answers the shell call when the command exits and kills it if the connection
+// closes, so the row and the id come first and bg stays until it is done.
+test('--exec saves the member and prints the id before the shell call, then waits for a running job', async () => {
+  let finish: (v?: unknown) => void = () => {}
+  let atCall: any
+  const h = bgHarness({
+    runShell: () => {
+      atCall = { saved: h.saved.length, out: [...h.out] }
+      return Promise.resolve({ running: new Promise((r) => { finish = r }) })
+    },
+  })
+  let done = false
+  const run = runBg({ command: 'bg', prompt: 'npm test', cwd: '/x', exec: true }, h.deps).then(() => { done = true })
+  await waitFor(() => h.errs.length > 0)
+  expect(atCall).toEqual({ saved: 1, out: ['ses_new  !npm test'] })
+  expect(h.errs[0]).toMatch(/^ses_new is still running.*waiting for it to finish$/)
+  expect(done).toBe(false)
+  finish()
+  await run
+  expect(h.codes).toEqual([])
+})
+
+test('--exec reports a refused shell call, and one lost after it started, with the row kept', async () => {
+  const refused = bgHarness({ runShell: () => Promise.reject(new Error('POST /session/ses_new/shell → 400: no')) })
+  await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, refused.deps)).rejects.toThrow('→ 400: no')
+  expect(refused.saved).toHaveLength(1)
+  const lost = bgHarness({ runShell: () => Promise.resolve({ running: Promise.reject(new Error('socket hang up')) }) })
+  await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, lost.deps)).rejects.toThrow('the shell job on ses_new failed after it started: socket hang up')
 })
 
 test('--exec with an explicit --agent runs the shell job as that agent, not build', async () => {

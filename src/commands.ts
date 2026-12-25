@@ -181,9 +181,6 @@ export async function runBg(
   } catch (e) {
     throw new Error(`${(e as Error).message} (the session was created on the server and is not on the roster)`)
   }
-  if (args.name) await client.renameSession(session.id, args.name, dir)
-  if (args.exec) await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
-  else await client.promptAsync(session.id, args.prompt ?? '', dir)
   // #106: one locked add op, the same write path a running TUI's persist takes — so a pin or a TTL
   // clean there at this moment can neither drop this append nor be clobbered by it.
   // Same membership shape App writes: shell flag drives the job auto-clean, prompt feeds the
@@ -191,6 +188,21 @@ export async function runBg(
   const member = { worktree: dir, id: session.id, addedAt: now(), ...(args.exec ? { shell: true } : {}), prompt: (args.prompt ?? '').slice(0, 2000) }
   commitRosterOps(rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   log(`${session.id}  ${args.exec ? '!' : ''}${(args.prompt ?? '').slice(0, 60)}`)
+  // Only now: the session exists whatever these do, and a shell job can run for as long as it likes.
+  if (args.name) await client.renameSession(session.id, args.name, dir)
+  if (!args.exec) return void (await client.promptAsync(session.id, args.prompt ?? '', dir))
+  const { running } = await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
+  if (!running) return
+  // #339: opencode 1.x kills the command when this process's connection closes, so exiting now would.
+  error(`${session.id} is still running, and opencode 1.x stops it if this command exits; waiting for it to finish`)
+  const hold = setInterval(() => {}, 60_000) // the request's own socket doesn't keep the process alive
+  try {
+    await running
+  } catch (e) {
+    throw new Error(`the shell job on ${session.id} failed after it started: ${stripControl((e as Error).message)}`)
+  } finally {
+    clearInterval(hold)
+  }
 }
 
 // Every session across every project whose id matches — exactly, or by prefix, because ids are long

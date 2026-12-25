@@ -86,7 +86,9 @@ recent iTerm2), which fleetview turns on while it owns the screen. Elsewhere the
 it as a plain `⏎`, so use `^j`.
 
 A shell job (`! cmd`) cleans up after itself: about five minutes after it finishes its session is
-deleted and the row goes with it (`fleetview logs` reads its output before then).
+deleted and the row goes with it (`fleetview logs` reads its output before then). On opencode 1.x the
+command runs only while fleetview stays connected: quitting fleetview stops a `!` job that is still
+going. On 2.x the server owns it and it carries on.
 
 ## Backends
 
