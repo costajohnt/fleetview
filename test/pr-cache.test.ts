@@ -158,3 +158,16 @@ test('a claim another instance makes between the unlocked read and the lock wins
   expect(await fetch('/r')).toEqual(theirs)
   expect(gh).not.toHaveBeenCalled()
 })
+
+// #354: this runs on the render thread, where waiting out a killed instance's lock froze the roster.
+test('a held lock is skipped, not waited for, and the result still comes back', async () => {
+  const file = tmpFile()
+  writeFileSync(`${file}.lock`, '') // a live holder: fresh mtime
+  const sleep = vi.spyOn(Atomics, 'wait')
+  try {
+    expect(await instance(file, { t: 1_000_000 }, [pr(4)]).fetch('/r')).toEqual({ prs: [pr(4)], reason: null })
+    expect(sleep).not.toHaveBeenCalled()
+  } finally {
+    sleep.mockRestore()
+  }
+})

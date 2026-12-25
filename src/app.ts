@@ -29,7 +29,7 @@ import { fleetRows } from './fleet-rows.ts'
 import { useStopDelete, type StopArm } from './use-stop-delete.ts'
 import { pickTarget, repoChoices, defaultProjectFromEnv } from './dispatch-target.ts'
 import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
-import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
+import { isSandbox, localWorktreeRepo, worktreeSafety, mergeBackCommand } from './worktree.ts'
 import { fetchPullRequests, branchOf } from './pull-requests.ts'
 import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
@@ -94,7 +94,7 @@ type AppProps = {
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
-  branchOfImpl?: (dir: string) => string | null
+  branchOfImpl?: (dir: string) => Promise<string | null>
   cwd?: string
   launchDir?: string
   defaultProject?: string
@@ -190,7 +190,8 @@ export function App({
   // to be manually kept in step with store.noteOrigin — a desync (the map satisfied its dedup
   // guard, the store never learned) already happened once. Absent means opencode, which is what
   // makes an opencode-only roster carry no extra state at all.
-  const backendNameOf = (row: AttachTarget) => store.get(row.projectKey, row.id)?.origin ?? DEFAULT_BACKEND
+  // A ghost has no record; its row carries the member's.
+  const backendNameOf = (row: AttachTarget) => store.get(row.projectKey, row.id)?.origin ?? row.backend ?? DEFAULT_BACKEND
   // The adapter a row's keys and actions go through — opencode's included (H2). Its adapter verbs
   // are byte-for-byte the client calls the roster always made (backends/opencode/index.ts is a
   // mapping onto OpencodeClient and nothing more), so routing opencode rows through it changes no
@@ -325,7 +326,7 @@ export function App({
     }),
   )
   useEffect(() => discovery.subscribe(rerender), [discovery, rerender])
-  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, knownWorktrees, projectsListed, listed } = discovery.snapshot()
+  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, processListed, knownWorktrees, projectsListed, listed } = discovery.snapshot()
 
   useEffect(() => {
     if (!serverReady || !hasOpencode) return
@@ -372,7 +373,10 @@ export function App({
       timer = null
       try {
         const snapshot = store.snapshot()
-        const keys = [...discovery.snapshot().seededProjectKeys]
+        // Without opencode a seeded project is one a dispatch listed, which says nothing about
+        // opencode's own sessions there.
+        const { seededProjectKeys, processListed } = discovery.snapshot()
+        const keys = [...(hasOpencode ? seededProjectKeys : []), ...processListed]
         const payload = JSON.stringify([snapshot, keys])
         if (payload === written) return
         skipped = persistSeen(snapshot, keys) === false
@@ -407,8 +411,10 @@ export function App({
     hasOpencode,
     knownSandboxes: knownSandboxes.current,
     seededProjectKeys,
+    processListed,
     knownWorktrees,
     projectsListed,
+    hasBackend: (name) => Object.hasOwn(backendRegistry, name),
   })
 
   const browseGroupsWith = (cap: number) =>
@@ -596,7 +602,8 @@ export function App({
   // Only fires when a session was actually re-found, so the plain fallback can't loop.
   const rekeyed = keyedIndex < 0 && navIndex >= 0 ? navRows[navIndex].key : null
   useEffect(() => {
-    if (rekeyed) setSelectedKey(rekeyed)
+    // Only over the key it was resolved from: a keypress since that render has moved the selection.
+    if (rekeyed) setSelectedKey((key) => (key === selectedKey ? rekeyed : key))
   }, [rekeyed])
 
   // Resolve a by-identity selection request against whatever rows actually exist this render. The
@@ -864,16 +871,24 @@ export function App({
 
   // #113.4: only for a finished session in its own worktree — a session still working has commits
   // coming, and an unisolated one has nothing to merge back from. #188: mergeBackCommand now asks
-  // git whether there is anything to merge, so it is memoised on what can change the answer rather
-  // than run on every animation frame.
+  // git whether there is anything to merge, so it runs only when what can change the answer does,
+  // and the line joins the panel when git has answered.
   const peekStatus = peekTarget ? store.get(peekTarget.projectKey, peekTarget.id)?.status ?? '' : ''
   const peekParent = peekTarget && isSandbox(parents, peekTarget.projectKey) ? parents.get(peekTarget.projectKey) : undefined
-  const peekMergeBack = useMemo(
-    () => (peekTarget && peekParent && FINISHED_STATUSES.has(peekStatus)
-      ? mergeBackCommand(peekTarget.projectKey, peekParent, branchOfImpl(peekTarget.projectKey))
-      : null),
-    [peekTarget?.projectKey, peekParent, peekStatus],
-  )
+  // With its directory, so a panel that has moved on never draws the last one's command.
+  const [peekMergeBack, setPeekMergeBack] = useState<{ dir: string; line: string | null } | null>(null)
+  useEffect(() => {
+    const dir = peekTarget?.projectKey
+    if (!dir || !peekParent || !FINISHED_STATUSES.has(peekStatus)) return
+    let stale = false
+    void branchOfImpl(dir).then((branch) => {
+      if (!stale) setPeekMergeBack({ dir, line: mergeBackCommand(dir, peekParent, branch) })
+    })
+    return () => {
+      stale = true
+      setPeekMergeBack(null)
+    }
+  }, [peekTarget?.projectKey, peekParent, peekStatus])
 
   // After usePeek, as the discovery effect always was: the first tick flushes peek's saved replies.
   useEffect(() => {
@@ -1048,6 +1063,8 @@ export function App({
     view,
     setView,
     allMembers,
+    // A worktree whose membership is gone names its own repository.
+    repoOf: (dir) => (repoOf(dir) === dir ? localWorktreeRepo(dir) ?? dir : repoOf(dir)),
     setSelectedKey,
     updateRoster,
     capabilitiesOf,
@@ -1202,7 +1219,7 @@ export function App({
           // Scoped to the peek target's own repository: `reasons` is per-repo, and a session must
           // only ever see why ITS repo has no PR data, never why some other repo failed.
           prReason: pullRequests.reasons.get(repoOf(peekTarget.projectKey)) ?? null,
-          mergeBack: peekMergeBack,
+          mergeBack: peekMergeBack?.dir === peekTarget.projectKey ? peekMergeBack.line : null,
           // Drives the answer hints only — the banners still render, because "this session is
           // blocked on a permission" is true whether or not fleetview can answer it from here.
           canAnswer: Boolean(backendFor(peekTarget).respondPermission),

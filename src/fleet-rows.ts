@@ -2,10 +2,15 @@ import { basename } from 'node:path'
 import { hasSession, type Roster } from './roster-store.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { rememberSandboxes, isRootProject, displayProject, isSandbox } from './worktree.ts'
-import { asNumber } from './types.ts'
+import { listedKey } from './seen-store.ts'
+import { asNumber, asString } from './types.ts'
 import type { Project, PullRequest } from './types.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterSession } from './ui/view-types.ts'
+
+// How long a claude/copilot member may be missing from its backend's listing before that means
+// anything: a run another fleetview has just dispatched is on the roster before the CLI has written it.
+const UNWRITTEN_MS = 30_000
 
 // The fleet as App sees it on one render: every store session decorated with its membership and
 // pull requests, regrouped under the repository that owns it, plus the ghost rows (#34/#43) and the
@@ -21,8 +26,10 @@ export function fleetRows({
   hasOpencode,
   knownSandboxes,
   seededProjectKeys,
+  processListed,
   knownWorktrees,
   projectsListed,
+  hasBackend,
 }: {
   store: SessionStore
   rosterState: Roster
@@ -32,8 +39,10 @@ export function fleetRows({
   hasOpencode: boolean
   knownSandboxes: Map<string, string>
   seededProjectKeys: ReadonlySet<string>
+  processListed: ReadonlySet<string>
   knownWorktrees: ReadonlySet<string>
   projectsListed: boolean
+  hasBackend: (name: string) => boolean
 }) {
   const isMember = (worktree: string, id: string) => hasSession(rosterState, worktree, id)
 
@@ -120,17 +129,28 @@ export function fleetRows({
   const projectDirs = new Set(projects.map((p) => p.worktree))
   const vanishedProject = (worktree: string) =>
     projectsListed && !projectDirs.has(worktree) && !knownWorktrees.has(worktree)
-  const ghostMembers = rosterState.sessions
+  //
+  // A claude/copilot member is judged by its own backend's listing of its directory instead: opencode
+  // has never heard of it. A backend fleetview doesn't have can never list one, so that is gone at once.
+  const isGone = (m: Roster['sessions'][number]) => {
+    const backend = asString(m.backend) ?? DEFAULT_BACKEND
+    if (backend !== DEFAULT_BACKEND) {
+      if (!hasBackend(backend)) return true
+      return processListed.has(listedKey(m.worktree, backend)) && Date.now() - (asNumber(m.addedAt) ?? 0) > UNWRITTEN_MS
+    }
     // Without opencode its members are unreachable, not gone: ghosting them would invite a ^x that
     // drops a membership the next run with opencode still wants.
-    .filter((m) => hasOpencode || (typeof m.backend === 'string' && m.backend !== DEFAULT_BACKEND))
-    .filter((m) => !offlineProjects.has(m.worktree) && (seededProjectKeys.has(m.worktree) || vanishedProject(m.worktree)))
+    return hasOpencode && !offlineProjects.has(m.worktree) && (seededProjectKeys.has(m.worktree) || vanishedProject(m.worktree))
+  }
+  const ghostMembers = rosterState.sessions
+    .filter(isGone)
     .filter((m) => !(byProjectSessions.get(m.worktree) ?? []).some((s) => s.id === m.id))
     .map((m): RosterSession => ({
       id: m.id,
       projectKey: m.worktree,
       ghost: true,
       status: 'gone',
+      ...((asString(m.backend) ?? DEFAULT_BACKEND) === DEFAULT_BACKEND ? {} : { backend: asString(m.backend) }),
       // The member's stored fields are all that is left of it. The dispatch prompt is the closest
       // thing to a title (it is what the session was for), the worktree says which project it
       // belonged to, and `addedAt` is the only timestamp there has ever been.

@@ -9,7 +9,7 @@
 // seconds, and has merge rules of its own. A cache is disposable, so every failure here (missing,
 // corrupt, unwritable, foreign shape) falls back to fetching directly, exactly as before.
 import { join } from 'node:path'
-import { atomicWrite, plainObject, readJsonState, stateDir, withFileLock } from './paths.ts'
+import { atomicWrite, plainObject, readJsonState, stateDir, withFileLockIfFree } from './paths.ts'
 import { isRecord } from './types.ts'
 import { stripControl } from './text-utils.ts'
 import type { PullRequest } from './types.ts'
@@ -73,10 +73,11 @@ export function makeSharedPullRequests({
   now?: () => number
 }) {
   // Read-modify-write of one entry under the lock, so two instances updating different
-  // repositories never drop each other's entry.
+  // repositories never drop each other's entry. Skipped, not waited for, while another holds it: this
+  // runs on the render thread, and a skip costs one extra gh call.
   const update = (fn: (cache: Record<string, Entry>) => void) => {
     try {
-      withFileLock(file, () => {
+      withFileLockIfFree(file, () => {
         const cache = load(file)
         fn(cache)
         // Entries nobody has refreshed in a day are repositories no instance shows any more.

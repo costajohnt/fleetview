@@ -1,10 +1,11 @@
+import { existsSync } from 'node:fs'
 import { useEffect, useRef } from 'react'
 import { withMember, withoutMember, type Roster } from './roster-store.ts'
-import { isSandbox, isLocalWorktree, removeSessionWorktree } from './worktree.ts'
+import { isLocalWorktree, localWorktreeRepo, removeSessionWorktree } from './worktree.ts'
 import { stripControl } from './text-utils.ts'
 import { STATE_GROUPS } from './state-groups.ts'
 import { httpStatus, isRecord } from './types.ts'
-import { endRun } from './backends/ps.ts'
+import { endRun, STILL_WORKING } from './backends/ps.ts'
 import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
 import type { AttachTarget, Backend, BackendCapabilities } from './types.ts'
 import { abortStopped } from './session-store.ts'
@@ -112,8 +113,8 @@ export function useStopDelete({
   // none of this — it will remove a worktree holding uncommitted changes, and its branch, without
   // complaint — so the check has to happen here.
   const removeWorktreeFor = async (projectKey: string, deletedId: string, deletedInGroup?: Set<string>) => {
-    if (!isSandbox(parents, projectKey)) return
-    const repo = parents.get(projectKey)
+    const repo = parents.get(projectKey) ?? localWorktreeRepo(projectKey)
+    if (!repo) return
     // Only when it was the last session in that worktree. Adopting a second session into one is
     // unusual, but removing the directory out from under it would not be recoverable.
     //
@@ -121,15 +122,41 @@ export function useStopDelete({
     // a run to exit can be seconds, and a session started in there meanwhile must count. The ids
     // deleted here are excluded by name, because a listing can bring a forgotten claude or copilot
     // session straight back.
-    const remaining = (store.byProject().find((g) => g.projectKey === projectKey)?.sessions ?? []).filter((s) => s.id !== deletedId && !deletedInGroup?.has(s.id)).length
+    // Roster members too, as `fleetview rm` counts: a claude or copilot session its CLI has not written
+    // yet has no row, and its run would lose the directory under it.
+    const here = [...(store.byProject().find((g) => g.projectKey === projectKey)?.sessions ?? []), ...rosterRef.current.sessions.filter((m) => m.worktree === projectKey)]
+    const remaining = new Set(here.map((s) => s.id).filter((id) => id !== deletedId && !deletedInGroup?.has(id))).size
     // The rest is removeSessionWorktree's (#262): the same decision `fleetview rm` makes. Only the
-    // wording is this surface's: a sibling keeps it silently, as before.
+    // wording is this surface's. A group's later rows can still take it, so a sibling is not news there.
     const result = await removeSessionWorktree({ dir: projectKey, repo, siblings: remaining, remove: client.removeWorktree?.bind(client), safety: worktreeSafetyImpl })
     if (result.removed) return
-    if (result.why === 'unsafe') return flash(`kept the worktree — ${result.reason}`, 5000)
+    if (result.why === 'unsafe' || (result.why === 'siblings' && !deletedInGroup)) return flash(`kept the worktree — ${result.reason}`, 5000)
     // The session is already gone; a worktree left behind is untidy, not harmful, and `git
     // worktree list` still shows it. Saying so beats a silent failure.
     if (result.why === 'failed') flash('session deleted, but its worktree could not be removed', 4000)
+  }
+
+  // A ghost is a membership with no session behind it: nothing to abort or delete, but the worktree
+  // fleetview made for it is reachable only through that membership, so it goes too, or is said to stay.
+  const dropGhost = async (row: RosterSession, deletedInGroup?: Set<string>) => {
+    const local = isLocalWorktree(row.projectKey) && existsSync(row.projectKey)
+    const backend = backendFor(row)
+    // Why its run can't be ruled out, which keeps the worktree: a run its CLI never recorded still has
+    // that directory under it. attach() is the check: it throws for a live run and starts nothing.
+    let unsure = backend.name === backendNameOf(row) ? null : `no ${backendNameOf(row)} backend to say whether it is in use`
+    if (local && !unsure) {
+      try {
+        backend.attach({ id: row.id, directory: row.projectKey })
+      } catch (e) {
+        unsure = e instanceof Error ? e.message : String(e)
+        if (unsure === STILL_WORKING) return flash(`kept "${row.title}" and its worktree: its run is still going`, 5000)
+      }
+    }
+    updateRoster((prev) => withoutMember(prev, row.projectKey, row.id))
+    flash(`removed "${row.title}"`)
+    if (!local) return
+    if (unsure) return flash(`kept the worktree — ${unsure}`, 5000)
+    await removeWorktreeFor(row.projectKey, row.id, deletedInGroup)
   }
 
   // "Ctrl+X on a group header deletes every session in the group (confirmation required)." The
@@ -160,7 +187,7 @@ export function useStopDelete({
       // #34: a ghost in the group is just a membership — drop it and move on. Reaching deleteRow
       // with it would fail and flag the whole project offline over a session that is already gone.
       if (row.ghost) {
-        updateRoster((prev) => withoutMember(prev, row.projectKey, row.id))
+        await dropGhost(row, deletedInGroup)
         continue
       }
       // A backend that can't delete is skipped rather than throwing into the catch below, which
@@ -197,16 +224,13 @@ export function useStopDelete({
   }
 
   const stopOrDelete = async (row: RosterSession) => {
-    // #34: nothing exists server-side, so there is nothing to abort, nothing to delete and no
-    // worktree the session still owns — the only thing ^x can mean on a ghost is "drop the
-    // membership". It takes effect on the first press rather than arming a confirmation: the
-    // two-press gate exists to guard a destructive server call, and there is no server call.
-    if (row.ghost) {
-      updateRoster((prev) => withoutMember(prev, row.projectKey, row.id))
-      return flash(`removed "${row.title}"`)
-    }
     const armKey = rowKey(row)
     if (deleting.has(armKey)) return
+    // #34: nothing exists server-side, so there is nothing to abort and nothing to delete: the only
+    // thing ^x can mean on a ghost is "drop the membership". It takes effect on the first press
+    // rather than arming a confirmation: the two-press gate exists to guard a destructive server
+    // call, and there is no server call.
+    if (row.ghost) return dropGhost(row)
     const armed = stopArm.current && stopArm.current.key === armKey && stopArm.current.settled !== false && Date.now() - stopArm.current.at < stopArmMs
     if (armed) {
       const left = stopArm.current?.left

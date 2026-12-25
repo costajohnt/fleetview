@@ -2106,6 +2106,35 @@ test('persistSeen lets an equal-or-newer snapshot entry win over the file', () =
   expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 4, hasRun: false } })
 })
 
+// #354: backends share directories. An opencode-only roster dropped every claude and copilot entry there.
+test('persistSeen prunes a key only when the backend that owns it listed the project', () => {
+  const file = seenFile()
+  const entry = (origin?: string) => ({ updated: 1, hasRun: true, ...(origin ? { origin } : {}) })
+  const all = { '/r:ses_1': entry(), '/r:c1': entry('claude'), '/r:p1': entry('copilot') }
+  const persistSeen = makePersistSeen({ saveSeen, seenFile: file })
+  saveSeen(file, all)
+  persistSeen({}, ['/r']) // opencode's listing
+  expect(Object.keys(loadSeen(file))).toEqual(['/r:c1', '/r:p1'])
+  saveSeen(file, all)
+  persistSeen({}, ['claude:/r'])
+  expect(Object.keys(loadSeen(file))).toEqual(['/r:ses_1', '/r:p1'])
+})
+
+test('persistSeen drops a damaged entry instead of failing on it at every save', () => {
+  const file = seenFile()
+  writeFileSync(file, JSON.stringify({ '/r:bad': null, '/r:worse': 'x', '/r:s1': { updated: 1, hasRun: true } }))
+  makePersistSeen({ saveSeen, seenFile: file })({ '/r:s2': { updated: 2, hasRun: true } }, ['/other'])
+  expect(Object.keys(loadSeen(file))).toEqual(['/r:s1', '/r:s2'])
+})
+
+// An older fleetview rewrites entries without `origin`; losing it would hand them to opencode's pruning.
+test('persistSeen keeps an origin that only one side of the merge knows', () => {
+  const file = seenFile()
+  saveSeen(file, { '/r:a': { updated: 1, hasRun: true, origin: 'claude' }, '/r:b': { updated: 9, hasRun: true } })
+  makePersistSeen({ saveSeen, seenFile: file })({ '/r:a': { updated: 5, hasRun: true }, '/r:b': { updated: 5, hasRun: false, origin: 'copilot' } })
+  expect(loadSeen(file)).toEqual({ '/r:a': { updated: 5, hasRun: true, origin: 'claude' }, '/r:b': { updated: 9, hasRun: true, origin: 'copilot' } })
+})
+
 test('persistSeen prunes keys for projects that listed this run but no longer have the key', () => {
   const seen = { '/repo/a:sOld': { updated: 1, hasRun: true }, '/repo/b:sB': { updated: 2, hasRun: true } }
   const saved: any[] = []

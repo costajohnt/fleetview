@@ -347,13 +347,11 @@ export type ProcessBackend = Omit<Backend, 'abort'> & {
   // but can't be told for sure, or refuses the signal, this throws. `left` answers, each time it is
   // asked, which of the run's processes still exist: a signal sent is not a run that has exited.
   abort(id: string, directory: string): Promise<{ aborted: boolean; left?: () => number[] }>
+  // Keyed by the directory as passed. Many directories per call because a backend's state can be
+  // machine-wide (copilot): one scan answers them all (#252, #343).
   // idPrefix: only sessions whose id starts with it. A hint for a backend that can skip reading the
   // rest (#235); callers still match ids themselves, so a backend may ignore it.
-  listSessions(directory: string, idPrefix?: string): Promise<ListedSession[]>
-  // Many directories from one scan, keyed by the directory as passed. For a backend whose state is
-  // machine-wide (copilot), so the roster's tick reads it once rather than once per directory (#252).
-  // Absent: the caller lists each directory.
-  listSessionsIn?(directories: string[]): Promise<Map<string, ListedSession[]>>
+  listSessionsIn(directories: string[], idPrefix?: string): Promise<Map<string, ListedSession[]>>
   // create-then-prompt as one call: no backend exposes a session that exists but was never asked
   // anything, and splitting it would leave every caller repeating the two-step.
   dispatch(input: { prompt: string; directory: string; agent?: string; model?: string }): Promise<SessionRef>

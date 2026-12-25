@@ -34,6 +34,8 @@ export type RosterKeyState = {
   view: string
   backgrounded: { id: string; projectKey: string; notice: boolean } | null
   allMembers: RosterSession[]
+  // The repository that owns a directory: a worktree's parent, or the directory itself.
+  repoOf: (projectKey: string) => string
   now: number
   resumedAt: number
   // App's resumeQuietMs prop (RESUME_QUIET_MS by default); tests widen it rather than race 50ms.
@@ -113,12 +115,17 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
     // ^o, not ^a: ^a is start-of-line in almost every text field (readline, emacs keys, macOS), and
     // a reflexive press while typing silently dropped a row that only browse (^b) could bring back.
     if (ch === 'o' && current) {
+      // What dispatch and `fleetview add` record for a claude/copilot session: without them a restart
+      // reads the member as opencode's, and nothing can find the repository of its worktree.
+      const { backend, projectKey } = current
+      const repo = s.repoOf(projectKey)
+      const extra = backend ? { backend, ...(repo !== projectKey ? { repo } : {}) } : {}
       return {
         type: 'roster',
         update: (prev) =>
           hasSession(prev, current.projectKey, current.id)
             ? withoutMember(prev, current.projectKey, current.id)
-            : withMember(prev, current.projectKey, current.id),
+            : withMember(prev, current.projectKey, current.id, extra),
       }
     }
     if (ch === 'r' && current) return { type: 'rename', row: current }
@@ -272,6 +279,7 @@ export function useRosterKeys({
   view,
   setView,
   allMembers,
+  repoOf,
   setSelectedKey,
   updateRoster,
   capabilitiesOf,
@@ -314,6 +322,7 @@ export function useRosterKeys({
   view: string
   setView: Dispatch<SetStateAction<string>>
   allMembers: RosterSession[]
+  repoOf: (projectKey: string) => string
   setSelectedKey: (key: string | null) => void
   updateRoster: (updater: (prev: Roster) => Roster) => void
   capabilitiesOf: (row: AttachTarget) => BackendCapabilities
@@ -429,7 +438,7 @@ export function useRosterKeys({
       }
       const action = rosterKey(
         {
-          input, current, selectedHeader, selectedHidden, navRows, navSel, unfoldedGroups, suggestions, filtering, view, backgrounded, allMembers,
+          input, current, selectedHeader, selectedHidden, navRows, navSel, unfoldedGroups, suggestions, filtering, view, backgrounded, allMembers, repoOf,
           now: Date.now(), resumedAt: resumedAt.current, resumeQuietMs, ctrlCArmedAt: ctrlCArmed.current,
         },
         ch,

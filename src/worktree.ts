@@ -13,7 +13,7 @@
 // (createLocalWorktree below), laid out the same way.
 import { execFileSync, type ExecFileSyncOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { statSync, readdirSync, existsSync, realpathSync } from 'node:fs'
+import { statSync, readdirSync, existsSync, realpathSync, readFileSync } from 'node:fs'
 import { basename, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { GIT_SAFE_ARGS, gitCommandOverrides, gitFilterSafeEnv } from './git-safe.ts'
@@ -232,6 +232,19 @@ export function createLocalWorktree(repo: string, prompt: string, root = localWo
     throw e
   }
   return dir
+}
+
+// The repository a local worktree was made from, for a membership that has to record it. Read off the
+// worktree's own `.git` pointer (`gitdir: <repo>/.git/worktrees/<name>`), not asked of git: ^o calls
+// this on the render thread. Undefined for anything that isn't one.
+export function localWorktreeRepo(dir: string) {
+  if (!isLocalWorktree(dir)) return undefined
+  try {
+    const pointer = /^gitdir: (.+)$/m.exec(readFileSync(join(dir, '.git'), 'utf8'))?.[1] ?? ''
+    return /^(.+)\/\.git\/worktrees\/[^/]+$/.exec(resolve(dir, pointer))?.[1]
+  } catch {
+    return undefined
+  }
 }
 
 // Callers check worktreeSafety first (or know the worktree is empty). Both steps still refuse on

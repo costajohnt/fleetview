@@ -70,6 +70,9 @@ type SessionRecord = {
   serverUpdatedAt: number
   listed: boolean
   stopped: boolean
+  // For a stop restored from seen.json, the persisted `updated`: server activity past it retires the
+  // stop. 0 for a stop made this mount, whose own abort bumps the server's clock.
+  restoredStopAt: number
   // The `seq` of the last live session.status applied to this record, -1 until one is. The
   // status seed skips a record whose stamp is >= its mark (that status is newer than its snapshot).
   statusSeq: number
@@ -325,6 +328,9 @@ export function createStore() {
   // timestamps only say anything about activity before this mount: after the first listing, a bump
   // is this mount's own business (a ^r rename included) and is not evidence of a run.
   const listedKeys = new Set<string>()
+  // Which backend owns a session, for the ones that aren't opencode's (noteOrigin). Beside the records
+  // because it is learned before there is one, and a member's origin must not make a row of its own.
+  const origins = new Map<string, string>()
   const listeners = new Set<() => void>()
   const key = (projectKey: string, id: string) => `${projectKey}:${id}`
   const notify = () => listeners.forEach((fn) => fn())
@@ -379,10 +385,12 @@ export function createStore() {
         // server reports a stopped session as plain idle, so this is fleetview-side memory of the
         // abort — cleared the moment the session runs again.
         stopped: false,
+        restoredStopAt: 0,
         // No live status yet, and nothing answered yet. -1, not 0: seedMark() is 0 until the first
         // live event, and `0 >= 0` would make the seeds skip the record.
         statusSeq: -1,
         pendingClearedSeq: -1,
+        origin: origins.get(k),
       })
     }
     return sessions.get(k)
@@ -544,6 +552,8 @@ export function createStore() {
       // one signal `hasRun` and #53's `stopped` already retire on, and a session that ran again
       // and succeeded trips it, so the restored error can never outlive the failure it describes.
       const restoredError = prev || !persisted?.error || updatedAt > persisted.updated ? undefined : persisted.error
+      const restoredStop = Boolean(persisted?.stopped && !(updatedAt > persisted.updated))
+      const staleStop = Boolean(prev?.restoredStopAt) && incoming !== undefined && incoming > prev!.restoredStopAt
       const next: SessionRecord = {
         projectKey,
         id: s.id,
@@ -586,10 +596,12 @@ export function createStore() {
         // session stopped with ^x and later run to completion outside fleetview rendered
         // `stopped` forever and re-persisted itself as stopped on every save. `lastError` has had
         // this retirement all along (see staleError); `stopped` had none.
-        stopped: prev?.stopped ?? Boolean(persisted?.stopped && !(updatedAt > persisted.updated)),
+        // Only the first listing meets `persisted`, so a later one retires a restored stop off its anchor.
+        stopped: !staleStop && (prev?.stopped ?? restoredStop),
+        restoredStopAt: staleStop ? 0 : prev?.restoredStopAt ?? (restoredStop ? persisted!.updated : 0),
         // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
-        // (streamBackend re-lists every poll) would otherwise erase the tag the seeds check.
-        origin: prev?.origin,
+        // (streamBackendIn re-lists every poll) would otherwise erase the tag the seeds check.
+        origin: origins.get(k),
       }
       // Field by field, by identity: every Map above is carried from `prev`, so an unchanged row is
       // one whose every field is the same value or the same object.
@@ -726,6 +738,7 @@ export function createStore() {
         // abort came from another fleetview instance or opencode's TUI rather than from app.ts.
         if (isAbortError(p.error)) {
           r.stopped = true
+          r.restoredStopAt = 0
           if (isRunOpen(r)) r.runEndedAt = Date.now()
           r.updatedAt = Date.now()
           notify()
@@ -781,13 +794,17 @@ export function createStore() {
       return r ? publicView(r) : undefined
     },
 
-    // Tags a record as belonging to a backend other than opencode, so the seeds below — each of
+    // Tags a session as belonging to a backend other than opencode, so the seeds below — each of
     // which treats one opencode GET as the full truth for a projectKey — leave it alone. Called
     // everywhere App learns the fact, which covers every way a foreign row arrives: its events,
     // its listing, the roster membership a restart restores, and the dispatch that created it.
     // The single source of session→backend identity (M10): App reads it back through get().origin.
+    // Never creates the record: a blank one draws a dead member as a live idle row, and stands in
+    // for the previous state a listing would otherwise restore from seen.json.
     noteOrigin(projectKey: string, id: string, origin: string) {
-      const r = upsert(projectKey, id)
+      const k = key(projectKey, id)
+      origins.set(k, origin)
+      const r = sessions.get(k)
       if (!r || r.origin === origin) return
       r.origin = origin
       notify() // the roster's backend tag and the capability gates render off this
@@ -818,6 +835,7 @@ export function createStore() {
       const r = sessions.get(key(projectKey, id))
       if (!r) return
       r.stopped = true
+      r.restoredStopAt = 0
       if (isRunOpen(r)) r.runEndedAt = Date.now()
       r.updatedAt = Date.now()
       notify()
@@ -883,6 +901,7 @@ export function createStore() {
           hasRun: r.hasRun,
           stopped: r.stopped,
           error: r.lastError ? errorLabel(r.lastError) ?? true : undefined,
+          origin: r.origin,
         }
       }
       return out

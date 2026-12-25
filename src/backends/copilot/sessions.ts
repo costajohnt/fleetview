@@ -96,23 +96,19 @@ const resolved = (path: string) => {
   }
 }
 
-// Newest first. The roster sorts for itself, but an unsorted listing makes "which of these is the
-// one I just started" a guess in every test and every log line.
-export function listSessions(directory: string, stateDir = sessionStateDir()): CopilotSession[] {
-  return listSessionsIn([directory], stateDir).get(directory) ?? []
-}
+// Every session on the machine: `dir` is its state directory, `real` its resolved cwd once asked for.
+export type CopilotScan = { dir: string; workspace: CopilotWorkspace; real?: string }[]
 
-// Every directory in `directories` from one pass over the state directory, keyed by the directory
-// as passed (#252): each session's workspace.yaml is read once, however many directories ask.
-export function listSessionsIn(directories: string[], stateDir = sessionStateDir()): Map<string, CopilotSession[]> {
-  const out = new Map(directories.map((d) => [d, [] as CopilotSession[]]))
+// One pass over the state directory, reading each session's workspace.yaml once. Whoever needs
+// several directories cuts one scan with sessionsIn rather than scanning per directory (#343).
+export function scanSessions(stateDir = sessionStateDir()): CopilotScan {
+  const out: CopilotScan = []
   let entries: string[]
   try {
     entries = readdirSync(stateDir)
   } catch {
     return out // copilot has never run on this machine; that is an empty roster, not an error
   }
-  const wants = [...out.keys()].map((directory) => ({ directory, want: resolved(directory) }))
   for (const entry of entries) {
     const dir = join(stateDir, entry)
     let workspace: CopilotWorkspace | null
@@ -122,10 +118,22 @@ export function listSessionsIn(directories: string[], stateDir = sessionStateDir
     } catch {
       continue // a session mid-creation, or a directory copilot left behind without metadata
     }
-    if (!workspace) continue
+    if (workspace) out.push({ dir, workspace })
+  }
+  return out
+}
+
+// The scan's sessions in each of `directories`, keyed by the directory as passed. Newest first: the
+// roster sorts for itself, but an unsorted listing makes "which of these is the one I just started"
+// a guess in every test and every log line.
+export function sessionsIn(scan: CopilotScan, directories: string[]): Map<string, CopilotSession[]> {
+  const out = new Map(directories.map((d) => [d, [] as CopilotSession[]]))
+  const wants = [...out.keys()].map((directory) => ({ directory, want: resolved(directory) }))
+  for (const s of scan) {
+    const { dir, workspace } = s
     const cwd = workspace.cwd
-    let real: string | undefined // resolved lazily: only a cwd no directory matches raw pays the realpath
-    const matches = wants.filter(({ directory, want }) => cwd === want || cwd === directory || (real ??= resolved(cwd)) === want)
+    // Resolved lazily: only a cwd no directory matches raw pays the realpath.
+    const matches = wants.filter(({ directory, want }) => cwd === want || cwd === directory || (s.real ??= resolved(cwd)) === want)
     if (!matches.length) continue
     const running = locks(dir).length > 0
     for (const { directory } of matches) {
