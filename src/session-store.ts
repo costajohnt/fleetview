@@ -70,6 +70,9 @@ type SessionRecord = {
   serverUpdatedAt: number
   listed: boolean
   stopped: boolean
+  // For a stop restored from seen.json, the persisted `updated`: server activity past it retires the
+  // stop. 0 for a stop made this mount, whose own abort bumps the server's clock.
+  restoredStopAt: number
   // The `seq` of the last live session.status applied to this record, -1 until one is. The
   // status seed skips a record whose stamp is >= its mark (that status is newer than its snapshot).
   statusSeq: number
@@ -382,6 +385,7 @@ export function createStore() {
         // server reports a stopped session as plain idle, so this is fleetview-side memory of the
         // abort — cleared the moment the session runs again.
         stopped: false,
+        restoredStopAt: 0,
         // No live status yet, and nothing answered yet. -1, not 0: seedMark() is 0 until the first
         // live event, and `0 >= 0` would make the seeds skip the record.
         statusSeq: -1,
@@ -548,6 +552,8 @@ export function createStore() {
       // one signal `hasRun` and #53's `stopped` already retire on, and a session that ran again
       // and succeeded trips it, so the restored error can never outlive the failure it describes.
       const restoredError = prev || !persisted?.error || updatedAt > persisted.updated ? undefined : persisted.error
+      const restoredStop = Boolean(persisted?.stopped && !(updatedAt > persisted.updated))
+      const staleStop = Boolean(prev?.restoredStopAt) && incoming !== undefined && incoming > prev!.restoredStopAt
       const next: SessionRecord = {
         projectKey,
         id: s.id,
@@ -590,7 +596,9 @@ export function createStore() {
         // session stopped with ^x and later run to completion outside fleetview rendered
         // `stopped` forever and re-persisted itself as stopped on every save. `lastError` has had
         // this retirement all along (see staleError); `stopped` had none.
-        stopped: prev?.stopped ?? Boolean(persisted?.stopped && !(updatedAt > persisted.updated)),
+        // Only the first listing meets `persisted`, so a later one retires a restored stop off its anchor.
+        stopped: !staleStop && (prev?.stopped ?? restoredStop),
+        restoredStopAt: staleStop ? 0 : prev?.restoredStopAt ?? (restoredStop ? persisted!.updated : 0),
         // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
         // (streamBackendIn re-lists every poll) would otherwise erase the tag the seeds check.
         origin: origins.get(k),
@@ -730,6 +738,7 @@ export function createStore() {
         // abort came from another fleetview instance or opencode's TUI rather than from app.ts.
         if (isAbortError(p.error)) {
           r.stopped = true
+          r.restoredStopAt = 0
           if (isRunOpen(r)) r.runEndedAt = Date.now()
           r.updatedAt = Date.now()
           notify()
@@ -826,6 +835,7 @@ export function createStore() {
       const r = sessions.get(key(projectKey, id))
       if (!r) return
       r.stopped = true
+      r.restoredStopAt = 0
       if (isRunOpen(r)) r.runEndedAt = Date.now()
       r.updatedAt = Date.now()
       notify()
