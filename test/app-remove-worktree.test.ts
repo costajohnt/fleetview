@@ -42,6 +42,7 @@ test('^x^x says so when the session is deleted but its worktree could not be rem
     serverReady: true,
     roster: { groupBy: 'state', sessions: [{ worktree: wt, id: 's9', addedAt: 1 }] },
     persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
     dirExistsImpl: () => true,
     worktreeSafetyImpl: vi.fn(() => ({ removable: true, reason: null })),
   }
@@ -87,6 +88,7 @@ test('^x^x on a group holding every session of a worktree removes the worktree a
     serverReady: true,
     roster: { groupBy: 'state', sessions: [{ worktree: wt, id: 's9', addedAt: 1 }, { worktree: wt, id: 's10', addedAt: 2 }] },
     persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
     dirExistsImpl: () => true,
     worktreeSafetyImpl: vi.fn(() => ({ removable: true, reason: null })),
   }

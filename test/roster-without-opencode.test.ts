@@ -72,6 +72,7 @@ const mount = (overrides: Record<string, unknown> = {}) => {
       cwd: '/x/alpha',
       roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }] },
       persistRoster: vi.fn(),
+      persistSeen: vi.fn(),
       dirExistsImpl: () => true,
       onAction: vi.fn(),
       ...overrides,

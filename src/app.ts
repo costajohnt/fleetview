@@ -75,13 +75,14 @@ type AppProps = {
   notices?: { show: ((message: string) => void) | null; queued: string[] }
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
+  // Required, like persistRoster below: a roster mounted without them runs and never saves.
   // false: the save was skipped (another instance held the lock) and must be retried.
-  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
+  persistSeen: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
   roster?: RosterState
   // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
   // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
   // makePersistRoster's carries it, and without it the cross-instance roster sync is simply off.
-  persistRoster?: ((roster: RosterState, ops: RosterOp[]) => void) & { reload?: () => RosterState | null }
+  persistRoster: ((roster: RosterState, ops: RosterOp[]) => void) & { reload?: () => RosterState | null }
   initialModel?: ModelPair | null
   initialAgent?: string | null
   backends?: Record<string, Backend>
@@ -352,7 +353,6 @@ export function App({
   // stream stalled behind them. Coalesce to at most one write per second, and flush on the way out
   // so nothing in the last second is lost.
   useEffect(() => {
-    if (!persistSeen) return
     let timer: ReturnType<typeof setTimeout> | null = null
     // A failed save must not escape the timer or the unmount cleanup that runs this: an uncaught
     // throw there exits the TUI over a full or read-only disk. Same rule as the roster save in
@@ -653,7 +653,7 @@ export function App({
     // the TUI over a disk hiccup). The in-memory update stands; persist keeps the ops and retries
     // them on the next change.
     try {
-      persistRoster?.(updated, diffRoster(before, updated))
+      persistRoster(updated, diffRoster(before, updated))
     } catch {
       flash("couldn't save roster — will retry on next change")
     }
