@@ -1649,3 +1649,50 @@ test.each([['with', true], ['without', false]])('a claude session in a fleetview
   await waitFor(() => lastFrame().split('\n').some((l) => l.includes('claude work') && l.includes('#77')))
   expect(fetched).toEqual(['/x/alpha']) // the repository once, never its worktree
 })
+
+// The line is drawn for the session it was worked out for, and only that one.
+test('peek never shows one session the merge-back command of another', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const claude = fakeBackend('claude')
+  const wts = ['one', 'two'].map((name) => {
+    const wt = createLocalWorktree(repo, name, root)
+    execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', name])
+    return wt
+  })
+  const now = Date.now()
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) =>
+    wts.includes(dir) ? [{ id: `c${wts.indexOf(dir)}`, title: `work ${wts.indexOf(dir)}`, directory: dir, updatedAt: now - wts.indexOf(dir) * 1000 }] : [])
+  deps.roster = { groupBy: 'state', sessions: wts.map((worktree, i) => ({ worktree, id: `c${i}`, addedAt: 1, backend: 'claude', repo })) }
+  const branches = [deferred(), deferred(), deferred()] as any[]
+  const asked: string[] = []
+  const instance: any = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      prPollMs: 1e9,
+      backends: { opencode: opencodeStub(deps), claude } as any,
+      fetchPullRequestsImpl: () => new Promise<never>(() => {}), // so only peek asks for a branch
+      branchOfImpl: (dir: string) => branches[asked.push(dir) - 1].promise,
+    }),
+  )
+  const { stdin, lastFrame } = instance
+  // The peek panel's own title is what says whose panel a frame is.
+  await waitFor(() => lastFrame().includes('work 0') && lastFrame().includes('work 1'))
+  await pressUntil(stdin, ' ', () => asked.length === 1)
+  branches[0].resolve('fleetview/one')
+  await waitFor(() => lastFrame().includes("merge 'fleetview/one'"))
+  const from = instance.frames.length
+  stdin.write('\x1B[B')
+  await waitFor(() => asked.length === 2)
+  await tick()
+  expect(instance.frames.slice(from).filter((f: string) => f.includes('merge back'))).toEqual([])
+  // Back to the first before the second's git has answered: its late answer must not land here.
+  stdin.write('\x1B[A')
+  await waitFor(() => asked.length === 3)
+  branches[2].resolve('fleetview/one')
+  await waitFor(() => lastFrame().includes("merge 'fleetview/one'"))
+  branches[1].resolve('fleetview/two')
+  await tick()
+  expect(lastFrame()).toContain("merge 'fleetview/one'")
+  expect(asked).toEqual([wts[0], wts[1], wts[0]])
+})

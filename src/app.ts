@@ -852,13 +852,14 @@ export function App({
   // and the line joins the panel when git has answered.
   const peekStatus = peekTarget ? store.get(peekTarget.projectKey, peekTarget.id)?.status ?? '' : ''
   const peekParent = peekTarget && isSandbox(parents, peekTarget.projectKey) ? parents.get(peekTarget.projectKey) : undefined
-  const [peekMergeBack, setPeekMergeBack] = useState<string | null>(null)
+  // With its directory, so a panel that has moved on never draws the last one's command.
+  const [peekMergeBack, setPeekMergeBack] = useState<{ dir: string; line: string | null } | null>(null)
   useEffect(() => {
     const dir = peekTarget?.projectKey
     if (!dir || !peekParent || !FINISHED_STATUSES.has(peekStatus)) return
     let stale = false
     void branchOfImpl(dir).then((branch) => {
-      if (!stale) setPeekMergeBack(mergeBackCommand(dir, peekParent, branch))
+      if (!stale) setPeekMergeBack({ dir, line: mergeBackCommand(dir, peekParent, branch) })
     })
     return () => {
       stale = true
@@ -1194,7 +1195,7 @@ export function App({
           // Scoped to the peek target's own repository: `reasons` is per-repo, and a session must
           // only ever see why ITS repo has no PR data, never why some other repo failed.
           prReason: pullRequests.reasons.get(repoOf(peekTarget.projectKey)) ?? null,
-          mergeBack: peekMergeBack,
+          mergeBack: peekMergeBack?.dir === peekTarget.projectKey ? peekMergeBack.line : null,
           // Drives the answer hints only — the banners still render, because "this session is
           // blocked on a permission" is true whether or not fleetview can answer it from here.
           canAnswer: Boolean(backendFor(peekTarget).respondPermission),
