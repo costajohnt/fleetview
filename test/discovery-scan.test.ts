@@ -59,6 +59,8 @@ test('the tick lists every directory in one call to the backend', async () => {
       },
       persistRoster: vi.fn(),
       dirExistsImpl: () => true,
+      fetchPullRequestsImpl: async () => ({ prs: [], reason: null }),
+      branchOfImpl: async () => null,
       onAction: vi.fn(),
     } as any),
   )

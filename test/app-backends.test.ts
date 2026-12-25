@@ -1624,3 +1624,28 @@ test('peek opens before git names the branch, then shows the merge-back command'
   branch.resolve('fleetview/claude-work')
   await waitFor(() => lastFrame().includes('merge back: git -C'))
 })
+
+// #342: the worktree is in no project record, and without opencode there are no project records.
+test.each([['with', true], ['without', false]])('a claude session in a fleetview-made worktree gets its pull request label, %s opencode', async (_, withOpencode) => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude')
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) => (dir === '/data/wt' ? [{ ...claudeRow(), directory: dir }] : []))
+  deps.roster = { groupBy: 'state', sessions: [{ worktree: '/data/wt', id: 'c1', addedAt: 1, backend: 'claude', repo: '/x/alpha' }] }
+  const fetched: string[] = []
+  const { lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      cwd: '/x/alpha',
+      backends: { ...(withOpencode ? { opencode: opencodeStub(deps) } : {}), claude } as any,
+      initialBackend: withOpencode ? 'opencode' : 'claude',
+      fetchPullRequestsImpl: async (dir: string) => {
+        fetched.push(dir)
+        return { prs: [openPr(77)], reason: null }
+      },
+      branchOfImpl: async (dir: string) => (dir === '/data/wt' ? 'opencode/x' : 'main'),
+    }),
+  )
+  await waitFor(() => lastFrame().split('\n').some((l) => l.includes('claude work') && l.includes('#77')))
+  expect(fetched).toEqual(['/x/alpha']) // the repository once, never its worktree
+})

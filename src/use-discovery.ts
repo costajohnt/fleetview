@@ -1,6 +1,6 @@
 import { hasSession } from './roster-store.ts'
 import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
-import { sandboxParents, allProjectDirectories } from './worktree.ts'
+import { allProjectDirectories, displayProject, rememberSandboxes } from './worktree.ts'
 import { byBranch } from './pull-requests.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import { asNumber, asString, isRecord } from './types.ts'
@@ -436,10 +436,14 @@ export function createDiscovery({
   }
 
   const refreshPullRequests = async (fresh: Project[]) => {
+    // claude/copilot members too: a worktree fleetview made for one is in no project record, and its
+    // membership names the repository (#342).
+    const members = roster().sessions.filter((m) => isProcessBackend(backendRegistry[asString(m.backend) ?? DEFAULT_BACKEND]))
+    const dirs = [...new Set([...fresh, ...members].map((d) => d.worktree))]
     // One call per repository, never per worktree: a worktree shares its repository's remote, so
     // asking it the same question again would double the subprocesses for identical answers.
-    const parentsNow = sandboxParents(fresh)
-    const repoDirs = fresh.filter((p) => !parentsNow.has(p.worktree)).map((p) => p.worktree)
+    const parentsNow = rememberSandboxes(new Map(), fresh, members)
+    const repoDirs = [...new Set(dirs.map((dir) => displayProject(parentsNow, dir)))]
     const results = await Promise.all(repoDirs.map((dir) => fetchPullRequestsImpl(dir)))
     if (cancelled) return
     // Keyed by repository dir + branch, not bare branch: branch names are not unique across
@@ -461,16 +465,36 @@ export function createDiscovery({
     // Branches are read for every directory including worktrees, because a session's key is the
     // branch of the directory it actually runs in, not of the repository that owns it.
     const branches = new Map<string, string>()
-    for (let i = 0; i < fresh.length; i += BRANCH_READS) {
+    for (let i = 0; i < dirs.length; i += BRANCH_READS) {
       await Promise.all(
-        fresh.slice(i, i + BRANCH_READS).map(async ({ worktree }) => {
-          const branch = await branchOfImpl(worktree)
-          if (branch) branches.set(worktree, branch)
+        dirs.slice(i, i + BRANCH_READS).map(async (dir) => {
+          const branch = await branchOfImpl(dir)
+          if (branch) branches.set(dir, branch)
         }),
       )
       if (cancelled) return
     }
     update({ pullRequests: { byBranch: merged, branches, reasons } })
+  }
+  // Pull requests refresh on the tick that already re-lists projects: no second timer and no
+  // TTL bookkeeping. A poll is unavoidable rather than a shortcut — the label's colour encodes
+  // CI state, and checks go green while the session sits idle, so no session event could ever
+  // turn a row green.
+  // Never awaited, and throttled to prPollMs: the tick itself is a few local requests and
+  // runs every couple of seconds, but `gh pr list` is a GitHub API call per repository —
+  // seconds each, and billed against the user's GitHub rate limit, which their agents'
+  // own gh calls share. Awaiting it here once held every session's first seed behind it, so
+  // launch drew an empty roster until GitHub answered, for a label only peek shows.
+  // `prsInFlight` keeps one round of gh calls outstanding at a time.
+  const pollPullRequests = (fresh: Project[]) => {
+    if (prsInFlight || Date.now() - prsAt < prPollMs) return
+    prsInFlight = true
+    prsAt = Date.now()
+    void refreshPullRequests(fresh)
+      .catch(() => {})
+      .finally(() => {
+        prsInFlight = false
+      })
   }
 
   // Cross-instance roster sync. Every writer of roster.json writes only what it changed (see
@@ -540,25 +564,7 @@ export function createDiscovery({
       setServerDown(false)
       // #43: a completed round is the ghost arm's only evidence
       update({ projectsListed: true, projects: mergeProjects(state.projects, fresh) })
-      // Pull requests refresh on the tick that already re-lists projects: no second timer and no
-      // TTL bookkeeping. A poll is unavoidable rather than a shortcut — the label's colour encodes
-      // CI state, and checks go green while the session sits idle, so no session event could ever
-      // turn a row green.
-      // Never awaited, and throttled to prPollMs: the tick itself is a few local requests and
-      // runs every couple of seconds, but `gh pr list` is a GitHub API call per repository —
-      // seconds each, and billed against the user's GitHub rate limit, which their agents'
-      // own gh calls share. Awaiting it here once held every session's first seed behind it, so
-      // launch drew an empty roster until GitHub answered, for a label only peek shows.
-      // `prsInFlight` keeps one round of gh calls outstanding at a time.
-      if (!prsInFlight && Date.now() - prsAt >= prPollMs) {
-        prsInFlight = true
-        prsAt = Date.now()
-        void refreshPullRequests(fresh)
-          .catch(() => {})
-          .finally(() => {
-            prsInFlight = false
-          })
-      }
+      pollPullRequests(fresh)
       const newOnes = fresh.filter((p) => !state.knownWorktrees.has(p.worktree))
       await Promise.all(newOnes.map((p) => seedAndStream(p.worktree)))
       // Rows exist now; PR labels and the backend/status passes below only refine them.
@@ -664,6 +670,7 @@ export function createDiscovery({
       const dirs = [...new Set([...(cwd ? [cwd] : []), ...roster().sessions.map((m) => m.worktree), ...state.knownWorktrees])]
       for (const d of dirs) noteKnown(d)
       update({ projects: mergeProjects(state.projects, dirs.map((worktree) => ({ id: worktree, worktree }))) })
+      pollPullRequests(state.projects)
       for (const name of activeBackends) await streamBackendIn(name, dirs)
     } finally {
       if (!cancelled) update({ listed: true })

@@ -73,6 +73,8 @@ const mount = (overrides: Record<string, unknown> = {}) => {
       roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }] },
       persistRoster: vi.fn(),
       dirExistsImpl: () => true,
+      fetchPullRequestsImpl: async () => ({ prs: [], reason: null }),
+      branchOfImpl: async () => null,
       onAction: vi.fn(),
       ...overrides,
     } as any),
