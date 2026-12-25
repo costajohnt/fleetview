@@ -17,6 +17,7 @@ import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isA
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
+import { severalQuestions } from './ui/peek.ts'
 import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
 import { CONTROL, stripControl, oneLine } from './text-utils.ts'
@@ -459,6 +460,13 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
   if (isOptionPick) {
     if (!question) {
       error(permission ? `${session.id} is waiting on a permission, not a question — answer it with y/a/d` : `nothing is waiting on ${session.id}`)
+      setExitCode(1)
+      return
+    }
+    // The reply carries one answer per question, so a single number would leave the others blank.
+    const several = severalQuestions(question)
+    if (several) {
+      error(`${session.id} ${several}; fleetview attach ${session.id} to answer them`)
       setExitCode(1)
       return
     }

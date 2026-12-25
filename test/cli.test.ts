@@ -2440,6 +2440,15 @@ test('a number picks that option of the pending question, one answer array per q
   expect(h.out).toEqual(['answered ses_abc123: merge'])
 })
 
+// #355: the reply carries one answer per question; a single pick would leave the rest unanswered.
+test('a number refuses a request that asks several questions and points to attach', async () => {
+  const h = answerHarness({ questions: [{ ...pendingQuestion, questions: [...pendingQuestion.questions, { question: 'push?', header: 'p', options: [{ label: 'yes', description: '' }] }] }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, h.deps)
+  expect(h.client.respondQuestion).not.toHaveBeenCalled()
+  expect(h.errs).toEqual(['ses_abc123 asks 2 questions at once; fleetview attach ses_abc123 to answer them'])
+  expect(h.codes).toEqual([1])
+})
+
 test('an out-of-range option lists the real ones instead of answering', async () => {
   const h = answerHarness({ questions: [pendingQuestion] })
   await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '9' }, h.deps)

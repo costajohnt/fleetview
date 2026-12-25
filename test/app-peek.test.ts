@@ -701,6 +701,57 @@ test('a number key answers the oldest pending question with that option label', 
   await waitFor(() => !lastFrame().includes('? question')) // optimistically cleared
 })
 
+// #355: the reply carries one answer per question, so one key can't answer several.
+test('a number key refuses a request that asks several questions and points to attach', async () => {
+  const deps = makeDeps()
+  deps.client.respondQuestion = vi.fn(() => Promise.resolve({}))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const ask = (question: string) => ({ question, header: 'h', options: [{ label: 'yes', description: '' }, { label: 'no', description: '' }] })
+  deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [ask('rebase?'), ask('push?')] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('asks 2 questions at once: → to attach'))
+  expect(lastFrame()).not.toContain('1. yes')
+  stdin.write('1')
+  await waitFor(() => lastFrame().includes('it asks 2 questions at once'))
+  expect(deps.client.respondQuestion).not.toHaveBeenCalled()
+  expect(lastFrame()).toContain('? question: rebase?')
+})
+
+// #355: a held or doubled key reaches peek after the next queued request is already the oldest.
+test.each(['y', 'a'])('a repeated %s does not approve the next queued permission until it has been up a while', async (key) => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
+  for (const [id, permission] of [['p1', 'bash'], ['p2', 'edit']])
+    onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id, permission, always: ['x*'] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('(+1 more)'))
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    stdin.write(key)
+    await vi.waitFor(() => expect(lastFrame()).toContain('⚠ permission: edit'))
+    // Each ignored press starts the wait again, so a key held for longer than it never gets through.
+    for (let i = 0; i < 3; i++) {
+      now += 600
+      stdin.write(key)
+      await tick()
+    }
+    expect(lastFrame()).toContain(`new request: read it, then press ${key} again`)
+    expect(deps.client.respondPermission).toHaveBeenCalledTimes(1)
+    now += 1000
+    stdin.write(key)
+    await vi.waitFor(() => expect(deps.client.respondPermission).toHaveBeenCalledTimes(2))
+    expect(deps.client.respondPermission).toHaveBeenLastCalledWith('p2', key === 'y' ? 'once' : 'always', '/x/alpha')
+  } finally {
+    clock.mockRestore()
+  }
+})
+
 test('typing in peek and pressing ⏎ sends a follow-up prompt to that session', async () => {
   const deps = makeDeps()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))

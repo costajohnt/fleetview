@@ -51,7 +51,8 @@ tmux binding can act on a waiting session without opening the roster: `y`, `a` a
 oldest pending permission once / always / reject, a number picks that option of a pending question,
 and anything else is sent as a follow-up prompt. A letter reply with no permission waiting is
 refused rather than sent as text, and a number is only an option pick when a question is actually
-waiting. A permission answer prints, on one line, the request it answered: its id and the same
+waiting. A request that asks several questions at once is refused, since one number can't answer them
+all; attach to answer it. A permission answer prints, on one line, the request it answered: its id and the same
 label peek shows (line breaks in it shown as `⏎`), plus what `a` saved when opencode reports it.
 Pass `--request <request-id>` to answer only that request, taking the id from `permissionId` in
 `--json`; if the oldest pending permission is a different one, nothing is answered and `answer`

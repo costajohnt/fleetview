@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useInput } from 'ink'
 import { EMPTY, atEnd, backspaceAt, deleteForwardAt, insertAt, motionOf, move, type TextCursor } from './text-cursor.ts'
 import { parseMouseEvents } from './ui/mouse.ts'
-import { questionOptions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
+import { questionOptions, severalQuestions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { STILL_WORKING } from './backends/ps.ts'
 import type { AttachTarget, Backend, OpencodeMessage, SeedChain } from './types.ts'
@@ -16,6 +16,11 @@ import type { RosterLine, RosterSession } from './ui/view-types.ts'
 // `navRows`/`selectedKey`/`setSelectedKey` are what ↑/↓ walk (selection-follow), `attach` is what
 // ⏎/→ do, `reconcileRef` is the shared per-worktree seed chain the failure paths reconcile through,
 // and `rerender` is how the savedReplies ref (deliberately not state) reaches the screen.
+// #355: y/a wait this long after a different request comes up, counted from the last press, so a key
+// held or pressed twice for one request never approves the next. Longer than the usual delay before a
+// held key starts repeating (about half a second).
+const FRESH_REQUEST_MS = 1000
+
 export function usePeek({
   store,
   navRows,
@@ -123,6 +128,11 @@ export function usePeek({
 
   // Oldest-first: session-store's pendingFor sorts by asked-order (M5).
   const peekPending = mode === 'peek' && peekTarget ? store.pendingFor(peekTarget.projectKey, peekTarget.id) : []
+  // `since` is when a different request replaced the one on screen; 0 for the one peek opened on. Kept
+  // when a request leaves and comes back (a failed answer), which the user has already read.
+  const oldest = useRef<{ target: RosterSession | null; id?: string; since: number }>({ target: null, since: 0 })
+  if (oldest.current.target !== peekTarget) oldest.current = { target: peekTarget, id: peekPending[0]?.id, since: 0 }
+  else if (peekPending[0] && peekPending[0].id !== oldest.current.id) oldest.current = { target: peekTarget, id: peekPending[0].id, since: Date.now() }
   // Answerable in place now: a question's options are pickable by number, and anything else can
   // be answered by typing in the peek reply input.
   const peekPendingQuestions =
@@ -313,6 +323,8 @@ export function usePeek({
         questionOptions(peekPendingQuestions[0]).length > 0
       ) {
         void answerQuestion(Number(input) - 1, peekTarget)
+      } else if (replyEmpty && /^[1-9]$/.test(input) && peekTarget && severalQuestions(peekPendingQuestions[0])) {
+        setPeekError({ id: peekTarget.id, message: `it ${severalQuestions(peekPendingQuestions[0])}: → to attach and answer them` })
       } else if (replyEmpty && (input === 'y' || input === 'a' || input === 'd') && peekTarget && peekPending.length > 0) {
         const payload = peekPending[0] // oldest first
         // Same gate as answerQuestion: a backend whose denials are reported after the fact has
@@ -327,6 +339,10 @@ export function usePeek({
         // says why in the error line rather than doing nothing.
         const problem = input === 'd' ? null : approvalProblem(permissionFit.current, payload, input === 'a' ? 'a' : 'y')
         if (problem) return setPeekError({ id: peekTarget.id, message: problem })
+        if (input !== 'd' && Date.now() - oldest.current.since < FRESH_REQUEST_MS) {
+          oldest.current.since = Date.now()
+          return setPeekError({ id: peekTarget.id, message: `new request: read it, then press ${input} again` })
+        }
         const reply = input === 'y' ? 'once' : input === 'a' ? 'always' : 'reject'
         setPeekError(null)
         // optimistic: apply the reply locally exactly as the real SSE permission.replied would,
