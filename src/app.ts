@@ -34,7 +34,7 @@ import { fetchPullRequests, branchOf } from './pull-requests.ts'
 import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
 import { StatusBadge, usePulse } from './ui/status-badge.ts'
-import { asString, isRecord, isThenable } from './types.ts'
+import { asString, httpStatus, isRecord, isThenable } from './types.ts'
 import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, PullRequest, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
@@ -1136,7 +1136,7 @@ export function App({
         } catch (e) {
           // Only an unreachable server makes the project "(offline)"; a server that answered with
           // an HTTP refusal is plainly online, and the rename just didn't happen.
-          if (!(isRecord(e) && typeof e.status === 'number')) discovery.setOffline(target.projectKey, true)
+          if (httpStatus(e) === undefined) discovery.setOffline(target.projectKey, true)
           flash("couldn't rename")
         } finally {
           setTarget(null)

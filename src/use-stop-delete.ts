@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { withMember, withoutMember, type Roster } from './roster-store.ts'
 import { isSandbox, isLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { STATE_GROUPS } from './state-groups.ts'
-import { isRecord } from './types.ts'
+import { httpStatus, isRecord } from './types.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import type { AttachTarget, Backend, BackendCapabilities } from './types.ts'
 import { abortStopped } from './session-store.ts'
@@ -68,7 +68,14 @@ export function useStopDelete({
   // the worktree can: ^x^x forgets the row and removes the worktree under removeWorktreeFor's
   // rules. The CLI's own transcript is left alone, as it is everywhere else.
   const forgetOnly = (row: AttachTarget) => !capabilitiesOf(row).delete && isLocalWorktree(row.projectKey)
-  const deleteRow = (row: AttachTarget) => (forgetOnly(row) ? Promise.resolve() : backendFor(row).delete(row.id, row.projectKey))
+  const deleteRow = async (row: AttachTarget) => {
+    if (forgetOnly(row)) return
+    try {
+      await backendFor(row).delete(row.id, row.projectKey)
+    } catch (e) {
+      if (httpStatus(e) !== 404) throw e // 404: already gone, which is what was asked for
+    }
+  }
   // The same lookup off the ref rather than the render closure, for the optimistic-delete paths: by
   // the time one of those runs, earlier rows in the same loop have already changed the roster, and
   // the member it is about to remove has to be the one that is actually there.
@@ -152,9 +159,9 @@ export function useStopDelete({
         store.apply(row.projectKey, { type: 'session.deleted', properties: { info: { id: row.id } } })
         deletedInGroup.add(row.id)
         await removeWorktreeFor(row.projectKey, row.id, deletedInGroup)
-      } catch {
+      } catch (e) {
         updateRoster((prev) => withMember(prev, row.projectKey, row.id, member))
-        setOffline(row.projectKey, true)
+        if (httpStatus(e) === undefined) setOffline(row.projectKey, true)
         flash('delete failed')
       }
     }
@@ -185,11 +192,11 @@ export function useStopDelete({
         store.apply(row.projectKey, { type: 'session.deleted', properties: { info: { id: row.id } } })
         setOffline(row.projectKey, false)
         await removeWorktreeFor(row.projectKey, row.id)
-      } catch {
+      } catch (e) {
         // restore membership so the row reappears — otherwise a failed delete is visually
         // indistinguishable from a successful one (F2).
         updateRoster((prev) => withMember(prev, row.projectKey, row.id, member))
-        setOffline(row.projectKey, true)
+        if (httpStatus(e) === undefined) setOffline(row.projectKey, true)
         flash('delete failed')
       }
       return
@@ -240,10 +247,10 @@ export function useStopDelete({
       if (abortStopped(wasRunning, result)) store.markStopped(row.projectKey, row.id)
       setOffline(row.projectKey, false)
       report(`stopped "${row.title}"`)
-    } catch {
+    } catch (e) {
       // Only opencode's failure says anything about the server: a claude or copilot signal refused
       // (EPERM) must not blank the opencode rows sharing the directory.
-      if (backendNameOf(row) === DEFAULT_BACKEND) setOffline(row.projectKey, true)
+      if (backendNameOf(row) === DEFAULT_BACKEND && httpStatus(e) === undefined) setOffline(row.projectKey, true)
       refuse(`couldn't stop "${row.title}"`)
     }
   }

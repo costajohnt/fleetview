@@ -4,6 +4,7 @@ import { isProcessBackend } from './backends/index.ts'
 import { shouldIsolate, worktreeName, logNameCollision, logDispatchDebug, createLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { stripControl, truncateGraphemes } from './text-utils.ts'
 import { assertSessionId, MalformedSessionId } from './backends/session-id.ts'
+import { httpStatus } from './types.ts'
 import type { AttachTarget, Backend, ListedSession, ModelPair, ProcessBackend, Project, Worktree } from './types.ts'
 import type { Discovery } from './use-discovery.ts'
 import type { SeenMap } from './seen-store.ts'
@@ -117,8 +118,8 @@ export function useDispatch({
     // Whether ⌥⏎ attaches straight after. A process backend's headless run is still working, and an
     // interactive --resume beside it is a second writer (audit 2026-11-07 H1), so it only says so.
     attaches: boolean
-    // Whether a failure flags the project offline. A process backend's failure is its CLI, not
-    // reachability, so only opencode's does.
+    // Whether a failure to reach the backend flags the project offline. A process backend's failure
+    // is its CLI, not reachability, so only opencode's does.
     marksOffline: boolean
     // Makes the isolated worktree and returns its directory; a throw falls back to the checkout.
     makeWorktree: (target: string, text: string) => Promise<string>
@@ -130,7 +131,7 @@ export function useDispatch({
     start: (directory: string, text: string, repo: string | undefined, created: (running?: boolean) => void) => Promise<string>
     // The post-dispatch listing, which noteDispatchedProject applies.
     relist: (directory: string) => Promise<ListedSession[]>
-    failed: (worktreeRemoved: boolean) => string
+    failed: (worktreeRemoved: boolean, offline: boolean) => string
   }
 
   // The server route, over the client the adapter itself exposes (Backend.serverClient), not App's.
@@ -186,7 +187,10 @@ export function useDispatch({
       return session.id
     },
     relist: (directory) => client.listSessions(directory),
-    failed: (worktreeRemoved) => (worktreeRemoved ? 'dispatch failed — worktree removed, project marked offline' : 'dispatch failed — project marked offline'),
+    failed: (worktreeRemoved, offline) => {
+      const also = [worktreeRemoved && 'worktree removed', offline && 'project marked offline'].filter(Boolean).join(', ')
+      return also ? `dispatch failed — ${also}` : 'dispatch failed'
+    },
   })
 
   const processRoute = (name: string, backend: ProcessBackend, agent: string | undefined): DispatchRoute => ({
@@ -344,7 +348,8 @@ export function useDispatch({
       if (e instanceof MalformedSessionId) return flash('dispatch refused: the server returned a malformed session id', 5000)
       // A removed worktree is a directory that no longer exists: the offline flag belongs on the
       // repository the user chose, which is the header they can see.
-      if (route.marksOffline) discovery.setOffline(worktreeRemoved ? target : directory, true)
+      const offline = route.marksOffline && httpStatus(e) === undefined
+      if (offline) discovery.setOffline(worktreeRemoved ? target : directory, true)
       if (dispatched) return flash('session started, but the project list is stale')
       // The session exists and is on the roster; only its prompt failed. Handing the prompt back
       // would invite a retry that makes a second, duplicate session — the row is the place to
@@ -354,7 +359,7 @@ export function useDispatch({
       // for up to the client's 10s timeout, and overwriting a half-typed prompt with the failed
       // one is worse than losing it.
       setInput((current) => (current === '' ? typed : current))
-      flash(route.failed(worktreeRemoved))
+      flash(route.failed(worktreeRemoved, offline))
     }
   }
 

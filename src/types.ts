@@ -11,6 +11,10 @@ import type { RosterClient } from './backends/opencode/client.ts'
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
+// The status a server refused a request with (request.ts puts it on the error); undefined when it
+// never answered, which is the only failure that says a project is offline.
+export const httpStatus = (e: unknown): number | undefined => (isRecord(e) && typeof e.status === 'number' ? e.status : undefined)
+
 // "The host answered with something it will settle later." App's `onAction` returns `unknown`
 // because what comes back depends on the action: an attach host and an editor host both hand over a
 // promise, and a caller that has neither (a test stub, an older embedder) hands back nothing.
