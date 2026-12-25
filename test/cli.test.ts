@@ -1268,6 +1268,16 @@ const bgAgainst = async (answer: (req: any, res: any) => void, ...args: string[]
   }
 }
 
+test('a dispatch that got no answer is not called refused', async () => {
+  for (const exec of [false, true]) {
+    const lost = () => Promise.reject(new DOMException('timed out', 'TimeoutError'))
+    const h = bgHarness({ promptAsync: lost, runShell: lost })
+    await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec }, h.deps)).rejects.toThrow(
+      `ses_new was created and is on the roster, but sending its ${exec ? 'command' : 'prompt'} failed, and the server may have received it: timed out`,
+    )
+  }
+})
+
 test('bg exits 1 when the prompt is refused, naming the session it left behind', async () => {
   const r = await bgAgainst((_req, res) => res.writeHead(500).end('{}'), 'ship it')
   expect(r.code).toBe(1)

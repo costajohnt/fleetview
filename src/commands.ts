@@ -195,7 +195,10 @@ export async function runBg(
   // A title is not worth losing the work over.
   if (args.name) await client.renameSession(session.id, args.name, dir).catch((e: unknown) => error(`couldn't name ${session.id}, carrying on without: ${reason(e)}`))
   const unsent = (e: unknown): never => {
-    throw new Error(`${session.id} was created and is on the roster, but its ${args.exec ? 'command' : 'prompt'} was not accepted: ${reason(e)}`)
+    const what = args.exec ? 'command' : 'prompt'
+    // Only an HTTP status is the server saying no; after a timeout or a dropped connection it may have the work.
+    const refused = typeof (e as { status?: unknown } | null)?.status === 'number'
+    throw new Error(`${session.id} was created and is on the roster, but ${refused ? `its ${what} was not accepted` : `sending its ${what} failed, and the server may have received it`}: ${reason(e)}`)
   }
   if (!args.exec) return void (await client.promptAsync(session.id, args.prompt ?? '', dir).catch(unsent))
   const { running, unanswered } = await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build').catch(unsent)

@@ -61,6 +61,7 @@ exits 1.
 `status` prints the header's counts line and exits 0 when something awaits input, 1 when nothing
 does — grep's convention, so `fleetview status && notify-send "fleet needs you"` reads the way it
 looks. `watch` prints new output as it arrives and returns when the session goes idle.
+On opencode 1.x a `watch` started mid-reply prints the text block already under way only when it ends.
 
 `bg` prints the session id and returns; the session carries on without it. `bg --exec` waits up to 10
 seconds for the command. On opencode 2.x it then says there was no answer yet, assumes
