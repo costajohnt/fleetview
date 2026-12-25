@@ -276,8 +276,10 @@ export class OpencodeClient implements RosterClient {
     return (await this.#wire()).listMessages(id, directory)
   }
   async listProjects() {
-    const projects = printable(await (await this.#wire()).listProjects(), 'worktree')
-    return projects.map((p) => (Array.isArray(p.sandboxes) ? { ...p, sandboxes: p.sandboxes.filter((d) => !CONTROL.test(String(d))) } : p))
+    const answer = await (await this.#wire()).listProjects()
+    // An error, not "no projects": the roster would take that as every session being gone.
+    if (!Array.isArray(answer)) throw new Error("the server's project list is not a list")
+    return printable(answer, 'worktree').map((p) => (Array.isArray(p.sandboxes) ? { ...p, sandboxes: p.sandboxes.filter((d) => !CONTROL.test(String(d))) } : p))
   }
   async abortSession(id: string, directory?: string) {
     return (await this.#wire()).abortSession(id, directory)

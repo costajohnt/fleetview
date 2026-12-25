@@ -189,7 +189,7 @@ test('sessionStatus GETs /session/status; returns sessionID→status map', async
 // The server exposes POST /session/:id/shell — arbitrary command execution — and fleetview spawns it
 // detached so it outlives fleetview. opencode supports basic auth; fleetview has to actually send it.
 test('requests carry basic auth when a server password is set', async () => {
-  const fetchImpl = vi.fn(() => ok({}))
+  const fetchImpl = vi.fn(() => ok([]))
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
   const saved = process.env.OPENCODE_SERVER_PASSWORD
   process.env.OPENCODE_SERVER_PASSWORD = 'hunter2'
@@ -204,7 +204,7 @@ test('requests carry basic auth when a server password is set', async () => {
 })
 
 test('no password means no authorization header, so an existing open server still works', async () => {
-  const fetchImpl = vi.fn(() => ok({}))
+  const fetchImpl = vi.fn(() => ok([]))
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
   const saved = process.env.OPENCODE_SERVER_PASSWORD
   delete process.env.OPENCODE_SERVER_PASSWORD
@@ -266,6 +266,11 @@ test('catalogue and project rows whose name holds a control byte are dropped', a
   expect(await c.listProjects()).toEqual([{ id: 'a', worktree: '/a', sandboxes: ['/a/1'] }])
   expect(await c.listAgents()).toEqual([{ name: 'build' }])
   expect(await c.listCommands()).toEqual([{ name: 'init' }])
+})
+
+test('a project answer that is not a list is an error, not an empty list', async () => {
+  const c = new OpencodeClient('http://127.0.0.1:4801', vi.fn(() => ok({ error: 'x' })) as any)
+  await expect(c.listProjects()).rejects.toThrow('not a list')
 })
 
 test('an answer that is not JSON is reported without quoting it', async () => {

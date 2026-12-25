@@ -71,7 +71,8 @@ What it does touch:
   objects gets no isolated worktree rather than a fetch. Every configured git
   filter driver (any scope, including a global `filter.lfs`) is blanked for the
   worktree commands, so LFS files land as pointer files in worktrees fleetview
-  creates. A worktree containing submodules is never removed by fleetview,
+  creates, and every hook defined in git config is disabled for them. A worktree
+  containing submodules is never removed by fleetview,
   since a submodule's own config is not overridden.
 - **State and logs** live under `~/.config/fleetview`, `~/.local/state/fleetview`,
   and the backends' own dirs, created `0o700`/`0o600` — they may contain prompts

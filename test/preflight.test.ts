@@ -54,7 +54,7 @@ test('run on a passing Node imports cli and calls main, without exiting', async 
 test('run reports a failing cli import and exits 1', async () => {
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
   const exitImpl = vi.fn()
-  await run({ node: `${MIN_NODE_MAJOR}.0.0` }, vi.fn(() => Promise.reject(new Error('Cannot find module ./cli.js'))), exitImpl)
+  await run({ node: `${MIN_NODE_MAJOR}.0.0` }, vi.fn(() => Promise.reject(new Error('Cannot find \u001bmodule ./cli.js\u009b'))), exitImpl)
   expect(error).toHaveBeenCalledWith('Cannot find module ./cli.js')
   expect(exitImpl).toHaveBeenCalledWith(1)
 })

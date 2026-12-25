@@ -43,29 +43,33 @@ export const GIT_SAFE_ARGS = OVERRIDES.flatMap(([key, value]) => ['-c', `${key}=
 // for it to execute. The cost is that LFS files land as pointers in a worktree fleetview makes, and
 // `status` may call an LFS file modified, which only keeps a worktree that could have gone. Throws
 // when the config cannot be read, so callers fail closed.
-export function gitFilterOverrides(dir: string, run = execFileSync) {
+// git 2.54 added hooks defined in config (`hook.<name>.command`), which `core.hooksPath` does not
+// reach. They are listed the same way and disabled by name.
+export function gitCommandOverrides(dir: string, run = execFileSync) {
   let out = ''
   try {
-    out = run('git', [...GIT_SAFE_ARGS, '-C', dir, 'config', '--name-only', '--get-regexp', '^filter\\.'], {
+    out = run('git', [...GIT_SAFE_ARGS, '-C', dir, 'config', '--name-only', '--get-regexp', '^(filter|hook)\\.'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     })
   } catch (err) {
-    // 1 with nothing printed is "no filter keys"; anything else is unknown, so refuse.
+    // 1 with nothing printed is "no such keys"; anything else is unknown, so refuse.
     const { status, stdout } = err as { status?: number; stdout?: string }
     if (status !== 1 || stdout) throw err
   }
   const drivers = new Set<string>()
+  const hooks = new Set<string>()
   for (const key of out.split('\n')) {
     const dot = key.lastIndexOf('.')
-    if (dot <= 'filter'.length) continue // blank line, or `filter.<var>` with no subsection: no driver
+    const section = key.slice(0, key.indexOf('.'))
+    if (dot <= section.length) continue // blank line, or `filter.<var>` with no subsection: no driver
     // An empty subsection (`[filter ""]`, listed as `filter..clean`) is a real driver `filter=` selects.
-    const driver = key.slice('filter.'.length, dot)
-    // `-c` splits at the first `=`, so a driver named `a=b` cannot be overridden: refuse it outright.
-    if (driver.includes('=')) throw new Error(`unoverridable git filter driver name: ${driver}`)
-    drivers.add(driver)
+    const name = key.slice(section.length + 1, dot)
+    // `-c` splits at the first `=`, so one named `a=b` cannot be overridden: refuse it outright.
+    if (name.includes('=')) throw new Error(`unoverridable git ${section} name: ${name}`)
+    ;(section === 'hook' ? hooks : drivers).add(name)
   }
-  return [...drivers].flatMap((d) => ['clean', 'smudge', 'process', 'required'].flatMap((v) => ['-c', `filter.${d}.${v}=${v === 'required' ? 'false' : ''}`]))
+  return [...hooks].flatMap((h) => ['-c', `hook.${h}.enabled=false`]).concat([...drivers].flatMap((d) => ['clean', 'smudge', 'process', 'required'].flatMap((v) => ['-c', `filter.${d}.${v}=${v === 'required' ? 'false' : ''}`])))
 }
 
 // In a partial clone, `status` and `reset` fetch a missing object, through a command or URL the

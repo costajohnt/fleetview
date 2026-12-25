@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto'
 import { statSync, readdirSync, existsSync, realpathSync } from 'node:fs'
 import { basename, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
-import { GIT_SAFE_ARGS, gitFilterOverrides, gitFilterSafeEnv } from './git-safe.ts'
+import { GIT_SAFE_ARGS, gitCommandOverrides, gitFilterSafeEnv } from './git-safe.ts'
 import { appendPrivate, stateDir } from './paths.ts'
 import { stripControl } from './text-utils.ts'
 import type { Project } from './types.ts'
@@ -163,7 +163,7 @@ export function logDispatchDebug(entry: Record<string, unknown>) {
 // a dubious-ownership refusal. git's last stderr line leads the message; status and the rest stay.
 const git = (dir: string, args: string[], run = execFileSync, configDirs = [dir]) => {
   try {
-    return run('git', [...GIT_SAFE_ARGS, ...configDirs.flatMap((d) => gitFilterOverrides(d, run)), '-C', dir, ...args], {
+    return run('git', [...GIT_SAFE_ARGS, ...configDirs.flatMap((d) => gitCommandOverrides(d, run)), '-C', dir, ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: gitFilterSafeEnv(),
@@ -217,10 +217,18 @@ export function createLocalWorktree(repo: string, prompt: string, root = localWo
   // `includeIf "onbranch:fleetview/**"` or `"gitdir:**/worktrees/**"` applies only there, so a filter
   // list read from `repo` would miss a driver the checkout then runs. `--no-recurse-submodules`
   // because a hostile `submodule.recurse` would otherwise take reset into repositories never read.
-  // ponytail: a failed reset leaves the half-made worktree behind; the caller falls back, and the
-  // next dispatch steers around the taken name.
+  // A failed reset takes the half-made worktree and branch with it: both were made just above, so
+  // forcing loses nothing, and left behind they read as uncommitted deletions nobody can clean up.
   git(repo, ['worktree', 'add', '--no-checkout', '-b', `${LOCAL_BRANCH_PREFIX}${name}`, dir, 'HEAD'], run)
-  git(dir, ['reset', '--hard', '-q', '--no-recurse-submodules'], run, [repo, dir])
+  try {
+    git(dir, ['reset', '--hard', '-q', '--no-recurse-submodules'], run, [repo, dir])
+  } catch (e) {
+    try {
+      git(repo, ['worktree', 'remove', '--force', dir], run, [repo, dir])
+      git(repo, ['branch', '-D', `${LOCAL_BRANCH_PREFIX}${name}`], run)
+    } catch {} // the reset's failure is the one to report
+    throw e
+  }
   return dir
 }
 

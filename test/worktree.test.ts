@@ -507,6 +507,29 @@ test('making a worktree in a partial clone never starts a fetch', () => {
   execFileSync('git', ['-C', clone, 'config', 'remote.origin.uploadpack', script])
   expect(() => createLocalWorktree(clone, 'partial', join(base, 'worktrees'))).toThrow()
   expect(existsSync(join(base, 'ran'))).toBe(false)
+  const listed = (...args: string[]) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8' }).trim().split('\n')
+  expect(listed('worktree', 'list')).toHaveLength(1)
+  expect(listed('branch', '--list', 'fleetview/*')).toEqual([''])
+})
+
+// git 2.54 and later. The control shows this git runs such hooks at all; an older one skips.
+test('no hook defined in config runs while making, checking or removing a worktree', (ctx) => {
+  const repo = makeRepo()
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-hooks-'))
+  repos.push(base)
+  const ran = join(base, 'ran')
+  for (const event of ['post-index-change', 'reference-transaction', 'post-checkout']) {
+    repo.g('config', `hook.my ${event}.event`, event)
+    repo.g('config', `hook.my ${event}.command`, `touch '${ran}'`)
+  }
+  repo.g('update-ref', 'refs/heads/control', 'HEAD')
+  if (!existsSync(ran)) ctx.skip()
+  rmSync(ran)
+  const wt = createLocalWorktree(repo.dir, 'hooks', join(base, 'worktrees'))
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: true })
+  removeLocalWorktree(wt, repo.dir)
+  expect(existsSync(wt)).toBe(false)
+  expect(existsSync(ran)).toBe(false)
 })
 
 test('a worktree whose index listing is over 1MB can still be removed', () => {
