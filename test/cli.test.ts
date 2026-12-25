@@ -2532,7 +2532,7 @@ const watchHarness = () => {
       emit = (event: any) => onEvent('/x/repo', event)
       return { done: new Promise<void>((res) => { endStream = res }), stop }
     }),
-    log: (m: any) => out.push(m),
+    write: (text: any) => out.push(text),
     error: (m: any) => errs.push(m),
     setExitCode: (c: any) => codes.push(c),
   }
@@ -2541,7 +2541,7 @@ const watchHarness = () => {
   const opened = async () => {
     for (let i = 0; i < 100 && !deps.connect.mock.calls.length; i++) await new Promise((r) => setImmediate(r))
   }
-  return { out, errs, codes, deps, stop, opened, emit: (e: any) => emit(e), endStream: () => endStream() }
+  return { text: () => out.join(''), errs, codes, deps, stop, opened, emit: (e: any) => emit(e), endStream: () => endStream() }
 }
 
 const part = (text: string, id = 'prt_1') => ({
@@ -2557,7 +2557,7 @@ test('watch prints only the new tail of a growing text part', async () => {
   h.emit(part('Looking at the tests'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['Look', 'ing at the tests'])
+  expect(h.text()).toBe('Looking at the tests\n')
   expect(h.stop).toHaveBeenCalled() // or the SSE request keeps the process alive
 })
 
@@ -2570,7 +2570,7 @@ test('watch ignores other sessions on the same project stream', async () => {
   h.emit(part('mine'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['mine'])
+  expect(h.text()).toBe('mine\n')
 })
 
 test('watch skips reasoning parts and prints only the reply (#174)', async () => {
@@ -2581,7 +2581,21 @@ test('watch skips reasoning parts and prints only the reply (#174)', async () =>
   h.emit(part('1 2 3'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['1 2 3'])
+  expect(h.text()).toBe('1 2 3\n')
+})
+
+// #355
+test('watch keeps blank lines and starts another part on its own line', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  h.emit(part('one'))
+  h.emit(part('one\n\n'))
+  h.emit(part('one\n\ntwo'))
+  h.emit(part('three\n', 'prt_2'))
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('one\n\ntwo\nthree\n')
 })
 
 test('a shorter text under the same key is a new part, printed whole', async () => {
@@ -2592,7 +2606,7 @@ test('a shorter text under the same key is a new part, printed whole', async () 
   h.emit(part('short'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['a long first answer', 'short'])
+  expect(h.text()).toBe('a long first answer\nshort\n')
 })
 
 test('watch reports a failed turn and ends when the stream itself ends', async () => {
@@ -2668,7 +2682,7 @@ test('watch does not echo the user prompt back as output', async () => {
   h.emit({ type: 'message.part.updated', properties: { sessionID: 'ses_abc123', part: { type: 'text', id: 'prt_a', messageID: 'msg_a', text: '1 2 3' } } })
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['1 2 3'])
+  expect(h.text()).toBe('1 2 3\n')
 })
 
 // --- `fleetview status`: the header counts line for a prompt or tmux (#113.3) ---

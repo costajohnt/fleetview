@@ -100,6 +100,7 @@ type RunRmDeps = {
 
 type RunWatchDeps = SessionCommandDeps<Pick<RosterClient, 'listProjects' | 'listSessions' | 'sessionStatus'>> & {
   connect?: typeof connectEvents
+  write?(text: string): void
 }
 
 type RunStatusDeps = {
@@ -491,6 +492,12 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
   log(`sent to ${session.id}`)
 }
 
+// console.log swallows a broken pipe (`fleetview watch … | head -1`); a raw write would crash on it.
+const writeStdout = (text: string) => {
+  if (!process.stdout.listenerCount('error')) process.stdout.on('error', () => {})
+  process.stdout.write(text)
+}
+
 // `fleetview watch <id>`: tail -f for one session. `logs` is a snapshot and `attach` takes the whole
 // terminal; this is the middle ground a split pane or a script wants — new output on stdout as it
 // arrives, and an exit when the session goes idle.
@@ -499,7 +506,7 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
 // `message.part.updated` verbatim would reprint the message from the top on every frame. What has
 // already been written per part is remembered and only the tail goes out.
 export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
-  const { connect = connectEvents } = deps
+  const { connect = connectEvents, write = writeStdout } = deps
   const d = withDefaults(deps)
   const { log, error, setExitCode } = d
   const found = await findSession(args.id, { ...d, cwd: args.cwd })
@@ -509,6 +516,14 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
   const session = { id: found.id }
   const { worktree } = found
   const printed = new Map<string, number>()
+  // Deltas go out as they come, so the line is ended only where the text itself stops: at another
+  // part, before a message on stderr, and at the end.
+  let lastPart: string | undefined
+  let midLine = false
+  const endLine = () => {
+    if (midLine) write('\n')
+    midLine = false
+  }
   // #179: opencode 1.x streams the user's own prompt as a text part too (the store's M7 check exists
   // for the same reason). A deny-list of known user messages rather than an allow-list of assistant
   // ones: a watch started mid-turn never saw the assistant's message.updated, and must still print.
@@ -541,11 +556,16 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
             // print it whole rather than slicing into the middle of it.
             const fresh = text.length >= already ? text.slice(already) : text
             printed.set(key, text.length)
-            if (fresh.trim()) log(fresh)
+            if (!fresh) return
+            if (key !== lastPart || text.length < already) endLine()
+            lastPart = key
+            write(fresh)
+            midLine = !fresh.endsWith('\n')
             return
           }
           if (event.type === 'session.error' && event.properties.sessionID === session.id) {
             const failure = errorLabel(event.properties.error)
+            endLine()
             error(failure ? `error: ${failure}` : `${session.id} reported an error with no detail`)
             // #21: a stop the user asked for is not a failed turn.
             if (!isAbortError(event.properties.error)) turnFailed = true
@@ -580,6 +600,7 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
   // Always: a watch that ended because the session went idle still holds an open SSE request, and
   // leaving it open keeps the process alive after the command is logically over.
   ;(conn as ReturnType<typeof connect> | null)?.stop()
+  endLine()
   if (outcome === 'lost') error(`lost the event stream before ${session.id} went idle`)
   if (outcome === 'deleted') error(`${session.id} was deleted before it went idle`)
   if (outcome !== 'idle' || turnFailed) setExitCode(1)
