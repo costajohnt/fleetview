@@ -33,6 +33,7 @@ export function useStopDelete({
   backendNameOf,
   worktreeSafetyImpl,
   stopArm,
+  deleting,
   stopArmMs,
   rerender,
   flash,
@@ -50,6 +51,7 @@ export function useStopDelete({
   backendNameOf: (row: AttachTarget) => string
   worktreeSafetyImpl: (dir: string, parentDir: string | null | undefined) => { removable: boolean; reason?: string | null }
   stopArm: { current: StopArm | null }
+  deleting: Set<string>
   stopArmMs: number
   rerender: () => void
   flash: (message: string, ms?: number) => void
@@ -61,9 +63,8 @@ export function useStopDelete({
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (armTimer.current) clearTimeout(armTimer.current) }, [])
 
-  // Rows whose delete is under way (`worktree:id`). One can wait seconds for a run to exit, and a ^x
-  // meanwhile must not start a second.
-  const deleting = useRef(new Set<string>()).current
+  // The key `deleting` holds. A delete can wait seconds for a run to exit, and a ^x meanwhile must not
+  // start a second.
   const rowKey = (row: AttachTarget) => `${row.projectKey}:${row.id}`
 
   // The two verbs ^x drives, through the row's adapter — the only thing that knows whether stopping

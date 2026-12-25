@@ -237,6 +237,7 @@ export function App({
   // `held` is where the row sat when it was armed (section key + sort time), so the stop the first
   // press performs doesn't reshuffle the row out from under the second one — see stateGroups.
   const stopArm = useRef<StopArm | null>(null) // the row/group a first ^x armed, and when — a second ^x within 2s of `at` deletes
+  const deleting = useRef(new Set<string>()).current // rows (`worktree:id`) whose delete is under way
   // "Pasted text over 800 characters or more than two lines collapses to a [Pasted text #N]
   // placeholder." A wall of pasted text otherwise fills the prompt and pushes the roster off
   // screen; the placeholder keeps the input readable and the real text is restored on dispatch.
@@ -686,13 +687,13 @@ export function App({
     if (mode === 'roster' && !attached && returnNotices.current.length) flash(returnNotices.current.splice(0).join('; '), 5000)
   }, [mode, attached])
   // A `!` command that opencode 1.x runs on our connection (ShellRun.running) and that then failed.
-  // Not said for one the user stopped or deleted: deleting its session can fail the call.
+  // Not said for one the user stopped or deleted: deleting its session fails the call.
   const watchShell = (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string, failed?: () => void) => {
     const onRoster = () => rosterRef.current.sessions.some((m) => m.worktree === projectKey && m.id === id)
     const wasOnRoster = onRoster()
     running?.catch(() => {
       const row = store.get(projectKey, id)
-      if (!row || row.status === 'stopped' || (wasOnRoster && !onRoster())) return
+      if (!row || row.status === 'stopped' || deleting.has(`${projectKey}:${id}`) || (wasOnRoster && !onRoster())) return
       failed?.()
       tell(`shell job failed after it started: ! ${truncateGraphemes(stripControl(command).replace(/\s+/g, ' '), 40)}`)
     })
@@ -1011,6 +1012,7 @@ export function App({
     backendNameOf,
     worktreeSafetyImpl,
     stopArm,
+    deleting,
     stopArmMs,
     rerender,
     flash,
