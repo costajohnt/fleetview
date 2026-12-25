@@ -261,7 +261,7 @@ test('abort refuses a lock whose pid was recycled by another process', async () 
 // `copilot` typed by hand in the session's worktree names no session. It was there when the lock was
 // written, so it is probably the holder: too uncertain to signal, too likely to call gone (#337).
 test('abort neither signals nor writes off a copilot as old as its lock whose argv does not name the session', async () => {
-  const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now(), command: 'copilot' }) })
+  const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now() + 30_000, /* ps's clock may have been stepped since the lock */ command: 'copilot' }) })
   writeSession(stateDir, 'foreign', '/repo/alpha', { pid: 555 })
   await expect(backend.abort('foreign', '/repo/alpha')).rejects.toThrow('pid 555 may be its run')
   expect(killImpl).not.toHaveBeenCalled()
