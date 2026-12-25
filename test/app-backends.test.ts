@@ -1,8 +1,8 @@
 import React from 'react'
-import { test, expect, vi, afterEach } from 'vitest'
+import { test, expect, vi, afterEach, onTestFinished } from 'vitest'
 import { listIn, tick, typeText, waitFor } from './helpers.ts'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createLocalWorktree, gitKindOf, localWorktreeRoot } from '../src/worktree.ts'
@@ -80,8 +80,7 @@ afterEach(() => {
   if (prevDataHome === undefined) delete process.env.XDG_DATA_HOME
   else process.env.XDG_DATA_HOME = prevDataHome
 })
-const localRepoDeps = () => {
-  const repo = mkdtempSync(join(tmpdir(), 'fleetview-app-repo-'))
+const localRepoDeps = (repo = mkdtempSync(join(tmpdir(), 'fleetview-app-repo-'))) => {
   const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
   g('init', '-q', '-b', 'main')
   g('config', 'user.email', 't@t')
@@ -1793,7 +1792,9 @@ test.each([['at launch', false], ['from another process', true]])('dead claude m
 
 // The line is drawn for the session it was worked out for, and only that one.
 test('peek never shows one session the merge-back command of another', async () => {
-  const { deps, repo, root } = localRepoDeps()
+  // Not under tmpdir(): macOS's is so long that the one-row line is cut before the branch name.
+  const { deps, repo, root } = localRepoDeps(mkdtempSync('/tmp/fv-'))
+  onTestFinished(() => rmSync(repo, { recursive: true, force: true }))
   const claude = fakeBackend('claude')
   const wts = ['one', 'two'].map((name) => {
     const wt = createLocalWorktree(repo, name, root)
