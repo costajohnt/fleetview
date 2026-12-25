@@ -59,6 +59,7 @@ test('the tick lists a backend that can scan many directories once, not once per
         ],
       },
       persistRoster: vi.fn(),
+      persistSeen: vi.fn(),
       dirExistsImpl: () => true,
       onAction: vi.fn(),
     } as any),

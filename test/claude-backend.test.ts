@@ -297,6 +297,20 @@ test('abort after a follow-up prompt signals the new run, not the first one', as
   expect(killImpl).toHaveBeenLastCalledWith(-200, 'SIGTERM')
 })
 
+// #351: the same through another fleetview's resume, which only meta.json tells this one about.
+test('abort signals the run another fleetview started since, not the one this one spawned', async () => {
+  const killImpl = vi.fn()
+  let id = ''
+  const { b, runDir } = backend({ killImpl, psImpl: (pid: number) => (pid === 9999 ? { startedAt: Date.now(), command: `claude --resume ${id}` } : null) })
+  id = (await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })).id
+  writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: Date.now() }))
+  appendFileSync(join(runDir, `${id}.jsonl`), `${initLine(id)}{"type":"assis`)
+  expect(await b.abort(id, '/repo/alpha')).toMatchObject({ aborted: true })
+  expect(killImpl).toHaveBeenCalledWith(-9999, 'SIGTERM')
+  // The run was stopped mid-write, and that line must not swallow the stop's own.
+  expect(JSON.parse(readFileSync(join(runDir, `${id}.jsonl`), 'utf8').trim().split('\n').at(-1)!)).toMatchObject({ type: 'result', subtype: 'aborted' })
+})
+
 test('aborting a run that already finished is a no-op, not a failure', async () => {
   const killImpl = vi.fn(() => {
     throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })

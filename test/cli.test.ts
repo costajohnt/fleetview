@@ -992,6 +992,59 @@ test('a stranger on the port gets its own warning, not the rejected-password one
   expect(warn.mock.calls[0][0]).not.toMatch(/rejecting/)
 })
 
+// #360: a stranger holding the port fleetview just spawned on is final, not a server still booting.
+test('a spawned server whose port a stranger answers is given up on at once', async () => {
+  const spawned: number[] = []
+  const probe = vi.fn((s: any) => Promise.resolve(s.port === 4901 ? 'healthy' : spawned.length ? 'stranger' : 'unreachable'))
+  const deps = {
+    isServerHealthy: () => Promise.resolve(false),
+    probeServer: probe,
+    spawnServer: (s: any) => (spawned.push(s.port), 777),
+    saveServer: () => {},
+    serverFile: SERVER_FILE,
+    pollMs: 1,
+    processKill: () => true,
+    spawnSyncImpl: () => ({}),
+    warn: () => {},
+    env: {} as NodeJS.ProcessEnv,
+  }
+  expect(await makeEnsureServer(deps as any)(server)).toMatchObject({ ok: true, server: { port: 4901 } })
+  expect(spawned).toEqual([4900, 4901])
+  expect(probe.mock.calls.filter(([s]) => s.port === 4900)).toHaveLength(2) // before the spawn, and once after
+})
+
+// #360: the password this pass took from the old record is not the user's, so it must not be offered
+// to the server another fleetview recorded while this one waited for the lock.
+test('after waiting for the lock, only the new record\'s password is presented', async () => {
+  const serverFile = join(mkdtempSync(join(tmpdir(), 'fleetview-server-lock-')), 'server.json')
+  writeFileSync(`${serverFile}.lock`, '')
+  const env: NodeJS.ProcessEnv = {}
+  const presented: any[] = []
+  const deps = {
+    isServerHealthy: () => Promise.resolve(false),
+    probeServer: (s: any) => {
+      presented.push([s.port, env.OPENCODE_SERVER_PASSWORD])
+      return Promise.resolve(s.port === 4901 ? 'healthy' : 'unreachable')
+    },
+    spawnServer: () => { throw new Error('should not spawn') },
+    saveServer: () => {},
+    serverFile,
+    pollMs: 1,
+    spawnSyncImpl: () => ({}),
+    identifyServer: () => ({ ok: true }),
+    warn: () => {},
+    // Said once this instance is waiting: the holder records its server and lets go.
+    notice: () => {
+      realSaveServer(serverFile, { ...server, port: 4901, pid: 42, password: 'holder' })
+      rmSync(`${serverFile}.lock`)
+    },
+    env,
+  }
+  const result = await makeEnsureServer(deps as any)({ ...server, password: 'old' })
+  expect(result).toMatchObject({ ok: true, server: { port: 4901 } })
+  expect(presented).toEqual([[4900, 'old'], [4901, 'holder']])
+})
+
 test('spawn that never becomes healthy, no fallback candidate works → {ok:false, reason} after poll window exhausted', async () => {
   const deps = {
     isServerHealthy: () => Promise.resolve(false),
@@ -2361,6 +2414,19 @@ test('answer only touches the permission raised for that session', async () => {
   const h = answerHarness({ permissions: [{ id: 'per_other', sessionID: 'ses_zzz', permission: 'bash' }, pendingPermission] })
   await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'y' }, h.deps)
   expect(h.client.respondPermission).toHaveBeenCalledWith('per_1', 'once', '/x/repo')
+})
+
+// #350
+test('answer only touches the question raised for that session', async () => {
+  const other = { ...pendingQuestion, id: 'que_other', sessionID: 'ses_zzz' }
+  const h = answerHarness({ questions: [other, pendingQuestion] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, h.deps)
+  expect(h.client.respondQuestion.mock.calls).toEqual([['que_1', [['merge']], '/x/repo']])
+
+  const none = answerHarness({ questions: [other] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, none.deps)
+  expect(none.client.respondQuestion).not.toHaveBeenCalled()
+  expect(none.errs).toEqual(['nothing is waiting on ses_abc123'])
 })
 
 test('answer y on a session waiting for a question says so instead of prompting with "y"', async () => {

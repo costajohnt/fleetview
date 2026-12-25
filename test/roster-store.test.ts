@@ -275,6 +275,24 @@ test('a roster.json deleted twice in a row is restored both times', () => {
   expect(tui.state.sessions.map((m) => m.id)).toEqual(['s1', 's2', 's3', 's4'])
 })
 
+// #360: what goes back is what this instance last wrote or read, not the roster it mounted with.
+test.each<[string, (file: string, tui: ReturnType<typeof instance>) => void]>([
+  ['a change of its own', (_file, tui) => tui.change((r) => withMember(r, '/x', 'late'))],
+  ["another writer's change it has read", (file, tui) => {
+    commitRosterOps(file, [{ op: 'add', member: member('late') }])
+    tui.sync()
+  }],
+])('a roster.json deleted after %s is restored with it', (_what, change) => {
+  const file = tmpFile()
+  saveRoster(file, rosterOf(member('s1')))
+  const tui = instance(file)
+  change(file, tui)
+  expect(ids(file)).toEqual(['s1', 'late'])
+  rmSync(file)
+  tui.sync()
+  expect(ids(file)).toEqual(['s1', 'late'])
+})
+
 test('a change that adds nothing still restores a deleted roster.json from the running roster', () => {
   const file = tmpFile()
   saveRoster(file, rosterOf(member('s1'), member('s2')))
@@ -406,6 +424,7 @@ test('makePersistRoster retries a removal whose save failed instead of resurrect
   const tmp = `${file}.${process.pid}.tmp`
   mkdirSync(tmp) // saveRoster's tmp write lands on a directory and throws
   expect(() => tui.change((r) => withoutMember(r, '/x', 'b'))).toThrow() // ^x removed b, but nothing reached disk
+  expect(existsSync(`${file}.lock`)).toBe(false) // or the next write waits until the lock goes stale
   writeFileSync(file, JSON.stringify(rosterOf(member('a'), member('b'), member('c')))) // someone else adds c meanwhile
   tui.sync()
   expect(tui.state.sessions.map((m) => m.id)).toEqual(['a', 'c']) // the pending removal holds across a sync
@@ -440,13 +459,18 @@ test('a persist with nothing foreign is stamped as seen', () => {
 // #185: start-up jitter alone serialised the workers, so this passed with the lock removed. Each
 // worker now loads, says it is ready, and blocks on a go file, so all eight persist at once.
 const STORE = resolve(import.meta.dirname, '../src/roster-store.ts')
-const appendWorker = (dir: string) => {
+// How a worker writes: as the CLI does, or as a running TUI does (#347), whose write path is its own.
+const CLI_WRITE = `commitRosterOps(file, [{ op: 'add', member: { worktree: '/x', id, addedAt: 1 } }])`
+const TUI_WRITE = `persist(withMember(mounted, '/x', id), diffRoster(mounted, withMember(mounted, '/x', id)))`
+const appendWorker = (dir: string, write = CLI_WRITE) => {
   const worker = join(dir, 'append.mjs')
   writeFileSync(
     worker,
     `import { existsSync, writeFileSync } from 'node:fs'
-import { commitRosterOps } from ${JSON.stringify(STORE)}
+import { commitRosterOps, diffRoster, loadRoster, makePersistRoster, withMember } from ${JSON.stringify(STORE)}
 const [file, id, ready, go] = process.argv.slice(2)
+const persist = makePersistRoster({ file })
+const mounted = loadRoster(file)
 writeFileSync(ready, '')
 const cell = new Int32Array(new SharedArrayBuffer(4))
 const deadline = Date.now() + 30000 // a test that died before opening the barrier must not orphan us
@@ -454,7 +478,7 @@ while (go && !existsSync(go)) {
   if (Date.now() > deadline) process.exit(2)
   Atomics.wait(cell, 0, 0, 1)
 }
-commitRosterOps(file, [{ op: 'add', member: { worktree: '/x', id, addedAt: 1 } }])
+${write}
 `,
   )
   return worker
@@ -471,11 +495,11 @@ const runWorker = (worker: string, args: string[]) => {
   return { child: c, exited }
 }
 
-test('#106: concurrent writes from separate processes all survive', async () => {
+test.each([['CLI', CLI_WRITE], ['TUI', TUI_WRITE]])('#106: concurrent %s writes from separate processes all survive', async (_who, write) => {
   const file = tmpFile()
   const dir = join(file, '..')
   saveRoster(file, rosterOf(member('seed')))
-  const worker = appendWorker(dir)
+  const worker = appendWorker(dir, write)
   const go = join(dir, 'go')
   const ids = Array.from({ length: 8 }, (_, i) => `p${i}`)
   const runs = ids.map((id) => runWorker(worker, [file, id, join(dir, `ready-${id}`), go]))

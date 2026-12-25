@@ -174,6 +174,7 @@ const appFrameFits = async (rows?: any, drive?: { press: (stdin: any) => void; u
       serverReady: true,
       roster: { groupBy: 'state', sessions: Array.from({ length: SESSIONS }, (_, i) => ({ worktree: '/x/alpha', id: `s${i}`, addedAt: i })) },
       persistRoster: vi.fn(),
+      persistSeen: vi.fn(),
       onAction: vi.fn(),
     }),
     { stdout: Object.assign(process.stdout, {}) },

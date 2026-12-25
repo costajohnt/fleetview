@@ -1253,6 +1253,28 @@ test('^x stops a claude row through its own adapter, not the opencode client', a
   expect(deps.client.abortSession).not.toHaveBeenCalled()
 })
 
+// #360: a claude signal that was refused says nothing about the opencode server.
+test('^x on a claude row that cannot be stopped keeps the project online', async () => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude', {}, [claudeRow('c1', 'claude work')])
+  claude.abort = vi.fn(() => Promise.reject(new Error('kill EPERM')))
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), claude },
+      initialBackend: 'claude',
+      roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1 }], collapsed: [] },
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes(`couldn't stop "claude work"`))
+  stdin.write('\x02') // browse shows the offline flag on the project header, and the row that is no member
+  await waitFor(() => lastFrame().includes('fix tests'))
+  expect(lastFrame()).not.toContain('offline')
+})
+
 test("^x^x on a row whose backend cannot delete says so, keeps the project online, and never calls delete", async () => {
   const deps = makeDeps()
   const claude = fakeBackend('claude', {}, [claudeRow('c1', 'claude work')]) // capabilities.delete false by default
