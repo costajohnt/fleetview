@@ -260,7 +260,7 @@ export function createV2Translator() {
         const text = frame.type === 'session.text.ended' ? (asString(d.text) ?? '') : (texts.get(key) ?? '') + (asString(d.delta) ?? '')
         if (frame.type === 'session.text.ended') texts.delete(key)
         else texts.set(key, text)
-        return [...announce(sessionID, messageID), { type: 'message.part.updated', properties: { sessionID, part: { type: 'text', text, messageID } } }]
+        return [...announce(sessionID, messageID), { type: 'message.part.updated', properties: { sessionID, part: { type: 'text', id: key, text, messageID } } }]
       }
       // opencode 2.3.2 publishes no session.status (core/session/execution.ts sends only these
       // execution events, and opencode's own client derives busy/idle from them), so busy and idle

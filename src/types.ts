@@ -128,6 +128,8 @@ export type OpencodeEvent =
   | { type: 'session.error'; properties: { sessionID?: string; error?: unknown } }
   | { type: 'message.updated'; properties: { sessionID: string; info?: MessageInfo } }
   | { type: 'message.part.updated'; properties: { sessionID: string; part?: Part } }
+  // 1.x only, and only `watch` reads it: a part's growth between its first and last `updated`.
+  | { type: 'message.part.delta'; properties: { sessionID: string; partID: string; field: string; delta: string } }
   | { type: 'permission.asked'; properties: PermissionAsked & PendingMeta }
   | { type: 'permission.replied'; properties: { sessionID: string; requestID: string; reply?: 'once' | 'always' | 'reject' } }
   | { type: 'question.asked'; properties: QuestionAsked & PendingMeta }

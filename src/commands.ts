@@ -516,14 +516,14 @@ const writeStdout = (text: string) => {
 export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
   const { connect = connectEvents, write = writeStdout } = deps
   const d = withDefaults(deps)
-  const { log, error, setExitCode } = d
+  const { error, setExitCode } = d
   const found = await findSession(args.id, { ...d, cwd: args.cwd })
   if (!found) return
   if (!found.opencode) return opencodeOnly(found, 'watched', d)
   const { client, server } = found.opencode
   const session = { id: found.id }
   const { worktree } = found
-  const printed = new Map<string, number>()
+  const printed = new Map<string, string>()
   // Deltas go out as they come, so the line is ended only where the text itself stops: at another
   // part, before a message on stderr, and at the end.
   let lastPart: string | undefined
@@ -531,6 +531,21 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
   const endLine = () => {
     if (midLine) write('\n')
     midLine = false
+  }
+  const print = (key: string, text: string) => {
+    const before = printed.get(key) ?? ''
+    // Nothing new: the full part 1.x sends after its deltas, or that part with its end trimmed.
+    if (printed.has(key) && before.startsWith(text)) return
+    printed.set(key, text)
+    // Text that doesn't continue what was printed is a different part reusing the key, not a rewind:
+    // print it whole rather than slicing into the middle of it.
+    const continues = text.startsWith(before)
+    const fresh = continues ? text.slice(before.length) : text
+    if (!fresh) return
+    if (key !== lastPart || !continues) endLine()
+    lastPart = key
+    write(fresh)
+    midLine = !fresh.endsWith('\n')
   }
   // #179: opencode 1.x streams the user's own prompt as a text part too (the store's M7 check exists
   // for the same reason). A deny-list of known user messages rather than an allow-list of assistant
@@ -554,21 +569,18 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
             const part = event.properties.part
             if (typeof part?.messageID === 'string' && userMessages.has(part.messageID)) return
             // #174: 'reasoning' parts carry `.text` too; only 'text' parts are the reply (as in logs/peek).
-            const text = part?.type === 'text' && typeof part.text === 'string' ? stripControl(part.text) : ''
-            if (!text) return
+            if (part?.type !== 'text' || typeof part.text !== 'string') return
             // messageID rather than the part's own id: parts arrive keyed either way across
             // opencode versions, and a message id is the one field the Part type promises.
-            const key = typeof part?.id === 'string' ? part.id : (part?.messageID ?? 'part')
-            const already = printed.get(key) ?? 0
-            // A shorter text than last time is a different part reusing the key, not a rewind:
-            // print it whole rather than slicing into the middle of it.
-            const fresh = text.length >= already ? text.slice(already) : text
-            printed.set(key, text.length)
-            if (!fresh) return
-            if (key !== lastPart || text.length < already) endLine()
-            lastPart = key
-            write(fresh)
-            midLine = !fresh.endsWith('\n')
+            print(typeof part.id === 'string' ? part.id : (part.messageID ?? 'part'), stripControl(part.text))
+            return
+          }
+          // opencode 1.x announces a part empty, streams it as deltas and sends it whole at the end.
+          // Reasoning streams the same way, so only parts already seen as text count.
+          if (event.type === 'message.part.delta' && event.properties.sessionID === session.id) {
+            const { partID, field, delta } = event.properties
+            const before = printed.get(partID)
+            if (field === 'text' && before !== undefined && typeof delta === 'string') print(partID, before + stripControl(delta))
             return
           }
           if (event.type === 'session.error' && event.properties.sessionID === session.id) {
@@ -590,7 +602,10 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
         // proves nothing, so the watch keeps waiting on the stream — and says so, because a session
         // that is in fact idle sends nothing more and the command would otherwise sit there mute.
         onOnline: () => {
-          const unread = () => error(`couldn't read ${session.id}'s status; waiting on its stream`)
+          const unread = () => {
+            endLine()
+            error(`couldn't read ${session.id}'s status; waiting on its stream`)
+          }
           void client.sessionStatus(worktree).then((statuses) => {
             if (!statuses || typeof statuses !== 'object') return unread()
             if ((statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')

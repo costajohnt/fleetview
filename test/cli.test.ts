@@ -11,6 +11,7 @@ import { loadSeen, saveSeen } from '../src/seen-store.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
+import { createV2Translator } from '../src/backends/opencode/event-v2.ts'
 import { SERVER_FILE, ROSTER_FILE, waitFor } from './helpers.ts'
 
 const execFileAsync = promisify(execFile)
@@ -2605,6 +2606,69 @@ test('watch keeps blank lines and starts another part on its own line', async ()
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
   expect(h.text()).toBe('one\n\ntwo\nthree\n')
+})
+
+// opencode 1.x: a part is announced empty, grows by delta events, and is sent whole at its end.
+test('watch prints 1.x deltas as they arrive, once, and leaves reasoning and the prompt out', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  const update = (type: string, id: string, text: string, messageID = 'msg_a') =>
+    h.emit({ type: 'message.part.updated', properties: { sessionID: 'ses_abc123', part: { type, id, messageID, text } } })
+  const delta = (partID: string, text: string, field = 'text') =>
+    h.emit({ type: 'message.part.delta', properties: { sessionID: 'ses_abc123', messageID: 'msg_a', partID, field, delta: text } })
+  h.emit({ type: 'message.updated', properties: { sessionID: 'ses_abc123', info: { id: 'msg_u', role: 'user' } } })
+  update('text', 'prt_u', '', 'msg_u')
+  delta('prt_u', 'my prompt')
+  update('reasoning', 'prt_r', '')
+  delta('prt_r', 'thinking')
+  update('text', 'prt_a', '')
+  delta('prt_a', 'Hel')
+  expect(h.text()).toBe('Hel')
+  delta('prt_a', 'lo \n')
+  delta('prt_a', 'x', 'metadata')
+  update('text', 'prt_a', 'Hello') // whole, its end trimmed
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('Hello \n')
+})
+
+// Through the translator, so these are the events 2.x produces: two text blocks of one message.
+test('watch prints both text blocks of one 2.x message whole', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  const translate = createV2Translator()
+  const send = (type: string, ordinal: number, body: object) =>
+    translate({ type, data: { sessionID: 'ses_abc123', assistantMessageID: 'msg_a', ordinal, ...body } }).forEach(h.emit)
+  send('session.text.delta', 0, { delta: 'Hm' })
+  send('session.text.delta', 0, { delta: 'm.' })
+  send('session.text.ended', 0, { text: 'Hmm.' })
+  send('session.text.delta', 1, { delta: 'Looking at' })
+  send('session.text.ended', 1, { text: 'Looking at tests' })
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('Hmm.\nLooking at tests\n')
+})
+
+test('watch ends the line before an error message, and outlives a closed pipe', async () => {
+  const h = watchHarness()
+  const seq: string[] = []
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((s: any) => (seq.push(s), true))
+  const before = process.stdout.listeners('error')
+  try {
+    const done = runWatch({ command: 'watch', id: 'ses_abc1' }, { ...h.deps, write: undefined, error: (m: string) => seq.push(m) } as any)
+    await h.opened()
+    h.emit(part('partial'))
+    expect(() => process.stdout.emit('error', new Error('EPIPE'))).not.toThrow()
+    h.emit({ type: 'session.error', properties: { sessionID: 'ses_abc123', error: { name: 'APIError', data: { message: 'overloaded' } } } })
+    h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+    await done
+    expect(seq).toEqual(['partial', '\n', 'error: APIError: overloaded'])
+  } finally {
+    stdout.mockRestore()
+    for (const l of process.stdout.listeners('error')) if (!before.includes(l)) process.stdout.off('error', l as () => void)
+  }
 })
 
 test('a shorter text under the same key is a new part, printed whole', async () => {
