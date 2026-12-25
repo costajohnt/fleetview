@@ -1,4 +1,9 @@
+import { request } from 'node:http'
+import { text as readText } from 'node:stream/consumers'
 import { stripControl } from '../../text-utils.ts'
+
+// How long a server gets to answer.
+export const REQUEST_MS = 10_000
 
 // #216: who holds a server's port is checked when fleetview adopts or spawns it (probeServer, pid-
 // matched since #213), not on every request. A server that dies and has its port taken in between
@@ -29,17 +34,31 @@ const errorDetail = (text: string) => {
   return str(body?.data?.message, body?.message, body?._tag, body?.name) ?? text
 }
 
+// fetch for a route that answers only when its work is done. The built-in one gives up on a response
+// that takes 5 minutes to start (undici's headersTimeout) and offers no way to turn that off.
+// Plain http: every opencode server fleetview talks to is on loopback. The socket is unref'd so that
+// quitting the roster doesn't wait for the work.
+export const waitingFetch = ((url: string, { method, headers, body }: { method: string; headers: Record<string, string>; body?: string }) =>
+  new Promise<Response>((resolve, reject) => {
+    const req = request(url, { method, headers, agent: false }, (res) => {
+      readText(res).then((text) => resolve(new Response(text || null, { status: res.statusCode }))).catch(reject)
+    })
+    req.on('socket', (socket) => socket.unref())
+    req.on('error', reject)
+    req.end(body)
+  })) as typeof fetch
+
 // One request to an opencode server, for both API versions: they differ in paths, in how the
 // directory travels (1.x `?directory=`, 2.x a header) and in payload shapes, not in this.
 // `query` is appended to the URL but left out of the error message; `headers` ride after the
 // content type and credential. Parsed JSON is cast to the caller-declared T; null for a 2xx with an
-// empty body.
+// empty body. `waits`: no deadline, for a route that answers only when its work is done.
 export async function opencodeRequest<T = unknown>(
   fetchImpl: typeof fetch,
   baseUrl: string,
   method: string,
   path: string,
-  { body, auth, query = '', headers = {} }: { body?: unknown; auth?: string; query?: string; headers?: Record<string, string> } = {},
+  { body, auth, query = '', headers = {}, waits = false }: { body?: unknown; auth?: string; query?: string; headers?: Record<string, string>; waits?: boolean } = {},
 ): Promise<T> {
   const credential = credentialFor(baseUrl, auth)
   const res = await fetchImpl(`${baseUrl}${path}${query}`, {
@@ -50,7 +69,7 @@ export async function opencodeRequest<T = unknown>(
       ...headers,
     },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(10_000),
+    signal: waits ? undefined : AbortSignal.timeout(REQUEST_MS),
   }).catch((err: unknown) => {
     // A timeout is a slow server, not a lost one: whoever hangs has already read this request.
     if ((err as Error)?.name !== 'TimeoutError') ownershipLost(baseUrl)

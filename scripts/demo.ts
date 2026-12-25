@@ -187,6 +187,7 @@ render(
       collapsed: [],
     },
     persistRoster: () => {},
+    persistSeen: () => {},
     cwd: REPO,
     // The PR and branch lookups must not shell out to gh and git — the recording runs in a sandbox
     // with no repository and no network.

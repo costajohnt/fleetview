@@ -1228,15 +1228,16 @@ test('a reply ending in an indented code block is not a question', () => {
 
 // Closing a run because the session went absent is only fair when the seed's timing means
 // something. After a reconnect it does not: the stream may have been down for an hour.
-test('a reconnect sweep leaves an open run unmeasured rather than reporting the outage', () => {
+// Whether the server's map leaves the session out or names it idle.
+test.each([['absent', {}], ['idle', { s1: { type: 'idle' } }]])('a reconnect sweep leaves an open run unmeasured rather than reporting the outage (%s)', (_what, map) => {
   const store: any = createStore()
   store.setSessions('r', [{ id: 's1', title: 'x', time: { created: 1, updated: 1 } }])
   store.apply('r', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
-  store.seedStatuses('r', {}, Infinity, { owner: 'opencode' }) // reconnect: absent, but we have no idea when it ended
+  store.seedStatuses('r', map, Infinity, { owner: 'opencode' }) // reconnect: over, but we have no idea when it ended
   const row = store.get('r', 's1')
   expect(row.status).toBe('done')
   expect(row.ranForMs).toBe(null) // honest unknown, not the length of the outage
-  store.seedStatuses('r', {}, Infinity, { owner: 'opencode', closeRuns: true }) // the next healthy poll
+  store.seedStatuses('r', map, Infinity, { owner: 'opencode', closeRuns: true }) // the next healthy poll
   expect(store.get('r', 's1').ranForMs).toBe(null) // still unknown: an idle record's span is not this poll's to close
 })
 
@@ -1561,6 +1562,12 @@ test('authoritative seeds and sweeps touch only the rows of the backend that own
   store.seedPermissions('repoA', [], store.seedMark(), { owner: 'claude' })
   expect(store.pendingFor('repoA', 'c1')).toEqual([])
   expect(store.pendingFor('repoA', 's1').map((p: any) => p.id)).toEqual(['p-s'])
+  // and the same for questions
+  store.apply('repoA', { type: 'question.asked', properties: { id: 'q-s', sessionID: 's1', questions: [] } })
+  store.apply('repoA', { type: 'question.asked', properties: { id: 'q-c', sessionID: 'c1', questions: [] } })
+  store.seedQuestions('repoA', [], store.seedMark(), { owner: 'claude' })
+  expect(store.pendingQuestionsFor('repoA', 'c1')).toEqual([])
+  expect(store.pendingQuestionsFor('repoA', 's1').map((q: any) => q.id)).toEqual(['q-s'])
 })
 
 // M10: the store's origin tag is the single source of session→backend identity — App's

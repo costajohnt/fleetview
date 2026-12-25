@@ -74,6 +74,7 @@ const mount = (overrides: Record<string, unknown> = {}) => {
       cwd: '/x/alpha',
       roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }] },
       persistRoster: vi.fn(),
+      persistSeen: vi.fn(),
       dirExistsImpl: () => true,
       fetchPullRequestsImpl: async () => ({ prs: [], reason: null }),
       branchOfImpl: async () => null,
@@ -97,6 +98,18 @@ test('the roster renders claude sessions and never touches the opencode server',
   expect(lastFrame()).not.toContain('unreachable')
   for (const call of Object.values(client)) expect(call).not.toHaveBeenCalled()
   expect(ensureServerImpl).not.toHaveBeenCalled()
+})
+
+// #360: the roster re-read has its own call on this path, and without it a `fleetview add` or `bg` from
+// another terminal never shows.
+test('a member another terminal adds shows up without opencode', async () => {
+  let disk: any = null
+  const persistRoster = Object.assign(vi.fn(), { reload: () => disk })
+  const { lastFrame, claude } = mount({ roster: { groupBy: 'state', sessions: [] }, persistRoster, projectPollMs: 20 })
+  await waitFor(() => claude.events.mock.calls.length > 0)
+  expect(lastFrame()).not.toContain('claude work')
+  disk = { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] }
+  await waitFor(() => lastFrame().includes('claude work'))
 })
 
 test('an unprefixed dispatch lands on claude in the launch directory', async () => {

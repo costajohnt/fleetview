@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useInput } from 'ink'
 import { EMPTY, atEnd, backspaceAt, deleteForwardAt, insertAt, motionOf, move, type TextCursor } from './text-cursor.ts'
 import { parseMouseEvents } from './ui/mouse.ts'
-import { questionOptions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
+import { questionOptions, severalQuestions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { STILL_WORKING } from './backends/ps.ts'
 import type { AttachTarget, Backend, OpencodeMessage, SeedChain } from './types.ts'
@@ -16,6 +16,24 @@ import type { RosterLine, RosterSession } from './ui/view-types.ts'
 // `navRows`/`selectedKey`/`setSelectedKey` are what ↑/↓ walk (selection-follow), `attach` is what
 // ⏎/→ do, `reconcileRef` is the shared per-worktree seed chain the failure paths reconcile through,
 // and `rerender` is how the savedReplies ref (deliberately not state) reaches the screen.
+// #355: y/a wait this long after a different request comes up, counted from the last press, so a key
+// held or pressed twice for one request never approves the next. Longer than the usual delay before a
+// held key starts repeating (about half a second).
+const FRESH_REQUEST_MS = 1000
+// Returns the check a key makes before answering request `id`: true means ignore the press.
+function useRepeatGuard(target: RosterSession | null, id: string | undefined) {
+  // `since` is when a different request replaced the one on screen; 0 for the one peek opened on. Kept
+  // when a request leaves and comes back (a failed answer), which the user has already read.
+  const oldest = useRef<{ target: RosterSession | null; id?: string; since: number }>({ target: null, since: 0 })
+  if (oldest.current.target !== target) oldest.current = { target, id, since: 0 }
+  else if (id && id !== oldest.current.id) oldest.current = { target, id, since: Date.now() }
+  return () => {
+    if (Date.now() - oldest.current.since >= FRESH_REQUEST_MS) return false
+    oldest.current.since = Date.now()
+    return true
+  }
+}
+
 export function usePeek({
   store,
   navRows,
@@ -36,6 +54,7 @@ export function usePeek({
   backendRegistry,
   // #253: written by Peek on each render. Until it names this request as fully shown, y/a refuse.
   permissionFit = { current: { fits: false, always: false } },
+  watchShell,
 }: {
   store: SessionStore
   navRows: RosterLine[]
@@ -51,6 +70,7 @@ export function usePeek({
   backendFor: (row: RosterSession) => Backend
   backendRegistry: Record<string, Backend>
   permissionFit?: { current: PermissionFit }
+  watchShell: (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string, failed?: () => void) => void
 }) {
   // "Undeliverable replies are saved and sent when the session's process starts again." Keyed by
   // `${projectKey}:${id}` so a saved reply follows its session and nothing else. Replies prefixed
@@ -127,6 +147,8 @@ export function usePeek({
   // be answered by typing in the peek reply input.
   const peekPendingQuestions =
     mode === 'peek' && peekTarget ? store.pendingQuestionsFor(peekTarget.projectKey, peekTarget.id) : []
+  const repeatsPermission = useRepeatGuard(peekTarget, peekPending[0]?.id)
+  const repeatsQuestion = useRepeatGuard(peekTarget, peekPendingQuestions[0]?.id)
 
   // Sends a follow-up to the peeked session. A `!` prefix runs the rest as a shell command
   // instead: "Prefix a reply with `!` to send a Bash command instead."
@@ -146,7 +168,11 @@ export function usePeek({
     const shell = backend.shell
     if (bang && !shell) return setPeekError({ id: row.id, message: "! shell replies run on opencode only" })
     try {
-      if (shell && bang) await shell(row.id, body, row.projectKey)
+      if (shell && bang) {
+        const { running } = await shell(row.id, body, row.projectKey)
+        // Both: the error line for a peek still open here, the notice for one that has moved on.
+        watchShell(running, row.projectKey, row.id, body, () => setPeekError({ id: row.id, message: 'the shell command failed after it started' }))
+      }
       // A follow-up IS in the Backend contract (prompt()) — on opencode it is the same promptAsync
       // call this always made, and on both process backends it is a resume of the same session.
       else await backend.prompt(row.id, body, row.projectKey)
@@ -312,7 +338,9 @@ export function usePeek({
         // reply, and that reply is allowed to start with a digit.
         questionOptions(peekPendingQuestions[0]).length > 0
       ) {
-        void answerQuestion(Number(input) - 1, peekTarget)
+        if (!repeatsQuestion()) void answerQuestion(Number(input) - 1, peekTarget)
+      } else if (replyEmpty && /^[1-9]$/.test(input) && peekTarget && severalQuestions(peekPendingQuestions[0])) {
+        setPeekError({ id: peekTarget.id, message: `it ${severalQuestions(peekPendingQuestions[0])}: → to attach and answer them` })
       } else if (replyEmpty && (input === 'y' || input === 'a' || input === 'd') && peekTarget && peekPending.length > 0) {
         const payload = peekPending[0] // oldest first
         // Same gate as answerQuestion: a backend whose denials are reported after the fact has
@@ -327,6 +355,8 @@ export function usePeek({
         // says why in the error line rather than doing nothing.
         const problem = input === 'd' ? null : approvalProblem(permissionFit.current, payload, input === 'a' ? 'a' : 'y')
         if (problem) return setPeekError({ id: peekTarget.id, message: problem })
+        // Silently: an error line would take the row a request that just fits needs, and withdraw y/a.
+        if (input !== 'd' && repeatsPermission()) return
         const reply = input === 'y' ? 'once' : input === 'a' ? 'always' : 'reject'
         setPeekError(null)
         // optimistic: apply the reply locally exactly as the real SSE permission.replied would,

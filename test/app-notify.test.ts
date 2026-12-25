@@ -51,6 +51,7 @@ function makeDeps() {
     serverReady: true,
     roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }], collapsed: [] },
     persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
     // Fast enough that the negative tests can wait for one MORE poll round (the re-fire window)
     // without the default 30s interval making that wait a timeout.
     projectPollMs: 50,

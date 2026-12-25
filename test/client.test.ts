@@ -1,4 +1,6 @@
-import { beforeEach, test, expect, vi } from 'vitest'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterEach, beforeEach, test, expect, vi } from 'vitest'
 import { OpencodeClient, noteOpencodeApi, resetOpencodeApiMemo } from '../src/backends/opencode/client.ts'
 
 // Every test here shares a base URL, and the API-version answer is memoised per URL module-wide.
@@ -281,4 +283,73 @@ test('an answer that is not JSON is reported without quoting it', async () => {
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
   const error = await c.listSessions('/a').then(() => null, (e: Error) => e)
   expect(error?.message).toBe("GET /session: the server's answer is not JSON")
+})
+
+// --- #339: the shell route answers only when the command exits ---
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+const SHELL_URL = 'http://127.0.0.1:4801'
+
+test('1.x: a shell command still going after 10s counts as running, on a request with no deadline', async () => {
+  vi.useFakeTimers()
+  noteOpencodeApi(SHELL_URL, 1)
+  let answer: (res: any) => void = () => {}
+  const shellFetch = vi.fn((_url: string, _init: any) => new Promise((r) => { answer = r }))
+  const call = new OpencodeClient(SHELL_URL, vi.fn() as any, shellFetch as any).runShell('ses_1', 'npm test', '/x')
+  await vi.advanceTimersByTimeAsync(10_000)
+  const { running } = await call
+  expect(shellFetch.mock.calls[0][1].signal).toBeUndefined()
+  answer(await ok({ info: {} }))
+  expect(await running).toEqual({ info: {} })
+})
+
+test('1.x: a quick command, a refusal and a lost connection all settle the shell call itself', async () => {
+  noteOpencodeApi(SHELL_URL, 1)
+  const run = (shellFetch: any) => new OpencodeClient(SHELL_URL, vi.fn() as any, shellFetch).runShell('ses_1', 'ls')
+  expect(await run(() => ok({}))).toEqual({})
+  await expect(run(() => Promise.resolve({ ok: false, status: 400, text: async () => 'busy' }))).rejects.toMatchObject({ status: 400 })
+  await expect(run(() => Promise.reject(new Error('connect ECONNREFUSED')))).rejects.toThrow('ECONNREFUSED')
+})
+
+test('2.x: a shell call that times out is reported as unanswered; any other failure is reported', async () => {
+  noteOpencodeApi(SHELL_URL, 2)
+  const run = (error: Error) => new OpencodeClient(SHELL_URL, (() => Promise.reject(error)) as any).runShell('ses_1', 'npm test')
+  expect(await run(new DOMException('timed out', 'TimeoutError'))).toEqual({ unanswered: true })
+  await expect(run(new TypeError('fetch failed'))).rejects.toThrow('fetch failed')
+})
+
+test('1.x: a shell answer with a status no Response can hold rejects instead of crashing', async () => {
+  const server = createServer((_req, res) => res.writeHead(700).end('{}'))
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  noteOpencodeApi(url, 1)
+  try {
+    await expect(new OpencodeClient(url).runShell('ses_1', 'ls')).rejects.toThrow(RangeError)
+  } finally {
+    server.close()
+  }
+}, 5000)
+
+// The built-in fetch drops a request whose answer takes 5 minutes to start, which kills the command.
+test('1.x: by default the shell call does not go through the built-in fetch', async () => {
+  const seen: any[] = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    seen.push(req.method, req.url, req.headers['content-type'], body)
+    res.end('{}')
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  noteOpencodeApi(url, 1)
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('built-in fetch')))
+  try {
+    expect(await new OpencodeClient(url).runShell('ses_1', 'ls', '/x')).toEqual({})
+    expect(seen).toEqual(['POST', '/session/ses_1/shell?directory=%2Fx', 'application/json', '{"command":"ls","agent":"build"}'])
+  } finally {
+    server.close()
+  }
 })

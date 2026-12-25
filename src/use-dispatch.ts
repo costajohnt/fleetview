@@ -53,6 +53,8 @@ export function useDispatch({
   // Sticky notice for the steps between Enter and the confirmation: the prompt clears at once, and
   // without this the seconds a worktree and session take to make read as nothing happening.
   progress = () => {},
+  // Reports a shell job that fails after its call was taken.
+  watchShell,
   attach,
   // Display placeholders back to what was actually pasted, and where a dispatch lands — both
   // stay in App (the paste buffer belongs to the input handler, the target resolution to the
@@ -85,6 +87,7 @@ export function useDispatch({
   setInput: (value: string | ((current: string) => string)) => void
   flash: (message: string, ms?: number) => void
   progress?: (message: string | null) => void
+  watchShell: (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string) => void
   attach: (row: AttachTarget, notice?: string) => void
   expandPastes: (text: string) => string
   dispatchTarget: (repo?: string) => string | undefined
@@ -181,8 +184,10 @@ export function useDispatch({
       addMember(directory, session.id, { ...(shell ? { shell: true } : {}), prompt: text.slice(0, 2000) })
       // Same launch --agent fallback — a `fleetview --agent foo` run must not silently send `!` jobs
       // as 'build' (the CLI's runBg --exec honors it).
-      if (shell) await client.runShell(session.id, text, directory, agent ?? 'build')
-      else await client.promptAsync(session.id, text, directory)
+      if (shell) {
+        const { running } = await client.runShell(session.id, text, directory, agent ?? 'build')
+        watchShell(running, directory, session.id, text)
+      } else await client.promptAsync(session.id, text, directory)
       return session.id
     },
     relist: (directory) => client.listSessions(directory),
