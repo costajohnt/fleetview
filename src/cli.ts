@@ -37,6 +37,7 @@ import { attachPty } from './pty-host.ts'
 import { stripControl } from './text-utils.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
+import { isRecord } from './types.ts'
 import type { AppAction, AttachOutcome, AttachSibling, AttachSpec, Backend, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { AttachEnd } from './pty-host.ts'
@@ -110,12 +111,16 @@ export function makePersistSeen({
     for (const [key, value] of Object.entries(disk)) {
       if (!key.startsWith('/')) continue // v1 repoId key (e.g. 'sandbox-...') — v2 keys are always abs worktree paths, drop unconditionally
       const projectKey = key.slice(0, key.lastIndexOf(':')) // session ids never contain ':'; worktrees may, so split on the last one
+      if (!isRecord(value)) continue // damaged: dropped, or every later save would throw on it
       if (live.has(listedKey(projectKey, value.origin)) && !(key in snap)) continue // project listed fresh; key vanished → session gone, prune it
       out[key] = value
     }
     for (const [key, value] of Object.entries(snap)) {
       const onDisk = out[key]
-      if (!onDisk || !(onDisk.updated > value.updated)) out[key] = value
+      const newer = onDisk && onDisk.updated > value.updated ? onDisk : value
+      // Whichever wins: a fleetview from before `origin` drops it from entries it rewrites.
+      const origin = value.origin ?? onDisk?.origin
+      out[key] = origin === newer.origin ? newer : { ...newer, origin }
     }
     return saveSeen(seenFile, out)
   })
