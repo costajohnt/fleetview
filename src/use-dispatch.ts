@@ -229,10 +229,10 @@ export function useDispatch({
       addMember(directory, ref.id, { prompt: text.slice(0, 2000), backend: name, ...(repo ? { repo } : {}) })
       return ref.id
     },
-    // The same per-row origin-tagging the periodic listing does (streamBackend). A CLI that hasn't
+    // The same per-row origin-tagging the periodic listing does (streamBackendIn). A CLI that hasn't
     // written its record yet just lists without the new row, and the next poll catches up.
     async relist(directory) {
-      const list = backend.normaliseSessions(await backend.listSessions(directory))
+      const list = backend.normaliseSessions((await backend.listSessionsIn([directory])).get(directory))
       for (const s of list) store.noteOrigin(directory, s.id, name)
       return list
     },

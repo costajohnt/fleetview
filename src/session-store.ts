@@ -588,7 +588,7 @@ export function createStore() {
         // this retirement all along (see staleError); `stopped` had none.
         stopped: prev?.stopped ?? Boolean(persisted?.stopped && !(updatedAt > persisted.updated)),
         // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
-        // (streamBackend re-lists every poll) would otherwise erase the tag the seeds check.
+        // (streamBackendIn re-lists every poll) would otherwise erase the tag the seeds check.
         origin: prev?.origin,
       }
       // Field by field, by identity: every Map above is carried from `prev`, so an unchanged row is

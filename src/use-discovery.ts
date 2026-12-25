@@ -398,39 +398,21 @@ export function createDiscovery({
     if (cancelled) conn.stop()
     else backendConns.set(key, conn)
   }
-  const streamBackend = async (name: string, worktree: string) => {
+  // Every directory in one call, never one call each: copilot's state is machine-wide files, so a
+  // listing per directory read every session on the machine N times (#252, #343).
+  const streamBackendIn = async (name: string, dirs: string[]) => {
     // opencode has its own path above: it lists over the client and streams through the shared mux.
     const backend = backendRegistry[name]
     if (!isProcessBackend(backend)) return
-    connectBackend(name, backend, worktree)
-    if (cancelled) return
-    try {
-      const list = backend.normaliseSessions(await backend.listSessions(worktree))
-      if (cancelled) return
-      applyProcessListing(store, name, worktree, list, seen)
-    } catch {
-      // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
-      // here", and neither is worth flagging the project offline for.
-    }
-  }
-  // The tick's form: one scan of the backend's state for every directory, fanned out by directory
-  // (#252), where the backend can list many at once. Copilot's state is machine-wide files, so
-  // one scan per directory read every session on the machine N times every tick.
-  const streamBackendIn = async (name: string, dirs: string[]) => {
-    const backend = backendRegistry[name]
-    if (!isProcessBackend(backend)) return
-    if (!backend.listSessionsIn) {
-      await Promise.all(dirs.map((d) => streamBackend(name, d)))
-      return
-    }
     for (const d of dirs) connectBackend(name, backend, d)
     if (cancelled) return
     try {
       const byDir = await backend.listSessionsIn(dirs)
       if (cancelled) return
-      for (const d of dirs) applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d) ?? []), seen)
+      for (const d of dirs) applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d)), seen)
     } catch {
-      // As streamBackend: no CLI or no state directory is "no sessions here".
+      // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
+      // here", and neither is worth flagging the project offline for.
     }
   }
   // For the dispatch path: `@claude fix the tests` has to start streaming claude before the row
@@ -440,7 +422,7 @@ export function createDiscovery({
     activeBackends.add(name)
     const dirs = new Set(state.knownWorktrees)
     if (directory) dirs.add(directory)
-    await Promise.all([...dirs].map((w) => streamBackend(name, w)))
+    await streamBackendIn(name, [...dirs])
   }
 
   const refreshPullRequests = async (fresh: Project[]) => {
@@ -519,16 +501,21 @@ export function createDiscovery({
     // roster first makes that ordering unconditional.
     syncRoster()
     try {
-      // A claude/copilot session in a worktree fleetview made itself (use-dispatch) lives in no
-      // project record, so the per-project loop below never reaches it: its membership, which
-      // carries `repo`, is what names the directory. Before listProjects, so the #43 ghost arm
-      // never judges one of these rows before its own listing has landed.
-      // Awaited only when there is one: a bare await would push listProjects past the mount tick.
-      const localWorktreeListings = roster().sessions.flatMap((m) => {
-        const name = asString(m.backend)
-        return name && name !== DEFAULT_BACKEND && typeof m.repo === 'string' ? [streamBackend(name, m.worktree)] : []
-      })
-      if (localWorktreeListings.length) await Promise.all(localWorktreeListings)
+      // Discovery for the process-backed backends rides the same tick: the directories fleetview
+      // already shows are exactly the ones worth asking claude/copilot about, so a session started
+      // outside fleetview in one of them joins the roster on the next poll. No-op when no backend
+      // beyond opencode is active, which is the default.
+      // Plus each backend's own members' directories: a worktree fleetview made itself
+      // (use-dispatch) is in no project record, so only its membership names it. Before
+      // listProjects, so the #43 ghost arm never judges one of these rows before its own listing
+      // has landed.
+      // Awaited only when there is a directory: a bare await would push listProjects past the mount tick.
+      const already = new Set(state.projects.map((p) => p.worktree))
+      for (const name of activeBackends) {
+        const dirs = new Set([...already, ...roster().sessions.filter((m) => m.backend === name).map((m) => m.worktree)])
+        if (name !== DEFAULT_BACKEND && dirs.size) await streamBackendIn(name, [...dirs])
+      }
+      if (cancelled) return
       // Sandboxes included: a worktree is not reliably published as a project row of its own, and
       // a session fleetview never streams is a row that never updates.
       const fresh = allProjectDirectories(await client.listProjects())
@@ -559,14 +546,9 @@ export function createDiscovery({
       await Promise.all(newOnes.map((p) => seedAndStream(p.worktree)))
       // Rows exist now; PR labels and the backend/status passes below only refine them.
       update({ listed: true })
-      // Discovery for the process-backed backends rides the same tick: the directories fleetview
-      // already shows are exactly the ones worth asking claude/copilot about, so a session started
-      // outside fleetview in one of them joins the roster on the next poll. No-op when no backend
-      // beyond opencode is active, which is the default.
-      for (const name of activeBackends) {
-        if (name === DEFAULT_BACKEND) continue
-        await streamBackendIn(name, fresh.map((p) => p.worktree))
-      }
+      // The process backends, for the directories this round just discovered.
+      const added = fresh.map((p) => p.worktree).filter((w) => !already.has(w))
+      if (added.length) for (const name of activeBackends) await streamBackendIn(name, added)
       // Re-reconcile the projects already streaming. Without this the only reconciliation paths
       // were first sight and a stream that dropped and came back — so a single lost
       // `session.status` frame on a healthy connection left a row animating "working" forever,
@@ -675,7 +657,7 @@ export function createDiscovery({
   // as it does to seedAndStream on opencode.
   const streamLocal = async (w: string) => {
     noteKnown(w)
-    await Promise.all([...activeBackends].map((name) => streamBackend(name, w)))
+    await Promise.all([...activeBackends].map((name) => streamBackendIn(name, [w])))
   }
   const refresh = hasOpencode ? refreshProjects : refreshLocal
 

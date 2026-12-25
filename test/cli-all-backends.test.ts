@@ -7,7 +7,7 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { noteOpencodeApi } from '../src/backends/opencode/client.ts'
-import { SERVER_FILE } from './helpers.ts'
+import { listIn, SERVER_FILE } from './helpers.ts'
 
 // M10: the shell commands see every backend, not only opencode. claude is the real adapter over a
 // fake ~/.claude (so discovery is the same code the roster runs); opencode is a fake client.
@@ -119,7 +119,7 @@ test('--json names the backend of a session that only its event stream has repor
     ...h.claude,
     events,
     createNormaliser: () => () => [{ type: 'session.status' as const, properties: { sessionID: 'evt-only', status: { type: 'busy' as const } } }],
-    listSessions: async () => [],
+    listSessionsIn: listIn(() => []),
   }
   await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, backends: { claude: fake } })
   const row = JSON.parse(h.out.join('\n')).find((r: any) => r.id === 'evt-only')
@@ -325,10 +325,10 @@ test('logs on a claude session prints its transcript', async () => {
 // rather than every transcript in every directory it looks in.
 test('resolving an id hands it to each backend listing as a prefix', async () => {
   const h = setup()
-  const listSessions = vi.fn(h.claude.listSessions)
-  await runLogs({ command: 'logs', id: CLAUDE_ID.slice(0, 8) }, { ...h.deps, backends: { claude: { ...h.claude, listSessions } } })
-  expect(listSessions.mock.calls.length).toBeGreaterThan(0)
-  expect(listSessions.mock.calls.every((c) => c[1] === CLAUDE_ID.slice(0, 8))).toBe(true)
+  const listSessionsIn = vi.fn(h.claude.listSessionsIn)
+  await runLogs({ command: 'logs', id: CLAUDE_ID.slice(0, 8) }, { ...h.deps, backends: { claude: { ...h.claude, listSessionsIn } } })
+  expect(listSessionsIn.mock.calls.length).toBeGreaterThan(0)
+  expect(listSessionsIn.mock.calls.every((c) => c[1] === CLAUDE_ID.slice(0, 8))).toBe(true)
   expect(h.out).toEqual(['you: fix the flaky test'])
 })
 

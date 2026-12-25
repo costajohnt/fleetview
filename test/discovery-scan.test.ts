@@ -26,14 +26,13 @@ test('mergeProjects returns prev when the fresh listing changes nothing', () => 
   expect(bumped.map((p) => p.worktree)).toEqual(['/a', '/b'])
 })
 
-test('the tick lists a backend that can scan many directories once, not once per directory', async () => {
+test('the tick lists every directory in one call to the backend', async () => {
   const fail = () => vi.fn(() => Promise.reject(new Error('ECONNREFUSED')))
   const client = { listProjects: fail(), listSessions: fail(), sessionStatus: fail(), listPermissions: fail(), listQuestions: fail() }
   const listSessionsIn = vi.fn(async (dirs: string[]) => new Map(dirs.map((d) => [d, d === '/x/alpha' ? [{ id: 'c1', title: 'claude work', directory: d, updatedAt: 1 }] : []])))
   const backend = {
     name: 'claude',
     capabilities: { rename: false, delete: false, questions: false },
-    listSessions: vi.fn(async () => []),
     listSessionsIn,
     dispatch: vi.fn(),
     prompt: vi.fn(),
@@ -66,7 +65,6 @@ test('the tick lists a backend that can scan many directories once, not once per
   live.push(instance)
   await waitFor(() => listSessionsIn.mock.calls.length > 0)
   expect(listSessionsIn.mock.calls[0][0]).toEqual(expect.arrayContaining(['/x/alpha', '/x/beta']))
-  expect(backend.listSessions).not.toHaveBeenCalled()
   // One subscription per directory still: the events stay per directory.
   expect(backend.events).toHaveBeenCalledTimes(2)
   await waitFor(() => (instance.lastFrame() ?? '').includes('claude work'))

@@ -1,6 +1,6 @@
 import React from 'react'
 import { test, expect, vi, afterEach } from 'vitest'
-import { tick, typeText, waitFor } from './helpers.ts'
+import { listIn, tick, typeText, waitFor } from './helpers.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -32,11 +32,13 @@ const openPr = (number: any) => ({ number, url: `https://github.com/o/r/pull/${n
 // would, without a process, a log file or a timer.
 function fakeBackend(name: string, capabilities: any = {}, sessions: any[] = []) {
   const captured: any = { handlers: null, stop: vi.fn() }
+  const listSessions = vi.fn(async (_dir: string) => sessions)
   return {
     name,
     capabilities: { rename: false, delete: false, ...capabilities },
     captured,
-    listSessions: vi.fn(async () => sessions),
+    listSessions,
+    listSessionsIn: listIn(listSessions),
     dispatch: vi.fn(async ({ directory }: any) => ({ id: `${name}-9`, directory })),
     prompt: vi.fn(async () => ({})),
     events: vi.fn((_target: any, handlers: any) => {

@@ -4,7 +4,7 @@
 import { test, expect, vi } from 'vitest'
 import { createDiscovery } from '../src/use-discovery.ts'
 import { createStore } from '../src/session-store.ts'
-import { tick, waitFor } from './helpers.ts'
+import { listIn, tick, waitFor } from './helpers.ts'
 
 const project = { id: 'a-1', worktree: '/x/alpha', vcs: 'git', time: { created: 1, updated: 1000 } }
 
@@ -100,16 +100,41 @@ test('the poll fills the snapshot, then an idle tick notifies nobody', async () 
   d.stop()
 })
 
+// A process backend that lists nothing unless told to.
+const fakeClaude = (list: (dir: string) => unknown = () => []) => ({
+  name: 'claude',
+  listSessionsIn: vi.fn(listIn(list)),
+  events: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),
+  normaliseSessions: (rows: any) => rows ?? [],
+  createNormaliser: () => () => [],
+})
+
+// #343, and the rule the #43 ghost check rests on: a completed listProjects is evidence that a
+// member's worktree is gone, so the member's own directory has to be listed first.
+test('each tick lists projects and member worktrees in one call, before listProjects', async () => {
+  const claude = fakeClaude()
+  const sessions = [{ worktree: '/x/wt', id: 'c1', backend: 'claude' }, { worktree: '/x/other', id: 's1' }]
+  const { opts } = options({
+    serverReady: true,
+    backendRegistry: { opencode: {}, claude },
+    roster: () => ({ groupBy: 'state', sessions }),
+  })
+  const order: string[] = []
+  opts.client.listProjects.mockImplementation(async () => (order.push('projects'), [project]))
+  const list = claude.listSessionsIn.getMockImplementation()!
+  claude.listSessionsIn.mockImplementation(async (dirs) => (order.push(dirs.join()), list(dirs)))
+  const d = createDiscovery(opts)
+  d.start()
+  await waitFor(() => opts.client.listProjects.mock.calls.length >= 3)
+  d.stop()
+  // The first round finds /x/alpha, so it alone takes a second call.
+  expect(order.slice(0, 7)).toEqual(['/x/wt', 'projects', '/x/alpha', '/x/alpha,/x/wt', 'projects', '/x/alpha,/x/wt', 'projects'])
+})
+
 test('activateBackend lists the new backend in the directory the dispatch just made', async () => {
-  const backend = {
-    name: 'claude',
-    listSessions: vi.fn(async () => []),
-    events: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),
-    normaliseSessions: () => [],
-    createNormaliser: () => () => [],
-  }
+  const backend = fakeClaude()
   const d = createDiscovery(options({ backendRegistry: { claude: backend }, initialBackend: 'claude' }).opts)
   await d.activateBackend('claude', '/x/made')
-  expect(backend.listSessions).toHaveBeenCalledWith('/x/made')
+  expect(backend.listSessionsIn).toHaveBeenCalledWith(['/x/made'])
   d.stop()
 })

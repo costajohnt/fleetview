@@ -9,7 +9,7 @@ import { App } from '../src/app.ts'
 import { createBackends, fallbackBackend, NO_AGENT_CLI, onPath } from '../src/backends/index.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
-import { tick, waitFor } from './helpers.ts'
+import { listIn, tick, waitFor } from './helpers.ts'
 
 const live: any[] = []
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '')
@@ -45,7 +45,7 @@ const deadClient = () => {
 const fakeClaude = (sessions: any[] = []) => ({
   name: 'claude',
   capabilities: { rename: false, delete: false },
-  listSessions: vi.fn(async () => sessions),
+  listSessionsIn: vi.fn(listIn(() => sessions)),
   dispatch: vi.fn(async ({ directory }: any) => ({ id: 'claude-9', directory })),
   prompt: vi.fn(async () => ({})),
   events: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),

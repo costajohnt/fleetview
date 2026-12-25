@@ -64,7 +64,7 @@ fleetview drives more than opencode through a `Backend` adapter
 something (rename, delete), and optionally `fork` / `listMessages` / `shell` /
 `respondPermission` / `respondQuestion`, whose absence the UI reports. A
 process-backed one (claude/copilot: headless CLI runs whose state is inferred
-from a parsed stream) also implements `listSessions` / `dispatch` / `events` and
+from a parsed stream) also implements `listSessionsIn` / `dispatch` / `events` and
 its normalisers; opencode, the server-backed one, does those over its own client
 and SSE stream instead. Copy the closest existing adapter under `src/backends/`
 and wire it into `src/backends/index.ts`.

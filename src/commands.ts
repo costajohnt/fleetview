@@ -628,7 +628,7 @@ async function opencodeDirectories(client: Pick<RosterClient, 'listProjects'>, m
   return allProjectDirectories([...((await client.listProjects()) ?? []), ...rows])
 }
 
-// Where claude and copilot are asked for sessions. Both adapters list per directory (Claude Code
+// Where claude and copilot are asked for sessions. Both adapters are asked by directory (Claude Code
 // files transcripts by cwd, copilot records the cwd of each session), so this is the set fleetview
 // already knows: opencode's project directories, the roster's worktrees, and the directory the
 // command runs in (or --cwd).
@@ -665,25 +665,27 @@ async function seedOpencode(
   await Promise.all(projects.map((p, i) => seedDirectory(store, client, p.worktree, { mark, statusOf, listed: lists[i] ?? undefined })))
 }
 
-// The roster's discovery for a process-backed backend (use-discovery's streamBackend), run once per
-// directory: one pass of the adapter's events() for run state, then its listing for titles and
-// times. Both adapters read every session synchronously when subscribed (claude's poll loop does its
+// The roster's discovery for a process-backed backend (use-discovery's streamBackendIn), run
+// once: one pass of the adapter's events() per directory for run state, then its listing for titles
+// and times. Both adapters read every session synchronously when subscribed (claude's poll loop does its
 // first pass before it first sleeps, copilot ticks once up front), so stopping straight away keeps
-// exactly that pass.
+// exactly that pass. The listing is asked for in the same turn as the subscriptions, so copilot
+// answers all of them from one scan.
 async function seedProcessBackends(store: SessionStore, backends: Backends, dirs: string[], seen: SeenMap) {
   await Promise.all(
-    Object.entries(backends).flatMap(([name, backend]) =>
-      dirs.map(async (dir) => {
-        try {
+    Object.entries(backends).map(async ([name, backend]) => {
+      try {
+        const passes = dirs.map((dir) => {
           const sub = streamProcessBackend(store, name, backend, dir)
           sub.stop()
-          await sub.done
-          applyProcessListing(store, name, dir, backend.normaliseSessions(await backend.listSessions(dir)), seen)
-        } catch {
-          // A CLI that isn't installed, or a state directory that doesn't exist: no sessions here.
-        }
-      }),
-    ),
+          return sub.done
+        })
+        const [byDir] = await Promise.all([backend.listSessionsIn(dirs), ...passes])
+        for (const dir of dirs) applyProcessListing(store, name, dir, backend.normaliseSessions(byDir.get(dir)), seen)
+      } catch {
+        // A CLI that isn't installed, or a state directory that doesn't exist: no sessions here.
+      }
+    }),
   )
 }
 
@@ -828,13 +830,10 @@ async function findSession<C extends Pick<RosterClient, 'listProjects' | 'listSe
   if (Object.keys(backends).length) {
     const dirs = processDirs(projects, members.map((m) => m.worktree), deps.cwd)
     await Promise.all(
-      Object.entries(backends).flatMap(([name, backend]) =>
-        dirs.map(async (dir) => {
-          for (const s of await backend.listSessions(dir, want).catch(() => [])) {
-            if (s.id === want || s.id.startsWith(want)) matches.push({ backend: name, id: s.id, worktree: dir })
-          }
-        }),
-      ),
+      Object.entries(backends).map(async ([name, backend]) => {
+        const byDir = await backend.listSessionsIn(dirs, want).catch(() => new Map<string, ListedSession[]>())
+        for (const [dir, list] of byDir) for (const s of list) if (s.id.startsWith(want)) matches.push({ backend: name, id: s.id, worktree: dir })
+      }),
     )
   }
   // A whole id the user typed is never ambiguous, even when it happens to also prefix a longer one.
