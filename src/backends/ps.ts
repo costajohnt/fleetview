@@ -27,15 +27,15 @@ export function psInfo(pid: number): PidInfo {
     // fleetview's alt-screen.
     // -ww: BSD ps cuts the command to $COLUMNS otherwise, and sameRun needs the session id, which
     // sits at the end of a long argv. procps and macOS both accept it.
-    out = execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'lstart=,command='], {
+    out = execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'stat=,lstart=,command='], {
       encoding: 'utf8',
       env: { ...process.env, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'ignore'],
     })
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return 'unavailable' // no ps on the PATH at all
-    // ps exits non-zero (with no error code) both for a dead pid and for options it does not speak
-    // (busybox rejects -o lstart the same way it reports an absent pid). Signal 0 is the tiebreak:
+  } catch {
+    // There may be no ps on the PATH at all, and ps exits non-zero (with no error code) both for a
+    // dead pid and for options it does not speak (busybox rejects -o lstart the same way it reports
+    // an absent pid). Signal 0 is the tiebreak:
     // a pid that demonstrably exists means the dialect, not the process, is what failed — without
     // this, every abort on such a host would read as "already finished" forever. EPERM counts as
     // exists: it is someone's process, just not ours to signal.
@@ -46,12 +46,11 @@ export function psInfo(pid: number): PidInfo {
       return (killErr as NodeJS.ErrnoException)?.code === 'EPERM' ? 'unavailable' : null
     }
   }
-  const tokens = out.trim().split(/\s+/)
+  const [stat, ...tokens] = out.trim().split(/\s+/)
+  if (stat.startsWith('Z')) return null // a zombie has exited; only its parent has yet to notice
   if (tokens.length < 6) return 'unavailable' // a ps that ignored the format string
   const startedAt = Date.parse(tokens.slice(0, 5).join(' '))
   if (!Number.isFinite(startedAt)) return 'unavailable'
-  // A zombie has exited; only its parent has yet to notice.
-  if (out.trimEnd().endsWith('<defunct>')) return null
   return { startedAt, command: tokens.slice(5).join(' ') }
 }
 
@@ -80,25 +79,37 @@ export const isLiveRun = (pid: number | null | undefined, id: string, psImpl: (p
   return info !== 'unavailable' && sameRun(info, id)
 }
 
-// A process that started this long after its pid was recorded is another program on a recycled pid.
-// One that did not may be the run after all, whatever its argv says: ps can truncate argv, a process
-// can retitle itself, and a copilot started by hand never names its session.
-const RECYCLED_AFTER_MS = 5_000
-export const maybeRun = (info: PidInfo, recordedAt: number): boolean =>
-  info !== null && info !== 'unavailable' && info.startedAt <= recordedAt + RECYCLED_AFTER_MS
+// A process that started well after its pid was recorded is another program on a recycled pid. One
+// that did not may be the run after all, whatever its argv says: ps can truncate argv, a process can
+// retitle itself, and a copilot started by hand never names its session. The minute is for clock steps.
+export const maybeRun = (info: PidInfo, recordedAt: number, slackMs = 60_000): boolean =>
+  info !== null && info !== 'unavailable' && info.startedAt <= recordedAt + slackMs
 // Not signalled, since it may be somebody else's, and not called finished either.
-export const unsureRun = (pid: number) => new Error(`pid ${pid} may be it but does not name the session; if it is, end it with kill ${pid}`)
+export const unsureRun = (pid: number) => new Error(`pid ${pid} may be its run; end it if so`)
 
-// Which of these processes (negative: process groups) still exist. Only ESRCH says one is gone.
-export const stillThere = (pids: number[], killImpl: (pid: number, signal: 0) => void): number[] =>
-  pids.filter((pid) => {
-    try {
-      killImpl(pid, 0)
-      return true
-    } catch (e) {
-      return (e as NodeJS.ErrnoException)?.code !== 'ESRCH'
-    }
-  })
+// Every live process and its parent; empty when ps can't say. Zombies have exited.
+const psParents = () => {
+  let out = ''
+  try {
+    out = execFileSync('ps', ['-axo', 'pid=,ppid=,stat='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {}
+  return new Map([...out.matchAll(/^\s*(\d+)\s+(\d+)\s+[^Z\s]/gm)].map(([, pid, ppid]) => [Number(pid), Number(ppid)]))
+}
+
+// Asked before a run is signalled, for abort()'s `left`: its leader and everything under it, by pid,
+// because Claude Code gives its tools process groups of their own. Once the leader is gone that link
+// is lost, so what an earlier stop left behind is not found again. A pid reused during the wait is
+// only waited for, never signalled. Without ps, the leader is all there is to watch.
+export function runProcesses(leader: number): () => number[] {
+  const pids = new Set([leader])
+  const parents = psParents()
+  // A Set's loop also visits what is added during it, which is what walks down the tree.
+  for (const parent of pids) for (const [pid, ppid] of parents) if (ppid === parent) pids.add(pid)
+  return () => {
+    const live = psParents()
+    return [...pids].filter((pid) => (live.size ? live.has(pid) : psInfo(pid) !== null))
+  }
+}
 
 // Stops a process-backed run and waits until its processes are gone, so that its worktree can go.
 // Resolves to whether there was a run to stop; throws, with the reason, when one may still be live.
@@ -108,14 +119,15 @@ export async function endRun(
   directory: string,
   { onWait, waitMs = 5000 }: { onWait?: () => void; waitMs?: number } = {},
 ): Promise<boolean> {
-  const { aborted, left } = await backend.abort(id, directory).catch((e: unknown) => {
-    throw new Error(`its run could not be stopped: ${e instanceof Error ? e.message : String(e)}`)
-  })
   const deadline = Date.now() + waitMs
-  for (let pids = left?.() ?? []; pids.length; pids = left?.() ?? []) {
-    if (Date.now() >= deadline) throw new Error(`its run is still going; end it with kill -9 -- ${pids.join(' ')}`)
-    onWait?.()
-    await sleep(100)
+  for (let stopped = false; ; stopped = true) {
+    // Asked again once a stopped run is gone: another process may hold the session too.
+    const { aborted, left } = await backend.abort(id, directory)
+    if (!aborted) return stopped
+    for (let pids = left?.() ?? []; pids.length; pids = left?.() ?? []) {
+      if (Date.now() >= deadline) throw new Error(`pid ${pids.slice(0, 2).join(', ')}${pids.length > 2 ? ` +${pids.length - 2}` : ''} still running`)
+      onWait?.()
+      await sleep(200)
+    }
   }
-  return aborted
 }

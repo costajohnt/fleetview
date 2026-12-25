@@ -13,7 +13,7 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
 import { copilotNormaliser, normaliseCopilotSessions } from '../src/backends/copilot/normalise.ts'
-import { unsureRun } from '../src/backends/ps.ts'
+import { endRun, unsureRun } from '../src/backends/ps.ts'
 import { headerRows } from '../src/ui/header.ts'
 import { deferred, isolatingDeps, makeDeps, pressUntil, project, render, sectionBody, server, withVocab } from './app-helpers.ts'
 
@@ -1620,7 +1620,7 @@ test('^x^x on a group stops its running claude rows, and keeps the one it could 
   stdin.write('\x18')
   await waitFor(() => lastFrame().includes('again to delete 4 sessions'))
   stdin.write('\x18')
-  await waitFor(() => lastFrame().includes('kept "stuck work" and its worktree: its run could not be stopped: kill EPERM'))
+  await waitFor(() => lastFrame().includes('kept "stuck work" and its worktree: kill EPERM'))
   expect(order).toContain('abort busy true') // stopped while its worktree was still there
   expect(existsSync(wts.stuck)).toBe(true)
   expect(existsSync(wts.busy)).toBe(false)
@@ -1661,7 +1661,7 @@ test('^x on a run the backend could not tell for sure names the process and offe
   )
   await waitFor(() => lastFrame().includes('claude work'))
   stdin.write('\x18')
-  await waitFor(() => lastFrame().includes(`couldn't stop "claude work": pid 777 may be it`))
+  await waitFor(() => lastFrame().includes(`couldn't stop "claude work": pid 777 may be its run; end it if so`))
   expect(lastFrame()).not.toContain('again to delete')
 })
 
@@ -1670,8 +1670,8 @@ test('^x on a run the backend could not tell for sure names the process and offe
 test('^x^x that waits for a run to exit says so, ignores more ^x, and sees a session started meanwhile', async () => {
   const { deps, repo, root } = localRepoDeps()
   const { wt, claude, members } = await localMember(repo, root)
-  let left = [-42]
-  ;(claude.abort as any).mockReset().mockImplementation(async () => ({ aborted: true, left: () => left }))
+  let left = [42]
+  ;(claude.abort as any).mockReset().mockImplementation(async () => ({ aborted: left.length > 0, left: () => left }))
   const { stdin, lastFrame } = render(
     React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
   )
@@ -1745,4 +1745,24 @@ test('^x^x on a group where one delete fails keeps that row and the worktree it 
   await tick()
   expect(deps.persistRoster.mock.calls.at(-1)?.[0].sessions).toEqual([failing])
   expect(deps.client.removeWorktree).not.toHaveBeenCalled()
+})
+
+// The notice is one line: at 100 columns, with a long title, it must still end with the reason.
+test('why a run was kept fits the notice line', async () => {
+  const title = 'a title of thirty characters..'
+  const reasons = [unsureRun(4194304).message, await endRun({ abort: async () => ({ aborted: true, left: () => [4194301, 4194302, 4194303] }) }, 'x', '/', { waitMs: 0 }).catch((e) => e.message)]
+  for (const reason of reasons) {
+    const { deps, repo, root } = localRepoDeps()
+    const { claude, members } = await localMember(repo, root, [{ id: 'c1', title }])
+    ;(claude.abort as any).mockReset().mockResolvedValueOnce({ aborted: true }).mockRejectedValue(new Error(reason))
+    const { stdin, lastFrame, unmount } = render(
+      React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: members, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } }),
+    )
+    await waitFor(() => lastFrame().includes(title))
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes('again to delete'))
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes(`kept "${title}" and its worktree: ${reason}`))
+    unmount()
+  }
 })

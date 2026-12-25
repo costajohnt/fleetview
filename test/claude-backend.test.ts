@@ -272,7 +272,7 @@ test('an abort that signals nothing writes nothing into the log', async () => {
   const { b, runDir } = backend({ killImpl: vi.fn(), psImpl: () => null })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   appendFileSync(join(runDir, `${ref.id}.jsonl`), initLine(ref.id))
-  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: false })
+  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: false })
   expect(readFileSync(join(runDir, `${ref.id}.jsonl`), 'utf8')).toBe(initLine(ref.id))
 })
 
@@ -318,28 +318,6 @@ test('a signal refused with EPERM rejects instead of reading as nothing to stop'
   expect(readFileSync(join(runDir, `${ref.id}.jsonl`), 'utf8')).toBe('') // or the row would read stopped while the run goes on
 })
 
-// The leader can exit on the signal while a tool process it started ignores it. What is left is asked
-// of the group, without signalling it, on that stop and on every later one.
-test('a run whose leader is gone still reports the group it left behind', async () => {
-  let leader = true
-  let child = true
-  const killImpl = vi.fn((_pid: number, signal?: any) => {
-    if (signal === 0 && !leader && !child) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
-  })
-  let id = ''
-  const { b } = backend({ killImpl, psImpl: () => (leader ? { startedAt: Date.now(), command: `claude --session-id ${id}` } : null) })
-  id = (await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })).id
-  const first = await b.abort(id, '/repo/alpha')
-  leader = false
-  expect(first.left?.()).toEqual([-4242])
-  const second = await b.abort(id, '/repo/alpha')
-  expect(second).toMatchObject({ aborted: false })
-  expect(second.left?.()).toEqual([-4242])
-  child = false
-  expect(second.left?.()).toEqual([])
-  expect(killImpl.mock.calls.filter((c) => c[1] === 'SIGTERM')).toHaveLength(1)
-})
-
 // The old fallback accepted any claude-or-node born within a minute of the meta, which reopened the
 // recycled-pid group-kill through that window — a right-class process with no session id in its
 // argv is now unverifiable and refused, whatever the clock says.
@@ -347,7 +325,7 @@ test('abort refuses a claude born at the recorded moment when its argv does not 
   const killImpl = vi.fn()
   const { b } = backend({ killImpl, now: () => 1_700_000_000_000, psImpl: () => ({ startedAt: 1_700_000_000_000, command: 'claude' }) })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
-  await expect(b.abort(ref.id, '/repo/alpha')).rejects.toThrow('pid 4242 may be it') // not signalled, not called finished
+  await expect(b.abort(ref.id, '/repo/alpha')).rejects.toThrow('pid 4242 may be its run') // not signalled, not called finished
   expect(killImpl).not.toHaveBeenCalled()
 })
 
@@ -364,7 +342,7 @@ test('abort refuses a pid that was recycled by another process', async () => {
 
 test('abort refuses a pid whose process is not a claude', async () => {
   const killImpl = vi.fn()
-  const { b } = backend({ killImpl, psImpl: () => ({ startedAt: Date.now() + 60_000, command: 'Safari' }) })
+  const { b } = backend({ killImpl, psImpl: () => ({ startedAt: Date.now() + 600_000, command: 'Safari' }) })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: false })
   expect(killImpl).not.toHaveBeenCalled()
@@ -396,7 +374,7 @@ test('abort of a run whose pid is gone is a no-op without ever signalling', asyn
   const killImpl = vi.fn()
   const { b } = backend({ killImpl, psImpl: () => null })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
-  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: false })
+  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: false })
   expect(killImpl).not.toHaveBeenCalled()
 })
 

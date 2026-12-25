@@ -14,7 +14,7 @@ import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { atomicWrite } from '../../paths.ts'
 import { encodeProjectDir, listTranscripts, projectsDir, readTranscriptMessages, TAIL_WINDOW } from './projects.ts'
 import { emptyRunState, emptyTranscriptState, parseStreamChunk, reduceRun, type ClaudeRunState } from './stream.ts'
-import { isLiveRun, maybeRun, psInfo, sameRun, stillThere, STILL_WORKING, unsureRun, type PidInfo } from '../ps.ts'
+import { isLiveRun, maybeRun, psInfo, runProcesses, sameRun, STILL_WORKING, unsureRun, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
 import { assertSessionId } from '../session-id.ts'
@@ -357,7 +357,7 @@ export function createClaudeBackend({
             // well after this run did: ps can truncate or a process can retitle its argv, and a
             // failure line in a live run's log is worse than a row left working.
             if (info === 'unavailable') continue
-            if (sameRun(info, id) || maybeRun(info, meta.startedAt)) continue
+            if (sameRun(info, id) || maybeRun(info, meta.startedAt, 5_000)) continue
             // Process confirmed dead but log still shows working: write a synthetic result once.
             runFolded.set(id, { ...state, status: 'failed' })
             try {
@@ -411,21 +411,17 @@ export function createClaudeBackend({
     abort: async (id) => {
       const meta = freshMeta(id)
       if (!meta?.pid || meta.pid <= 1) return { aborted: false } // -1 would signal everything
-      const group = -meta.pid
-      const left = () => stillThere([group], killImpl)
       // The meta outlives the run by up to KEEP_RUNS_MS, so this pid can be weeks stale and the OS
       // may have handed it to an unrelated process — which the group signal below would kill. A
       // live pid is only trusted when it still looks like this run (sameRun in ps.ts).
       const info = psImpl(meta.pid)
-      // The leader is gone, but a tool process it left behind keeps the group alive. Such a group is
-      // reported and not signalled: it is probably this run's, and a stale id could be another's.
-      if (info === null) return { aborted: false, left }
       if (!sameRun(info, id)) {
         if (maybeRun(info, meta.startedAt)) throw unsureRun(meta.pid)
         return { aborted: false }
       }
+      const left = runProcesses(meta.pid)
       try {
-        killImpl(group, 0) // a signal that would be refused throws here, before anything is recorded
+        killImpl(-meta.pid, 0) // a signal that would be refused throws here, before anything is recorded
         // A SIGTERM'd `claude -p` writes no `result` (verified: exit 143, nothing after init), and the
         // exit listener that writes one lives only in the fleetview that spawned the run. So the stop
         // writes its own terminal line, before the kill so it is the first result and wins over the
@@ -436,7 +432,7 @@ export function createClaudeBackend({
         } catch {
           // the log is gone; the session is unreadable either way
         }
-        killImpl(group, 'SIGTERM')
+        killImpl(-meta.pid, 'SIGTERM')
         return { aborted: true, left }
       } catch (e) {
         // ESRCH: the run already finished. Aborting a finished session is a no-op, not a failure.

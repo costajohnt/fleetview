@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from 'vitest'
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,20 +17,20 @@ import { waitFor } from './helpers.ts'
 const ID = 'c1a0de00-0000-4000-8000-000000000001'
 const tmp = (name: string) => realpathSync(mkdtempSync(join(tmpdir(), `fleetview-rm-live-${name}-`)))
 const prevDataHome = process.env.XDG_DATA_HOME
-const children: ChildProcess[] = []
+const groups: number[] = []
 afterEach(() => {
   if (prevDataHome === undefined) delete process.env.XDG_DATA_HOME
   else process.env.XDG_DATA_HOME = prevDataHome
-  for (const child of children.splice(0)) {
+  for (const group of groups.splice(0)) {
     try {
-      process.kill(-child.pid!, 'SIGKILL')
+      process.kill(-group, 'SIGKILL')
     } catch {} // nothing left of it
   }
 })
 
 // `onTerm` is what the stand-in run does with SIGTERM before it exits, `first` what it does at start.
 // `$LOCK` is copilot's lock file. `argv` is what ps shows for it.
-async function liveRun(onTerm: string, { backend = 'claude', first = '', argv = `${backend} --resume=${ID}` }: { backend?: 'claude' | 'copilot'; first?: string; argv?: string } = {}) {
+async function liveRun(onTerm: string, { backend = 'claude', first = '', argv = `${backend} --resume=${ID}`, gone, unreaped }: { backend?: 'claude' | 'copilot'; first?: string; argv?: string; gone?: boolean; unreaped?: boolean } = {}) {
   process.env.XDG_DATA_HOME = tmp('data')
   const repo = tmp('repo')
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { stdio: 'ignore' })
@@ -46,9 +46,14 @@ async function liveRun(onTerm: string, { backend = 'claude', first = '', argv = 
   writeFileSync(join(session, 'workspace.yaml'), `id: ${ID}\ncwd: ${dir}\n`)
   // SESSION goes by env, not in the script: argv must name the id only where `argv` does.
   // The trailing argument is $0, which puts the session id in the argv ps shows.
-  const child = spawn('bash', ['-c', `LOCK=$SESSION/inuse.$$.lock; trap '${onTerm}; exit 0' TERM; ${first} echo $$ > $LOCK; touch '${ready}'; while :; do sleep 0.05; done`, argv], { cwd: dir, detached: true, stdio: 'ignore', env: { ...process.env, SESSION: session } })
-  children.push(child)
-  await waitFor(() => existsSync(ready))
+  const script = `LOCK=$SESSION/inuse.$$.lock; trap '${onTerm}; exit 0' TERM; ${first} echo $$ > $LOCK; touch '${ready}'; while :; do sleep 0.05; done`
+  // Unreaped: a job with its own process group, under a parent that never waits for it.
+  const args = unreaped ? ['-c', 'set -m; bash -c "$1" "$2" & echo $! > "$SESSION/pid"; exec sleep 30', '_', script, argv] : ['-c', script, argv]
+  const spawned = spawn('bash', args, { cwd: dir, detached: true, stdio: 'ignore', env: { ...process.env, SESSION: session } })
+  groups.push(spawned.pid!)
+  if (gone) await new Promise((resolve) => spawned.once('exit', resolve))
+  else await waitFor(() => existsSync(ready))
+  const child = { pid: unreaped ? Number(readFileSync(join(session, 'pid'), 'utf8')) : spawned.pid! }
 
   const home = tmp('home')
   const runDir = tmp('runs')
@@ -73,7 +78,7 @@ async function liveRun(onTerm: string, { backend = 'claude', first = '', argv = 
   })
   const alive = () => {
     try {
-      process.kill(child.pid!, 0)
+      process.kill(child.pid, 0)
       return true
     } catch {
       return false
@@ -111,7 +116,7 @@ test('rm keeps the row and the worktree of a run it could not stop, and stop sti
   expect(existsSync(h.dir)).toBe(true)
   expect(h.members()).toBe(1)
   expect(h.out).toEqual([])
-  expect(h.errs.at(-1)).toBe(`kept ${ID} and its worktree: its run could not be stopped: kill EPERM`)
+  expect(h.errs.at(-1)).toBe(`kept ${ID} and its worktree: kill EPERM`)
   expect(h.codes).toEqual([1])
 
   await runStop({ command: 'stop', id: ID }, h.deps())
@@ -119,12 +124,39 @@ test('rm keeps the row and the worktree of a run it could not stop, and stop sti
   await waitFor(() => !h.alive())
 })
 
-// The leader exits at once; a tool process it started ignores SIGTERM and is still writing.
-test('rm waits for a child that outlives the run', async () => {
-  const h = await liveRun(':', { first: '(trap "" TERM; sleep 1; echo late > late.txt) &' })
+// Claude Code gives its tools a process group of their own. This one also ignores SIGTERM: the leader
+// exits at once and it writes on.
+const TOOL = `perl -MPOSIX -e '$SIG{TERM} = "IGNORE"; POSIX::setsid(); open F, ">$ENV{SESSION}/tool"; close F; sleep 1; open F, ">late.txt"; close F' & while [ ! -e $SESSION/tool ]; do sleep 0.02; done;`
+test.each(['claude', 'copilot'] as const)('rm waits for a tool in its own session that outlives a %s run', async (backend) => {
+  const h = await liveRun(':', { backend, first: TOOL })
   await runRm({ command: 'rm', id: ID }, h.deps())
   expect(existsSync(join(h.dir, 'late.txt'))).toBe(true)
   expect(h.out[1]).toContain('kept its worktree (uncommitted changes)')
+})
+
+// The run is long over and its pid now names somebody else's process group, whose leader is gone too.
+test('rm neither waits for nor names an unrelated group that has the old id', async () => {
+  const h = await liveRun(':', { first: 'sleep 30 & exit 0;', gone: true })
+  expect(() => process.kill(-h.child.pid, 0)).not.toThrow() // the group is still there
+  await runRm({ command: 'rm', id: ID }, h.deps())
+  expect(h.errs.filter((e) => !e.startsWith('fleetview:'))).toEqual([])
+  expect(h.out).toEqual([`removed ${ID} and its worktree`])
+  expect(() => process.kill(-h.child.pid, 0)).not.toThrow() // and was not signalled
+})
+
+test('rm stops a live run whose arguments contain "<defunct>"', async () => {
+  const h = await liveRun(':', { argv: `claude --resume=${ID} why is it <defunct>` })
+  await runRm({ command: 'rm', id: ID }, h.deps())
+  expect(h.out).toEqual([`stopped ${ID}`, `removed ${ID} and its worktree`])
+  await waitFor(() => !h.alive())
+})
+
+// The fleetview that started the run is hung, so the run stays a zombie after it exits.
+test('rm does not wait for a run that has exited but was never reaped', async () => {
+  const h = await liveRun(':', { unreaped: true })
+  await runRm({ command: 'rm', id: ID }, h.deps())
+  expect(h.alive()).toBe(true) // the pid is still taken
+  expect(h.out).toEqual([`stopped ${ID}`, `removed ${ID} and its worktree`])
 })
 
 // copilot removes its lock before it exits, so a missing lock is not a finished run.
@@ -152,8 +184,8 @@ test('rm keeps the worktree a hand-started copilot runs in, until that copilot i
   expect(h.alive()).toBe(true)
   expect(existsSync(h.dir)).toBe(true)
   expect(h.members()).toBe(1)
-  expect(h.errs.at(-1)).toContain(`end it with kill ${h.child.pid}`)
-  process.kill(h.child.pid!)
+  expect(h.errs.at(-1)).toContain(`pid ${h.child.pid} may be its run; end it if so`)
+  process.kill(h.child.pid)
   await waitFor(() => !h.alive())
   await runRm({ command: 'rm', id: ID }, h.deps())
   expect(h.out).toEqual([`removed ${ID} and its worktree`])

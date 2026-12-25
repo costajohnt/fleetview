@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { createCopilotBackend } from '../src/backends/copilot/index.ts'
 import { endRun, STILL_WORKING } from '../src/backends/ps.ts'
@@ -214,38 +215,56 @@ test('claude attach and prompt read the pid another instance wrote, not the cach
 })
 
 // #337: what has to be true before a run's worktree may go. `left` is what still exists of the run.
-test('endRun signals once and waits until nothing of the run is left', async () => {
-  const left = vi.fn(() => (left.mock.calls.length < 4 ? [-42] : []))
-  const abort = vi.fn(async () => ({ aborted: true, left }))
+test('endRun waits until nothing of the run is left, then asks once more', async () => {
+  const left = vi.fn(() => (left.mock.calls.length < 4 ? [42] : []))
+  const abort = vi.fn(async () => (abort.mock.calls.length === 1 ? { aborted: true, left } : { aborted: false }))
   const onWait = vi.fn()
   expect(await endRun({ abort }, 'x', '/repo', { onWait })).toBe(true)
-  expect(abort).toHaveBeenCalledTimes(1)
+  expect(abort).toHaveBeenCalledTimes(2)
   expect(left).toHaveBeenCalledTimes(4)
   expect(onWait).toHaveBeenCalled()
 })
 
 test('endRun gives up on a run that ignores the stop, naming what is left', async () => {
-  await expect(endRun({ abort: async () => ({ aborted: true, left: () => [-42] }) }, 'x', '/repo', { waitMs: 200 })).rejects.toThrow('kill -9 -- -42')
-  // Nothing was signalled this time, but the group an earlier stop left behind is still there.
-  await expect(endRun({ abort: async () => ({ aborted: false, left: () => [-42] }) }, 'x', '/repo', { waitMs: 200 })).rejects.toThrow('kill -9 -- -42')
+  const ignoring = (pids: number[]) => endRun({ abort: async () => ({ aborted: true, left: () => pids }) }, 'x', '/repo', { waitMs: 0 })
+  await expect(ignoring([42])).rejects.toThrow(/^pid 42 still running$/)
+  await expect(ignoring([42, 43, 44, 45])).rejects.toThrow(/^pid 42, 43 \+2 still running$/)
 })
 
 test('endRun passes on why a run could not be stopped, and says when there was none', async () => {
-  await expect(endRun({ abort: () => Promise.reject(new Error('kill EPERM')) }, 'x', '/repo')).rejects.toThrow('its run could not be stopped: kill EPERM')
+  await expect(endRun({ abort: () => Promise.reject(new Error('kill EPERM')) }, 'x', '/repo')).rejects.toThrow('kill EPERM')
   expect(await endRun({ abort: async () => ({ aborted: false }) }, 'x', '/repo')).toBe(false)
 })
 
-// No usable ps: the pid can't be verified, so it gets one signal, and only its existence is polled.
-test('a stop without ps sends one SIGTERM and records one stop, however long the run takes to exit', async () => {
+// The run it could stop is gone; the other process on the session's lock may still be using the worktree.
+test('endRun reports an unsure process only once the run it signalled is gone', async () => {
+  const stateDir = tmp()
+  mkdirSync(join(stateDir, 'two'))
+  for (const pid of [4000001, 4000002]) writeFileSync(join(stateDir, 'two', `inuse.${pid}.lock`), '')
+  let live = true
+  const killImpl = vi.fn(() => { live = false })
+  const psImpl = (pid: number) => (pid === 4000002 ? { startedAt: 0, command: 'copilot' } : live ? { startedAt: 0, command: 'copilot --resume=two' } : null)
+  const b = createCopilotBackend({ stateDir, logDir: tmp(), killImpl, psImpl })
+  await expect(endRun(b, 'two', '/repo/alpha')).rejects.toThrow('pid 4000002 may be its run')
+  expect(killImpl.mock.calls).toEqual([[4000001, 'SIGTERM']])
+})
+
+// No usable ps: the pid can't be verified, so it gets one signal and only its existence is watched.
+test('a stop without ps sends one SIGTERM, records one stop, and waits for the leader', async () => {
   const runDir = join(tmp(), 'runs')
-  let polls = 0
-  const killImpl = vi.fn((_pid: number, signal?: unknown) => {
-    if (signal === 0 && ++polls > 5) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
-  })
-  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn(() => child(4242)) as any, killImpl, psImpl: () => 'unavailable' as const })
+  const run = spawn('bash', ['-c', "trap 'sleep 0.6; exit 0' TERM; echo ready; while :; do sleep 0.05; done"], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  await new Promise((r) => run.stdout!.once('data', r))
+  const killImpl = vi.fn((pid: number, signal?: NodeJS.Signals | 0) => void process.kill(pid, signal))
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn(() => child(run.pid!)) as any, killImpl })
   const { id } = await b.dispatch({ prompt: 'go', directory: '/repo/alpha' })
-  expect(await endRun(b, id, '/repo/alpha')).toBe(true)
-  expect(killImpl.mock.calls.filter((c) => c[1] === 'SIGTERM')).toEqual([[-4242, 'SIGTERM']])
+  vi.stubEnv('PATH', tmp())
+  try {
+    expect(await endRun(b, id, '/repo/alpha')).toBe(true)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  expect(run.exitCode).toBe(0) // it had exited by the time endRun said so
+  expect(killImpl.mock.calls.filter((c) => c[1] === 'SIGTERM')).toEqual([[-run.pid!, 'SIGTERM']])
   expect(readFileSync(join(runDir, `${id}.jsonl`), 'utf8').match(/aborted/g)).toHaveLength(1)
 })
 

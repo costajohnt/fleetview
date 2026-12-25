@@ -336,10 +336,9 @@ export type Backend = {
 // stream, which is why these are not on Backend (#187): an adapter member nothing calls in
 // production is one that drifts.
 export type ProcessBackend = Omit<Backend, 'abort'> & {
-  // Signals the run once. `aborted: false` means no process of it was there to signal; when one may be
+  // Signals the run once. `aborted: false` means it was not there to signal; when a process may be it
   // but can't be told for sure, or refuses the signal, this throws. `left` answers, each time it is
-  // asked, which of the run's processes still exist (a negative pid is a process group): a signal
-  // sent is not a run that has exited.
+  // asked, which of the run's processes still exist: a signal sent is not a run that has exited.
   abort(id: string, directory: string): Promise<{ aborted: boolean; left?: () => number[] }>
   // idPrefix: only sessions whose id starts with it. A hint for a backend that can skip reading the
   // rest (#235); callers still match ids themselves, so a backend may ignore it.

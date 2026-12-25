@@ -52,8 +52,6 @@ test('psInfo reports a dead pid as null, not unavailable', () => {
   expect(psInfo(2 ** 22 + 7)).toBeNull()
 })
 
-// The abort guard both process-backed backends share: only argv naming the session is accepted as
-// identity; unverifiable ('unavailable') passes, finished (null) and mismatched argv refuse.
 // The parent (sleep, after the exec) never reaps its child, as a hung fleetview would not.
 test('psInfo reports a zombie as dead: it has exited, only its parent has not noticed', async () => {
   const parent = spawn('bash', ['-c', 'sleep 0.2 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
@@ -65,6 +63,18 @@ test('psInfo reports a zombie as dead: it has exited, only its parent has not no
   }
 })
 
+// Claude's argv can hold anything a user typed, and a run read as dead loses its worktree.
+test('psInfo does not take "<defunct>" in the arguments for a zombie', async () => {
+  const child = spawn('bash', ['-c', 'while :; do sleep 0.05; done', 'why is it <defunct>'], { stdio: 'ignore' })
+  try {
+    await waitFor(() => (psInfo(child.pid!) as { command?: string })?.command?.endsWith('<defunct>'))
+  } finally {
+    child.kill('SIGKILL')
+  }
+})
+
+// The abort guard both process-backed backends share: only argv naming the session is accepted as
+// identity; unverifiable ('unavailable') passes, finished (null) and mismatched argv refuse.
 test('sameRun accepts only a live process whose argv carries the id, or an unverifiable ps', () => {
   expect(sameRun({ startedAt: 0, command: 'claude --resume abc-123 -p' }, 'abc-123')).toBe(true)
   expect(sameRun({ startedAt: 0, command: 'claude --resume other-id -p' }, 'abc-123')).toBe(false)

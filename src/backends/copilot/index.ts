@@ -11,7 +11,7 @@ import { copilotNormaliser, normaliseCopilotSessions } from './normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { foldEvents, initialRun, parseJsonlChunk, type CopilotStatus, type RunState } from './events.ts'
 import { listSessions, listSessionsIn, locks, sessionStateDir } from './sessions.ts'
-import { isLiveRun, maybeRun, psInfo, sameRun, stillThere, STILL_WORKING, unsureRun, type PidInfo } from '../ps.ts'
+import { isLiveRun, maybeRun, psInfo, runProcesses, sameRun, STILL_WORKING, unsureRun, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
 import { assertSessionId } from '../session-id.ts'
@@ -183,7 +183,14 @@ export function createCopilotBackend({
       // leaves one behind naming a pid that no longer runs — and a roster trusting the file alone
       // would show that session `working` forever. Signal 0 is the existence probe; EPERM still
       // means "exists", and anything else means the lock is stale.
-      const aliveImpl = (pid: number) => stillThere([pid], killImpl).length > 0
+      const aliveImpl = (pid: number) => {
+        try {
+          killImpl(pid, 0)
+          return true
+        } catch (e) {
+          return (e as NodeJS.ErrnoException)?.code === 'EPERM'
+        }
+      }
 
       // Existing is not enough: after a crash the pid can belong to another program, and the session
       // would read `working` for as long as that one lives. Same identity rule as abort().
@@ -317,59 +324,34 @@ export function createCopilotBackend({
 
     async abort(id) {
       const own = started.get(id)
-      const run: number[] = []
-      const unsure: number[] = []
-      for (const { pid, mtimeMs } of locks(join(stateDir, id))) {
-        const holder = psImpl(pid)
-        if (sameRun(holder, id)) run.push(pid)
-        else if (maybeRun(holder, mtimeMs)) unsure.push(pid)
+      // Ours first, as its whole group (a negative pid), which is what reaches both the node wrapper
+      // and the native binary it execs. Then whoever holds the session's lock: another fleetview's run,
+      // one the user started, or what is left of ours. The lock names the native process, which is not
+      // a group leader — so it is signalled directly, which was verified to end the run and remove the
+      // lock.
+      const candidates = [
+        ...(own ? [{ pid: own.pid, target: -own.pid, mtimeMs: -Infinity }] : []),
+        ...locks(join(stateDir, id)).map((lock) => ({ ...lock, target: lock.pid })),
+      ]
+      let unsure: number | undefined
+      for (const { pid, target, mtimeMs } of candidates) {
+        // Both kinds of pid can outlive their run, and the OS may have handed one to something else
+        // since, so it is only signalled while its argv names this session (sameRun in ps.ts).
+        const info = psImpl(pid)
+        if (sameRun(info, id)) {
+          const left = runProcesses(pid)
+          try {
+            killImpl(target, 'SIGTERM')
+            return { aborted: true, left }
+          } catch (e) {
+            // ESRCH: it exited since the check, a no-op. Anything else (EPERM) is a real failure; the
+            // callers report it, and our pid is kept so that a retry still reaches this run.
+            if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
+          }
+        } else if (maybeRun(info, mtimeMs)) unsure = pid
+        if (target < 0) started.delete(id) // ours is gone, or its pid is another program's now
       }
-      // The pid is kept for as long as this process lives, and ^x on a row that finished hours ago
-      // is how it gets removed — by then the pid may belong to something else, and the group signal
-      // would kill that. So a live process at that pid must still name this session in its argv,
-      // the check the lock path makes; one that does not falls through to the lock.
-      // A pid with no process is still signalled: a process group id is not handed out again while
-      // the group has members, so the signal reaches what is left of this run (the native binary
-      // outliving its wrapper) or nothing at all.
-      const info = own === undefined ? undefined : psImpl(own.pid)
-      // `pid > 0` because psInfo also answers null for a non-positive pid, and -0 would signal our own group.
-      if (own !== undefined && own.pid > 0 && (info === null || sameRun(info as PidInfo, id))) {
-        // Negative pid = the whole group, which is what reaches both the node wrapper and the native
-        // binary it execs. ESRCH here means the run exited between the identity check and the signal
-        // — a no-op, not a failure, and throwing would be the one abort in three backends that can.
-        try {
-          killImpl(-own.pid, 'SIGTERM')
-          // The pid is kept: signalled is not exited, and until it is gone attach() must still refuse.
-          // The next abort that finds nothing there forgets it. The locks' holders are normally in
-          // this group, so they are waited for and not signalled a second time.
-          return { aborted: true, left: () => stillThere([-own.pid, ...run, ...unsure], killImpl) }
-        } catch (e) {
-          // EPERM or anything else is a real failure; the callers report it as one, and the pid is
-          // kept so a retry still reaches this run rather than falling through to the lock.
-          // Only a run that is over falls through: the session may have been resumed elsewhere since.
-          if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
-        }
-      }
-      started.delete(id) // a pid that is gone, or no longer looks like this run, is forgotten
-      // Started by another fleetview run, or by the user directly. The lock names the native process
-      // holding the session, and it is not a group leader — so it is signalled directly, which was
-      // verified to end the run and remove the lock. A lock left behind by a crash names a pid that
-      // is gone — or, worse, recycled — so before trusting it the pid has to still look like this
-      // session's copilot: its argv names this session (a resume always carries `--resume=<id>`,
-      // and the lock's own holder is that resume). Same guard as the claude backend's abort, and
-      // the same reasons — sameRun in ps.ts holds them.
-      const signalled = run.filter((pid) => {
-        try {
-          killImpl(pid, 'SIGTERM')
-          return true
-        } catch (e) {
-          // Same rule as the group signal above: only ESRCH means there was nothing left to stop.
-          if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
-          return false
-        }
-      })
-      if (signalled.length) return { aborted: true, left: () => stillThere([...signalled, ...unsure], killImpl) }
-      if (unsure.length) throw unsureRun(unsure[0])
+      if (unsure !== undefined) throw unsureRun(unsure)
       return { aborted: false }
     },
 
