@@ -1726,7 +1726,8 @@ test('peek opens before git names the branch, then shows the merge-back command'
     }),
   )
   await waitFor(() => lastFrame().includes('claude work'))
-  await pressUntil(stdin, ' ', () => lastFrame().includes('reply'))
+  stdin.write(' ') // once: a second press closes peek
+  await waitFor(() => lastFrame().includes('reply'))
   expect(lastFrame()).not.toContain('merge back')
   branch.resolve('fleetview/claude-work')
   await waitFor(() => lastFrame().includes('merge back: git -C'))
@@ -1818,7 +1819,8 @@ test('peek never shows one session the merge-back command of another', async () 
   const { stdin, lastFrame } = instance
   // The peek panel's own title is what says whose panel a frame is.
   await waitFor(() => lastFrame().includes('work 0') && lastFrame().includes('work 1'))
-  await pressUntil(stdin, ' ', () => asked.length === 1)
+  stdin.write(' ') // once: a second press closes peek
+  await waitFor(() => asked.length === 1)
   branches[0].resolve('fleetview/one')
   await waitFor(() => lastFrame().includes("merge 'fleetview/one'"))
   const from = instance.frames.length
