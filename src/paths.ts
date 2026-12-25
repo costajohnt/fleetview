@@ -2,7 +2,7 @@
 // claude run meta): how a file is written, read back, set aside when damaged, and locked. Extracted
 // from the copies each carried — a fix to how fleetview handles a state file must land once.
 import { randomUUID } from 'node:crypto'
-import { openSync, writeSync, fsyncSync, closeSync, mkdirSync, chmodSync, fchmodSync, renameSync, readFileSync, statSync, linkSync, unlinkSync, constants } from 'node:fs'
+import { openSync, writeFileSync, writeSync, fsyncSync, closeSync, mkdirSync, chmodSync, fchmodSync, renameSync, readFileSync, statSync, linkSync, unlinkSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -72,7 +72,7 @@ export function atomicWrite(file: string, data: string) {
   // disk. mode 0o600 for the same perms-on-every-write reason as the rename below.
   const fd = openSync(tmp, 'w', 0o600)
   try {
-    writeSync(fd, data)
+    writeFileSync(fd, data)
     fsyncSync(fd)
   } finally {
     closeSync(fd)

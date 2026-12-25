@@ -178,7 +178,17 @@ const git = (dir: string, args: string[], run = execFileSync, configDirs = [dir]
 // A submodule is a repository of its own whose config fleetview never read, so its filters and
 // fsmonitor are not overridden. `status` is told never to enter one, and a worktree holding any is
 // never removed: neither here nor through opencode's DELETE, which forces.
-const hasSubmodules = (dir: string) => existsSync(join(dir, '.gitmodules'))
+// `.gitmodules` alone is not sufficient: `git add <dir>` where <dir> is a repository stages a
+// gitlink (mode 160000) without creating `.gitmodules`. Checking `ls-files -s` for 160000 entries
+// catches embedded repos the file-presence check misses.
+const hasSubmodules = (dir: string, run = execFileSync) => {
+  if (existsSync(join(dir, '.gitmodules'))) return true
+  try {
+    return git(dir, ['ls-files', '-s'], run).split('\n').some((line) => line.startsWith('160000 '))
+  } catch {
+    return false
+  }
+}
 
 // Worktrees for the process-backed CLIs, made locally because there is no server to ask. Same shape
 // as opencode's: <data>/fleetview/worktree/<repo>-<hash>/<name> on a branch `fleetview/<name>`, where
@@ -219,7 +229,7 @@ export function createLocalWorktree(repo: string, prompt: string, root = localWo
 // session checked out by name is never touched. A branch -d refusal is not an error: the worktree
 // is gone and the branch, which createLocalWorktree steers around, still holds the commits.
 export function removeLocalWorktree(dir: string, repo: string, run = execFileSync) {
-  if (hasSubmodules(dir)) throw new Error(`${dir} contains submodules; fleetview leaves it for you to remove`)
+  if (hasSubmodules(dir, run)) throw new Error(`${dir} contains submodules; fleetview leaves it for you to remove`)
   const branch = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], run)
   git(repo, ['worktree', 'remove', dir], run, [repo, dir])
   if (branch.startsWith(LOCAL_BRANCH_PREFIX)) deleteMergedBranch(repo, branch, run)
@@ -325,7 +335,7 @@ export async function putOnOpencodeBranch(dir: string, removeWorktree: () => Pro
 // repository — measuring against the parent instead asks the question that actually matters, which
 // is whether deleting this branch would lose work that exists nowhere else.
 export function worktreeSafety(dir: string, parentDir: string | null | undefined, run = execFileSync) {
-  if (hasSubmodules(dir)) return { removable: false, dirty: false, unpushed: true, reason: 'contains submodules' }
+  if (hasSubmodules(dir, run)) return { removable: false, dirty: false, unpushed: true, reason: 'contains submodules' }
   try {
     const dirty = git(dir, ['status', '--porcelain', '--ignore-submodules=all'], run).length > 0
     let base

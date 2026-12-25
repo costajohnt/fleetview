@@ -435,6 +435,32 @@ test('a worktree with a submodule is kept, by worktreeSafety and by removeLocalW
   expect(existsSync(wt)).toBe(true)
 })
 
+// #356: `git add <dir>` where <dir> is a git repository stages a gitlink (mode 160000) in the
+// index without creating `.gitmodules`. The `.gitmodules` check alone passes such a worktree as
+// safe; the `ls-files -s` check catches the gitlink entry and refuses.
+test('a worktree with an embedded repo staged as a gitlink (no .gitmodules) is kept', () => {
+  const inner = makeRepo()
+  const outer = makeRepo()
+  const wt = makeWorktree(outer, 'embedded')
+  // Add inner repo as a plain directory inside the worktree, then stage it.
+  // git treats it as a gitlink (mode 160000) and does not create .gitmodules.
+  const nestedDir = join(wt, 'inner')
+  mkdirSync(nestedDir)
+  execFileSync('git', ['-C', nestedDir, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'config', 'user.email', 't@t'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'config', 'user.name', 't'], { stdio: 'ignore' })
+  writeFileSync(join(nestedDir, 'x.txt'), 'x\n')
+  execFileSync('git', ['-C', nestedDir, 'add', '-A'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'commit', '-qm', 'init'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', wt, 'add', 'inner'], { stdio: 'ignore' })
+  expect(existsSync(join(wt, '.gitmodules'))).toBe(false) // no .gitmodules — the old check would miss this
+  const lsOut = execFileSync('git', ['-C', wt, 'ls-files', '-s', 'inner'], { encoding: 'utf8' }).trim()
+  expect(lsOut.startsWith('160000 ')).toBe(true) // gitlink entry confirms an embedded repo
+  expect(worktreeSafety(wt, outer.dir)).toMatchObject({ removable: false, reason: 'contains submodules' })
+  expect(() => removeLocalWorktree(wt, outer.dir)).toThrow(/submodules/)
+  expect(existsSync(wt)).toBe(true)
+})
+
 // --- #113.4: the merge-back command line ---
 
 test('mergeBackCommand names the parent repository and the session branch', () => {
