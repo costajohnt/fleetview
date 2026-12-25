@@ -2,10 +2,12 @@
 import { test, expect, vi, afterEach } from 'vitest'
 import React from 'react'
 import { render as inkRender } from 'ink-testing-library'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { App } from '../src/app.ts'
+import { createLocalWorktree } from '../src/worktree.ts'
 import { createBackends, fallbackBackend, NO_AGENT_CLI, onPath } from '../src/backends/index.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
@@ -193,4 +195,26 @@ test('the seen save names claude as the lister, and never opencode, even after a
   const [snapshot, listed] = persistSeen.mock.calls.at(-1)!
   expect(listed).toEqual(['claude:/x/alpha'])
   expect(snapshot['/x/alpha:c1'].origin).toBe('claude')
+})
+
+// ^o on a worktree whose membership is gone: no member and no project record names its repository.
+test('^o in a fleetview-made worktree records the repository the worktree itself names', async () => {
+  vi.stubEnv('XDG_DATA_HOME', realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-o-data-'))))
+  try {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-o-repo-')))
+    const g = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'ignore' })
+    g('init', '-q', '-b', 'main')
+    g('commit', '-q', '--allow-empty', '-m', 'init')
+    const wt = createLocalWorktree(repo, 'fix it')
+    const persistRoster = vi.fn()
+    const { stdin, lastFrame } = mount({ cwd: wt, roster: { groupBy: 'state', sessions: [], collapsed: [] }, persistRoster })
+    await waitFor(() => lastFrame().includes('awaiting input'))
+    stdin.write('\x02') // browse
+    await waitFor(() => lastFrame().includes('claude work'))
+    stdin.write('\x0f')
+    await waitFor(() => persistRoster.mock.calls.length > 0)
+    expect(persistRoster.mock.calls[0][0].sessions).toEqual([expect.objectContaining({ worktree: wt, id: 'c1', backend: 'claude', repo })])
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })

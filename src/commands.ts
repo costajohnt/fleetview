@@ -341,7 +341,7 @@ export async function runAdd(args: ParsedArgs, deps: RunAddDeps) {
   // already present changes nothing and writes nothing, so two `add`s of the same id make one row.
   // The backend is recorded the way App records it: only when it is not opencode. So is `repo`, for a
   // worktree fleetview made: opencode never lists it, so only the membership names its repository.
-  const repo = !found.opencode && isLocalWorktree(found.worktree) ? localWorktreeRepo(found.worktree) : undefined
+  const repo = found.opencode ? undefined : localWorktreeRepo(found.worktree)
   const member = { worktree: found.worktree, id: found.id, addedAt: now(), ...(found.backend === DEFAULT_BACKEND ? {} : { backend: found.backend }), ...(repo ? { repo } : {}) }
   const added = commitRosterOps(d.rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   d.log(added ? `added ${found.id}` : `${found.id} is already on the roster`)

@@ -29,7 +29,7 @@ import { fleetRows } from './fleet-rows.ts'
 import { useStopDelete, type StopArm } from './use-stop-delete.ts'
 import { pickTarget, repoChoices, defaultProjectFromEnv } from './dispatch-target.ts'
 import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
-import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
+import { isSandbox, localWorktreeRepo, worktreeSafety, mergeBackCommand } from './worktree.ts'
 import { fetchPullRequests, branchOf } from './pull-requests.ts'
 import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
@@ -1038,7 +1038,8 @@ export function App({
     view,
     setView,
     allMembers,
-    repoOf,
+    // A worktree whose membership is gone names its own repository.
+    repoOf: (dir) => (repoOf(dir) === dir ? localWorktreeRepo(dir) ?? dir : repoOf(dir)),
     setSelectedKey,
     updateRoster,
     capabilitiesOf,
