@@ -1027,6 +1027,7 @@ export function App({
     view,
     setView,
     allMembers,
+    repoOf,
     setSelectedKey,
     updateRoster,
     capabilitiesOf,
