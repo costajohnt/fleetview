@@ -184,7 +184,7 @@ export function createClaudeBackend({
 
     // Claude Code's own transcripts, not fleetview's run dir: a session fleetview dispatched writes
     // one too, so reading both would mean deduplicating two views of the same session for no gain.
-    listSessions: async (directory, idPrefix) => listTranscripts(directory, { home, idPrefix }),
+    listSessionsIn: async (directories, idPrefix) => new Map(directories.map((d) => [d, listTranscripts(d, { home, idPrefix })])),
 
     // #233: peek and `fleetview logs` read the same transcript, mapped to opencode's message shape.
     listMessages: (id, directory) => readTranscriptMessages(id, directory, { home }),

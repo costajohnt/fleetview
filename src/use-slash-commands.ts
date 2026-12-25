@@ -74,7 +74,10 @@ export function useSlashCommands({
           // opencode's, so an untagged fork from any other adapter would be routed to opencode.
           const external = backend.name !== DEFAULT_BACKEND
           const relist = backend.listServerSessions
-          if (external) store.noteOrigin(row.projectKey, forked.id, backend.name)
+          if (external) {
+            store.noteOrigin(row.projectKey, forked.id, backend.name)
+            store.setProvisionalTitle(row.projectKey, forked.id, args ?? '') // makes the row; nothing relists it here
+          }
           updateRoster((prev) =>
             withMember(prev, row.projectKey, forked.id, { ...(args ? { prompt: args.slice(0, 2000) } : {}), ...(external ? { backend: backend.name } : {}) }),
           )

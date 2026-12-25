@@ -2,11 +2,14 @@ import { test, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listSessions, listSessionsIn, parseWorkspace, runningPid } from '../src/backends/copilot/sessions.ts'
+import { parseWorkspace, runningPid, scanSessions, sessionsIn } from '../src/backends/copilot/sessions.ts'
 
 const workspaceFixture = readFileSync(join(import.meta.dirname, 'fixtures', 'copilot-workspace.yaml'), 'utf8')
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'fleetview-copilot-'))
+
+const listSessionsIn = (dirs: string[], stateDir: string) => sessionsIn(scanSessions(stateDir), dirs)
+const listSessions = (dir: string, stateDir: string) => listSessionsIn([dir], stateDir).get(dir)!
 
 // One session directory the way copilot lays it out: workspace.yaml plus, while a process holds it,
 // an inuse.<pid>.lock.
@@ -34,7 +37,6 @@ test('one scan fans the sessions out to every asked directory, keyed as asked (#
   expect(byDir.get(a)?.every((s) => s.directory === a)).toBe(true)
   expect(byDir.get(b)?.map((s) => s.id)).toEqual(['s-b'])
   expect(byDir.get('/nowhere')).toEqual([])
-  expect(listSessions(a, stateDir)).toEqual(byDir.get(a))
   expect(listSessionsIn([a], join(stateDir, 'missing')).get(a)).toEqual([])
 })
 

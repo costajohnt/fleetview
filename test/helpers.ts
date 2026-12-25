@@ -48,3 +48,7 @@ export const showCaret = (frame: string | undefined) =>
 const stateDir = mkdtempSync(join(tmpdir(), 'fleetview-test-'))
 export const SERVER_FILE = join(stateDir, 's.json')
 export const ROSTER_FILE = join(stateDir, 'roster.json')
+
+// A fake process backend's listSessionsIn, answered one directory at a time by `list`.
+export const listIn = (list: (dir: string) => unknown) => async (dirs: string[]) =>
+  new Map(await Promise.all(dirs.map(async (d) => [d, await list(d)] as [string, any])))

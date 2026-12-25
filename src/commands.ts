@@ -18,7 +18,7 @@ import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
 import { severalQuestions } from './ui/peek.ts'
-import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
+import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, localWorktreeRepo, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
 import { CONTROL, stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
@@ -362,8 +362,10 @@ export async function runAdd(args: ParsedArgs, deps: RunAddDeps) {
   if (!found) return
   // #106: the already-on-the-roster check and the append are one locked add op — an add of a member
   // already present changes nothing and writes nothing, so two `add`s of the same id make one row.
-  // The backend is recorded the way App records it: only when it is not opencode.
-  const member = { worktree: found.worktree, id: found.id, addedAt: now(), ...(found.backend === DEFAULT_BACKEND ? {} : { backend: found.backend }) }
+  // The backend is recorded the way App records it: only when it is not opencode. So is `repo`, for a
+  // worktree fleetview made: opencode never lists it, so only the membership names its repository.
+  const repo = found.opencode ? undefined : localWorktreeRepo(found.worktree)
+  const member = { worktree: found.worktree, id: found.id, addedAt: now(), ...(found.backend === DEFAULT_BACKEND ? {} : { backend: found.backend }), ...(repo ? { repo } : {}) }
   const added = commitRosterOps(d.rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   d.log(added ? `added ${found.id}` : `${found.id} is already on the roster`)
 }
@@ -693,7 +695,7 @@ async function opencodeDirectories(client: Pick<RosterClient, 'listProjects'>, m
   return allProjectDirectories([...((await client.listProjects()) ?? []), ...rows])
 }
 
-// Where claude and copilot are asked for sessions. Both adapters list per directory (Claude Code
+// Where claude and copilot are asked for sessions. Both adapters are asked by directory (Claude Code
 // files transcripts by cwd, copilot records the cwd of each session), so this is the set fleetview
 // already knows: opencode's project directories, the roster's worktrees, and the directory the
 // command runs in (or --cwd).
@@ -730,25 +732,31 @@ async function seedOpencode(
   await Promise.all(projects.map((p, i) => seedDirectory(store, client, p.worktree, { mark, statusOf, listed: lists[i] ?? undefined })))
 }
 
-// The roster's discovery for a process-backed backend (use-discovery's streamBackend), run once per
-// directory: one pass of the adapter's events() for run state, then its listing for titles and
-// times. Both adapters read every session synchronously when subscribed (claude's poll loop does its
+// The roster's discovery for a process-backed backend (use-discovery's streamBackendIn), run
+// once: one pass of the adapter's events() per directory for run state, then its listing for titles
+// and times. Both adapters read every session synchronously when subscribed (claude's poll loop does its
 // first pass before it first sleeps, copilot ticks once up front), so stopping straight away keeps
-// exactly that pass.
+// exactly that pass. The listing goes in first and again after, for the reasons use-discovery's
+// streamBackendIn gives.
 async function seedProcessBackends(store: SessionStore, backends: Backends, dirs: string[], seen: SeenMap) {
   await Promise.all(
-    Object.entries(backends).flatMap(([name, backend]) =>
-      dirs.map(async (dir) => {
-        try {
-          const sub = streamProcessBackend(store, name, backend, dir)
-          sub.stop()
-          await sub.done
-          applyProcessListing(store, name, dir, backend.normaliseSessions(await backend.listSessions(dir)), seen)
-        } catch {
-          // A CLI that isn't installed, or a state directory that doesn't exist: no sessions here.
-        }
-      }),
-    ),
+    Object.entries(backends).map(async ([name, backend]) => {
+      try {
+        const byDir = await backend.listSessionsIn(dirs).catch(() => new Map<string, ListedSession[]>())
+        const apply = () => dirs.forEach((dir) => applyProcessListing(store, name, dir, backend.normaliseSessions(byDir.get(dir)), seen))
+        apply()
+        await Promise.all(
+          dirs.map((dir) => {
+            const sub = streamProcessBackend(store, name, backend, dir)
+            sub.stop()
+            return sub.done
+          }),
+        )
+        apply()
+      } catch {
+        // A CLI that isn't installed, or a state directory that doesn't exist: no sessions here.
+      }
+    }),
   )
 }
 
@@ -893,13 +901,10 @@ async function findSession<C extends Pick<RosterClient, 'listProjects' | 'listSe
   if (Object.keys(backends).length) {
     const dirs = processDirs(projects, members.map((m) => m.worktree), deps.cwd)
     await Promise.all(
-      Object.entries(backends).flatMap(([name, backend]) =>
-        dirs.map(async (dir) => {
-          for (const s of await backend.listSessions(dir, want).catch(() => [])) {
-            if (s.id === want || s.id.startsWith(want)) matches.push({ backend: name, id: s.id, worktree: dir })
-          }
-        }),
-      ),
+      Object.entries(backends).map(async ([name, backend]) => {
+        const byDir = await backend.listSessionsIn(dirs, want).catch(() => new Map<string, ListedSession[]>())
+        for (const [dir, list] of byDir) for (const s of list) if (s.id.startsWith(want)) matches.push({ backend: name, id: s.id, worktree: dir })
+      }),
     )
   }
   // A whole id the user typed is never ambiguous, even when it happens to also prefix a longer one.
@@ -1097,7 +1102,7 @@ export async function runStop(args: ParsedArgs, deps: SessionCommandDeps) {
         // turn writes its abort error (bumping it) after the abort call returns.
         // ponytail: stamped STOP_SETTLE_MS ahead to outlast that bump, so a new run inside that window
         // still reads stopped until it does something more; wait for idle and read time.updated if not.
-        d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true } })
+        d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true, ...(found.opencode ? {} : { origin: found.backend }) } })
       })
     } catch (e) {
       d.error(`couldn't record the stop in ${file}, so ls may show ${found.id} as done: ${reason(e)}`)

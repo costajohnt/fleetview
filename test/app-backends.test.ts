@@ -1,8 +1,8 @@
 import React from 'react'
-import { test, expect, vi, afterEach } from 'vitest'
-import { tick, typeText, waitFor } from './helpers.ts'
+import { test, expect, vi, afterEach, onTestFinished } from 'vitest'
+import { listIn, tick, typeText, waitFor } from './helpers.ts'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createLocalWorktree, gitKindOf, localWorktreeRoot } from '../src/worktree.ts'
@@ -13,6 +13,7 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
 import { copilotNormaliser, normaliseCopilotSessions } from '../src/backends/copilot/normalise.ts'
+import { STILL_WORKING } from '../src/backends/ps.ts'
 import { headerRows } from '../src/ui/header.ts'
 import { deferred, isolatingDeps, makeDeps, pressUntil, project, render, sectionBody, server, withVocab } from './app-helpers.ts'
 
@@ -32,11 +33,13 @@ const openPr = (number: any) => ({ number, url: `https://github.com/o/r/pull/${n
 // would, without a process, a log file or a timer.
 function fakeBackend(name: string, capabilities: any = {}, sessions: any[] = []) {
   const captured: any = { handlers: null, stop: vi.fn() }
+  const listSessions = vi.fn(async (_dir: string) => sessions)
   return {
     name,
     capabilities: { rename: false, delete: false, ...capabilities },
     captured,
-    listSessions: vi.fn(async () => sessions),
+    listSessions,
+    listSessionsIn: listIn(listSessions),
     dispatch: vi.fn(async ({ directory }: any) => ({ id: `${name}-9`, directory })),
     prompt: vi.fn(async () => ({})),
     events: vi.fn((_target: any, handlers: any) => {
@@ -77,8 +80,7 @@ afterEach(() => {
   if (prevDataHome === undefined) delete process.env.XDG_DATA_HOME
   else process.env.XDG_DATA_HOME = prevDataHome
 })
-const localRepoDeps = () => {
-  const repo = mkdtempSync(join(tmpdir(), 'fleetview-app-repo-'))
+const localRepoDeps = (repo = mkdtempSync(join(tmpdir(), 'fleetview-app-repo-'))) => {
   const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
   g('init', '-q', '-b', 'main')
   g('config', 'user.email', 't@t')
@@ -398,7 +400,7 @@ test('a session on a branch with an open pull request carries it into the view',
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl,
-      branchOfImpl: () => 'opencode/fix',
+      branchOfImpl: async () => 'opencode/fix',
     }),
   )
   // No #N on rows and no count in the header — peek is where the decoration surfaces.
@@ -430,7 +432,7 @@ test('a matching branch name in another repository does not lend its pull reques
       ...deps,
       onAction: vi.fn(),
       // Both repositories sit on the same branch name; only alpha has a pull request on it.
-      branchOfImpl: () => 'dependabot/github_actions/actions/checkout-7',
+      branchOfImpl: async () => 'dependabot/github_actions/actions/checkout-7',
       fetchPullRequestsImpl: async (dir: any) =>
         dir === '/x/alpha'
           ? {
@@ -466,7 +468,7 @@ test('peeking a session with an open pull request shows it in the peek panel', a
         prs: [{ number: 77, url: 'https://github.com/o/r/pull/77', state: 'OPEN', isDraft: false, headRefName: 'opencode/fix', statusCheckRollup: [], reviewDecision: '' }],
         reason: null,
       }),
-      branchOfImpl: () => 'opencode/fix',
+      branchOfImpl: async () => 'opencode/fix',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -482,7 +484,7 @@ test('gh being unavailable leaves the roster exactly as it was', async () => {
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl: async () => ({ prs: [], reason: 'gh is not installed' }),
-      branchOfImpl: () => 'opencode/fix',
+      branchOfImpl: async () => 'opencode/fix',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -499,7 +501,7 @@ test('an open pull request adds no group and no count — the row sits with its 
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl: async () => ({ prs: [openPr(5)], reason: null }),
-      branchOfImpl: () => 'opencode/x',
+      branchOfImpl: async () => 'opencode/x',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -518,7 +520,7 @@ test('a waiting session with an open pull request stays under needs input — no
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl: async () => ({ prs: [openPr(5)], reason: null }),
-      branchOfImpl: () => 'opencode/x',
+      branchOfImpl: async () => 'opencode/x',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -1603,4 +1605,237 @@ test('^x^x keeps a local worktree another session still runs in', async () => {
   await waitFor(() => lastFrame().includes('sibling work') && !lastFrame().includes('claude work'))
   await tick()
   expect(existsSync(wt)).toBe(true)
+})
+
+// The sibling has no row at all: its CLI has not written it, and it is too new to be judged gone.
+test('^x^x keeps a local worktree another member was just dispatched into, before its CLI lists it', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root)
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      roster: { groupBy: 'state', sessions: [...members, { worktree: wt, id: 'c2', addedAt: Date.now(), backend: 'claude', repo, prompt: 'just sent' }], collapsed: [] },
+      backends: { opencode: opencodeStub(deps), claude } as any,
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  expect(lastFrame()).not.toContain('just sent')
+  stdin.write('\x18')
+  await waitFor(() => claude.abort.mock.calls.length > 0)
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept the worktree — 1 other session still uses it'))
+  expect(existsSync(wt)).toBe(true)
+})
+
+// A ghost's membership is the only way back to the worktree fleetview made for it.
+const ghostIn = async (over: { member?: Record<string, unknown>; attach?: () => never } = {}) => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root, [])
+  if (over.attach) claude.attach = over.attach
+  const ghost = { worktree: wt, id: 'dead', addedAt: 1, backend: 'claude', repo, prompt: 'dead work', ...over.member }
+  const view = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: [...members, ghost], collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } as any }),
+  )
+  await waitFor(() => view.lastFrame().includes('∙ dead work'))
+  return { ...view, wt, repo }
+}
+
+test.each([['its repository recorded', {}], ['no repository recorded', { repo: undefined }]])('^x on a gone claude member with %s takes its clean worktree with it', async (_, member) => {
+  const { stdin, lastFrame, wt, repo } = await ghostIn({ member })
+  stdin.write('\x18')
+  await waitFor(() => !lastFrame().includes('∙ dead work'))
+  await waitFor(() => !existsSync(wt))
+  expect(gitOut(repo, 'branch', '--list', 'fleetview/*')).toBe('')
+})
+
+test('^x on a gone claude member keeps a worktree holding work, and says why', async () => {
+  const { stdin, lastFrame, wt } = await ghostIn()
+  writeFileSync(join(wt, 'a.txt'), 'edited by the agent\n')
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept the worktree — uncommitted changes'))
+  expect(lastFrame()).not.toContain('∙ dead work')
+  expect(existsSync(join(wt, 'a.txt'))).toBe(true)
+})
+
+// "gone" only means its CLI does not list it.
+test('^x on a gone claude member whose run is still alive keeps the row and the worktree', async () => {
+  const { stdin, lastFrame, wt } = await ghostIn({ attach: () => { throw new Error(STILL_WORKING) } })
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('and its worktree: its run is still going'))
+  expect(lastFrame()).toContain('∙ dead work')
+  expect(existsSync(wt)).toBe(true)
+})
+
+test('^x on a member of a backend fleetview lacks drops the row and keeps its worktree', async () => {
+  const { stdin, lastFrame, wt } = await ghostIn({ member: { backend: 'nosuch' } })
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept the worktree — no nosuch backend'))
+  expect(lastFrame()).not.toContain('∙ dead work')
+  expect(existsSync(wt)).toBe(true)
+})
+
+test('^x^x on a group of gone members sharing a worktree takes the worktree with the last one', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude } = await localMember(repo, root, [])
+  const sessions = ['d1', 'd2'].map((id) => ({ worktree: wt, id, addedAt: 1, backend: 'claude', repo, prompt: `dead ${id}` }))
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } as any }),
+  )
+  await waitFor(() => lastFrame().includes('∙ dead d1') && lastFrame().includes('∙ dead d2'))
+  await pressUntil(stdin, '\x1B[A', () => lastFrame().includes('▾ expanded')) // the group header
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete 2 sessions'))
+  stdin.write('\x18')
+  await waitFor(() => !existsSync(wt))
+  expect(lastFrame()).not.toContain('kept the worktree')
+})
+
+// #340: `fleetview add`, or a dispatch that wasn't isolated, from another process. Nothing in this
+// roster had asked for claude, so nothing listed it and the live session drew as gone.
+test('a claude member another process adds is listed by claude', async () => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude')
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) => (dir === '/x/elsewhere' ? [{ ...claudeRow(), directory: dir }] : []))
+  let disk: any = null
+  deps.persistRoster = Object.assign(vi.fn(), { reload: () => disk })
+  const { lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 20, backends: { opencode: opencodeStub(deps), claude } as any }),
+  )
+  await waitFor(() => lastFrame().includes('fix tests'))
+  expect(claude.listSessions).not.toHaveBeenCalled()
+  disk = { ...deps.roster, sessions: [...deps.roster.sessions, { worktree: '/x/elsewhere', id: 'c1', addedAt: 2, backend: 'claude' }] }
+  await waitFor(() => lastFrame().includes('claude work'))
+})
+
+// #344: the branch lookup no longer blocks the render, so the merge-back line follows the panel in.
+test('peek opens before git names the branch, then shows the merge-back command', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root)
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'work'])
+  deps.roster = { groupBy: 'state', sessions: members }
+  const branch = deferred() as any
+  const { lastFrame, stdin } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), claude } as any,
+      fetchPullRequestsImpl: async () => ({ prs: [], reason: null }),
+      branchOfImpl: () => branch.promise,
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  stdin.write(' ') // once: a second press closes peek
+  await waitFor(() => lastFrame().includes('reply'))
+  expect(lastFrame()).not.toContain('merge back')
+  branch.resolve('fleetview/claude-work')
+  await waitFor(() => lastFrame().includes('merge back: git -C'))
+})
+
+// #342: the worktree is in no project record, and without opencode there are no project records.
+test.each([['with', true], ['without', false]])('a claude session in a fleetview-made worktree gets its pull request label, %s opencode', async (_, withOpencode) => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude')
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) => (dir === '/data/wt' ? [{ ...claudeRow(), directory: dir }] : []))
+  deps.roster = { groupBy: 'state', sessions: [{ worktree: '/data/wt', id: 'c1', addedAt: 1, backend: 'claude', repo: '/x/alpha' }] }
+  const fetched: string[] = []
+  const { lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      cwd: '/x/alpha',
+      backends: { ...(withOpencode ? { opencode: opencodeStub(deps) } : {}), claude } as any,
+      initialBackend: withOpencode ? 'opencode' : 'claude',
+      fetchPullRequestsImpl: async (dir: string) => {
+        fetched.push(dir)
+        return { prs: [openPr(77)], reason: null }
+      },
+      branchOfImpl: async (dir: string) => (dir === '/data/wt' ? 'opencode/x' : 'main'),
+    }),
+  )
+  await waitFor(() => lastFrame().split('\n').some((l) => l.includes('claude work') && l.includes('#77')))
+  expect(fetched).toEqual(['/x/alpha']) // the repository once, never its worktree
+})
+
+// A member whose session its own backend no longer lists, or whose backend fleetview doesn't have, was
+// drawn as a live idle row that nothing could ever call gone. Present at launch, or synced in later.
+test.each([['at launch', false], ['from another process', true]])('dead claude members %s become gone, a live one never does', async (_, synced) => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude')
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) => {
+    await tick() // slow enough for App to render the member before its listing lands
+    return dir === '/x/alpha' ? [claudeRow('c1', 'live one')] : []
+  })
+  const member = (id: string, over = {}) => ({ worktree: '/x/alpha', id, addedAt: 1, backend: 'claude', prompt: `prompt ${id}`, ...over })
+  const members = [
+    member('c1'),
+    member('dead'),
+    member('bogus', { backend: 'nosuch' }),
+    member('new', { addedAt: Date.now() }), // dispatched a moment ago: claude has yet to write it
+  ]
+  const full = { ...deps.roster, sessions: [...deps.roster.sessions, ...members] }
+  let disk: any = null
+  if (synced) deps.persistRoster = Object.assign(vi.fn(), { reload: () => disk })
+  else deps.roster = full
+  const instance: any = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 20, backends: { opencode: opencodeStub(deps), claude } as any, initialBackend: 'claude' }),
+  )
+  await waitFor(() => instance.lastFrame().includes('fix tests'))
+  const polls = claude.listSessions.mock.calls.length
+  await waitFor(() => claude.listSessions.mock.calls.length > polls + 1) // claude has listed /x/alpha
+  disk = full
+  await waitFor(() => ['∙ prompt dead', '∙ prompt bogus', 'live one'].every((t) => instance.lastFrame().includes(t)))
+  const all = instance.frames.join('\n')
+  expect(all).not.toContain('prompt c1') // a ghost shows its prompt; the live row never did
+  expect(all).not.toContain('prompt new')
+})
+
+// The line is drawn for the session it was worked out for, and only that one.
+test('peek never shows one session the merge-back command of another', async () => {
+  // Not under tmpdir(): macOS's is so long that the one-row line is cut before the branch name.
+  const { deps, repo, root } = localRepoDeps(mkdtempSync('/tmp/fv-'))
+  onTestFinished(() => rmSync(repo, { recursive: true, force: true }))
+  const claude = fakeBackend('claude')
+  const wts = ['one', 'two'].map((name) => {
+    const wt = createLocalWorktree(repo, name, root)
+    execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', name])
+    return wt
+  })
+  const now = Date.now()
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) =>
+    wts.includes(dir) ? [{ id: `c${wts.indexOf(dir)}`, title: `work ${wts.indexOf(dir)}`, directory: dir, updatedAt: now - wts.indexOf(dir) * 1000 }] : [])
+  deps.roster = { groupBy: 'state', sessions: wts.map((worktree, i) => ({ worktree, id: `c${i}`, addedAt: 1, backend: 'claude', repo })) }
+  const branches = [deferred(), deferred(), deferred()] as any[]
+  const asked: string[] = []
+  const instance: any = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      prPollMs: 1e9,
+      backends: { opencode: opencodeStub(deps), claude } as any,
+      fetchPullRequestsImpl: () => new Promise<never>(() => {}), // so only peek asks for a branch
+      branchOfImpl: (dir: string) => branches[asked.push(dir) - 1].promise,
+    }),
+  )
+  const { stdin, lastFrame } = instance
+  // The peek panel's own title is what says whose panel a frame is.
+  await waitFor(() => lastFrame().includes('work 0') && lastFrame().includes('work 1'))
+  stdin.write(' ') // once: a second press closes peek
+  await waitFor(() => asked.length === 1)
+  branches[0].resolve('fleetview/one')
+  await waitFor(() => lastFrame().includes("merge 'fleetview/one'"))
+  const from = instance.frames.length
+  stdin.write('\x1B[B')
+  await waitFor(() => asked.length === 2)
+  await tick()
+  expect(instance.frames.slice(from).filter((f: string) => f.includes('merge back'))).toEqual([])
+  // Back to the first before the second's git has answered: its late answer must not land here.
+  stdin.write('\x1B[A')
+  await waitFor(() => asked.length === 3)
+  branches[2].resolve('fleetview/one')
+  await waitFor(() => lastFrame().includes("merge 'fleetview/one'"))
+  branches[1].resolve('fleetview/two')
+  await tick()
+  expect(lastFrame()).toContain("merge 'fleetview/one'")
+  expect(asked).toEqual([wts[0], wts[1], wts[0]])
 })

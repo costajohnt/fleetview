@@ -22,6 +22,7 @@ const state = (over: Partial<RosterKeyState> = {}): RosterKeyState => ({
   view: 'main',
   backgrounded: null,
   allMembers: [],
+  repoOf: (projectKey) => projectKey,
   now: 10_000,
   resumedAt: 0,
   resumeQuietMs: RESUME_QUIET_MS,
@@ -163,4 +164,19 @@ test('typed text: control bytes stripped, CRLF kept as a newline, a long paste b
   expect(rosterKey(state(), 'y'.repeat(801), k())).toEqual({ type: 'paste', text: 'y'.repeat(801) })
   expect(rosterKey(state(), '', k({ ctrl: true }))).toBeNull()
   expect(rosterKey(state(), 'j', k({ ctrl: true }))).toEqual({ type: 'insert', text: '\n' })
+})
+
+// #341: without these a restart reads the member as opencode's and draws it as gone.
+test('^o records the backend of a claude row, and the repository of its worktree', () => {
+  const roster: Roster = { groupBy: 'state', sessions: [], collapsed: [] }
+  const added = (over: Partial<RosterKeyState>) => {
+    const action = rosterKey(state(over), 'o', k({ ctrl: true }))
+    if (action?.type !== 'roster') throw new Error('expected a roster action')
+    const { addedAt, ...member } = action.update(roster).sessions[0]
+    return member
+  }
+  const repoOf = (dir: string) => (dir === '/wt' ? '/repo' : dir)
+  expect(added({ repoOf, current: row('c', { projectKey: '/wt', backend: 'claude' }) })).toEqual({ worktree: '/wt', id: 'c', backend: 'claude', repo: '/repo' })
+  expect(added({ repoOf, current: row('c', { backend: 'claude' }) })).toEqual({ worktree: '/repo', id: 'c', backend: 'claude' })
+  expect(added({ repoOf, current: row('s', { projectKey: '/wt' }) })).toEqual({ worktree: '/wt', id: 's' }) // opencode's: recorded as before
 })

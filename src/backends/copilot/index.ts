@@ -10,7 +10,7 @@ import type { ProcessBackend } from '../../types.ts'
 import { copilotNormaliser, normaliseCopilotSessions } from './normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { foldEvents, initialRun, parseJsonlChunk, type CopilotStatus, type RunState } from './events.ts'
-import { listSessions, listSessionsIn, lockInfo, runningPid, sessionStateDir } from './sessions.ts'
+import { lockInfo, runningPid, scanSessions, sessionsIn, sessionStateDir, type CopilotScan } from './sessions.ts'
 import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
@@ -74,6 +74,24 @@ export function createCopilotBackend({
   // discarding the captured stderr and synthetic failure line for exactly the run most likely to
   // have died messily.
   const owned = new Set<string>()
+
+  // Copilot's state is machine-wide, so everything that reads it in one synchronous turn shares one
+  // scan (#343): N directories subscribed in a loop, or every subscription on one poll. Dropped
+  // before any awaited continuation runs, so a later read never sees an old one.
+  let turnScan: CopilotScan | null = null
+  const scan = () => {
+    if (!turnScan) {
+      turnScan = scanSessions(stateDir)
+      queueMicrotask(() => {
+        turnScan = null
+      })
+    }
+    return turnScan
+  }
+
+  // Every events() subscription ticks off one timer, which is what puts them in the same turn.
+  const ticks = new Set<() => void>()
+  let pollTimer: ReturnType<typeof setInterval> | undefined
 
   const logPath = (id: string) => join(logDir, `${id}.jsonl`)
 
@@ -141,8 +159,7 @@ export function createCopilotBackend({
   return {
     name: 'copilot',
     capabilities: CAPABILITIES,
-    listSessions: async (directory) => listSessions(directory, stateDir),
-    listSessionsIn: async (directories) => listSessionsIn(directories, stateDir),
+    listSessionsIn: async (directories) => sessionsIn(scan(), directories),
 
     // fleetview mints the id rather than reading it back. In JSON mode copilot only announces the
     // session id on the run's final `result` line, so a dispatch that waited to learn it would block
@@ -197,7 +214,7 @@ export function createCopilotBackend({
       }
 
       const visible = (dir: string) => {
-        const disk = listSessions(dir, stateDir).map((s) => (s.running && !lockAlive(s.id) ? { ...s, running: false } : s))
+        const disk = (sessionsIn(scan(), [dir]).get(dir) ?? []).map((s) => (s.running && !lockAlive(s.id) ? { ...s, running: false } : s))
         const onDisk = new Set(disk.map((s) => s.id))
         // Probed, not assumed: a run copilot rejected on argv exits non-zero without ever writing a
         // state directory, so it never reaches `onDisk` and never leaves `started` (only abort()
@@ -285,13 +302,18 @@ export function createCopilotBackend({
       const done = new Promise<void>((resolve) => {
         resolveDone = resolve
       })
-      const timer = setInterval(tick, pollMs)
-      timer.unref?.() // a poll timer must not be the reason the process stays alive
+      ticks.add(tick)
+      pollTimer ??= setInterval(() => ticks.forEach((t) => t()), pollMs)
+      pollTimer.unref?.() // a poll timer must not be the reason the process stays alive
       tick() // first read now rather than one interval from now, so a fresh roster isn't blank
       return {
         done,
         stop: () => {
-          clearInterval(timer)
+          ticks.delete(tick)
+          if (!ticks.size) {
+            clearInterval(pollTimer)
+            pollTimer = undefined
+          }
           resolveDone()
         },
       }

@@ -1,15 +1,15 @@
 import { hasSession } from './roster-store.ts'
 import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
-import { sandboxParents, allProjectDirectories } from './worktree.ts'
+import { allProjectDirectories, displayProject, rememberSandboxes } from './worktree.ts'
 import { byBranch } from './pull-requests.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import { asNumber, asString, isRecord } from './types.ts'
 import type { AppAction, Backend, EventSubscription, ListedSession, OpencodeEvent, ProcessBackend, Project, PullRequest, SeedChain, SeedOptions, SeedOutcome, ServerRef, StreamProject } from './types.ts'
-import type { SeenMap } from './seen-store.ts'
+import { listedKey, type SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 import { ownershipKnown } from './backends/opencode/request.ts'
-import type { Roster, RosterOp } from './roster-store.ts'
+import type { Roster, RosterOp, RosterSession } from './roster-store.ts'
 import type { connectEvents } from './backends/opencode/event-mux.ts'
 import { noteExit } from './paths.ts'
 
@@ -38,6 +38,14 @@ export const mergeProjects = (prev: Project[], fresh: Project[]) => {
 // elsewhere), and it costs a listing plus the status/permission/question reads per worktree — so it
 // runs at the old 30s cadence while the cheap tick above it stays at a couple of seconds.
 export const RESYNC_MS = 30_000
+// How many `gh` or `git` processes a pull-request refresh runs at a time.
+const PR_PROCESSES = 8
+// `stopped` ends it between batches, with whatever has answered.
+const inBatches = async <T>(dirs: string[], run: (dir: string) => Promise<T>, stopped: () => boolean): Promise<T[]> => {
+  const out: T[] = []
+  for (let i = 0; i < dirs.length && !stopped(); i += PR_PROCESSES) out.push(...(await Promise.all(dirs.slice(i, i + PR_PROCESSES).map(run))))
+  return out
+}
 // How long recovery may run before the server-down banner goes up without waiting for its answer.
 export const SLOW_RECOVERY_MS = 1000
 
@@ -54,6 +62,8 @@ export type DiscoverySnapshot = {
   pullRequests: PullRequestIndex
   // Worktrees that successfully listed their sessions this process lifetime.
   seededProjectKeys: ReadonlySet<string>
+  // The same for the process backends: listedKey of each directory one has listed.
+  processListed: ReadonlySet<string>
   // Worktrees already handed to seedAndStream: the poll's new-vs-repeat gate, and (#43) the
   // just-dispatched window the ghost arm must not judge.
   knownWorktrees: ReadonlySet<string>
@@ -89,7 +99,7 @@ export type DiscoveryOptions = {
   initialBackend: string
   backendRegistry: Record<string, Backend>
   fetchPullRequestsImpl: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
-  branchOfImpl: (dir: string) => string | null
+  branchOfImpl: (dir: string) => Promise<string | null>
   persistRoster?: ((roster: Roster, ops: RosterOp[]) => void) & { reload?: () => Roster | null }
   // App's roster: read at call time, and replaced (ref and state together) by the cross-instance sync.
   roster: () => Roster
@@ -167,6 +177,7 @@ export function createDiscovery({
     offlineProjects: new Set(),
     pullRequests: { byBranch: new Map(), branches: new Map(), reasons: new Map() },
     seededProjectKeys: new Set(),
+    processListed: new Set(),
     knownWorktrees: new Set(),
     projectsListed: false,
     listed: false,
@@ -380,10 +391,18 @@ export function createDiscovery({
   // is active from the start: they are the whole roster now, not an opt-in beside opencode.
   const hasOpencode = Boolean(backendRegistry[DEFAULT_BACKEND])
   const activeBackends = new Set<string>(hasOpencode ? [DEFAULT_BACKEND, initialBackend] : Object.keys(backendRegistry))
-  // A roster membership left by a previous run activates its backend; start() tags those rows.
-  for (const m of roster().sessions) {
-    const memberBackend = asString(m.backend)
-    if (memberBackend && memberBackend !== DEFAULT_BACKEND) activeBackends.add(memberBackend)
+  // A roster membership, left by a previous run or added by another process, activates its backend.
+  // `backend` is a member field the roster file carries, so it is read like every other one:
+  // narrowed first. Absent (or anything but a name) means opencode, which is the default.
+  const adoptMembers = (sessions: RosterSession[]) => {
+    for (const m of sessions) {
+      const memberBackend = asString(m.backend)
+      if (!memberBackend || memberBackend === DEFAULT_BACKEND) continue
+      activeBackends.add(memberBackend)
+      // Without this the row is untagged in the store, and so swept as opencode's by the three
+      // seeds the moment its project comes online.
+      store.noteOrigin(m.worktree, m.id, memberBackend)
+    }
   }
   const backendConns = new Map<string, EventSubscription>() // `${name}:${worktree}` → subscription, for stop()
 
@@ -398,39 +417,28 @@ export function createDiscovery({
     if (cancelled) conn.stop()
     else backendConns.set(key, conn)
   }
-  const streamBackend = async (name: string, worktree: string) => {
+  // Every directory in one call, never one call each: copilot's state is machine-wide files, so a
+  // listing per directory read every session on the machine N times (#252, #343).
+  const streamBackendIn = async (name: string, dirs: string[]) => {
     // opencode has its own path above: it lists over the client and streams through the shared mux.
     const backend = backendRegistry[name]
     if (!isProcessBackend(backend)) return
-    connectBackend(name, backend, worktree)
-    if (cancelled) return
-    try {
-      const list = backend.normaliseSessions(await backend.listSessions(worktree))
-      if (cancelled) return
-      applyProcessListing(store, name, worktree, list, seen)
-    } catch {
-      // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
-      // here", and neither is worth flagging the project offline for.
-    }
-  }
-  // The tick's form: one scan of the backend's state for every directory, fanned out by directory
-  // (#252), where the backend can list many at once. Copilot's state is machine-wide files, so
-  // one scan per directory read every session on the machine N times every tick.
-  const streamBackendIn = async (name: string, dirs: string[]) => {
-    const backend = backendRegistry[name]
-    if (!isProcessBackend(backend)) return
-    if (!backend.listSessionsIn) {
-      await Promise.all(dirs.map((d) => streamBackend(name, d)))
-      return
-    }
-    for (const d of dirs) connectBackend(name, backend, d)
-    if (cancelled) return
     try {
       const byDir = await backend.listSessionsIn(dirs)
       if (cancelled) return
-      for (const d of dirs) applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d) ?? []), seen)
+      // Before the first subscription: the store restores what seen.json remembers (a stop, an error)
+      // only onto a session it has no record of, and events make records. Again after it, because
+      // replayed events stamp rows with the time of the replay.
+      const apply = () => dirs.forEach((d) => applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d)), seen))
+      apply()
+      const unconnected = dirs.filter((d) => !backendConns.has(`${name}:${d}`))
+      for (const d of unconnected) connectBackend(name, backend, d)
+      if (unconnected.length) apply()
+      update({ processListed: dirs.reduce((s, d) => withAdded(s, listedKey(d, name)), state.processListed) })
     } catch {
-      // As streamBackend: no CLI or no state directory is "no sessions here".
+      // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
+      // here", and neither is worth flagging the project offline for.
+      if (!cancelled) for (const d of dirs) connectBackend(name, backend, d)
     }
   }
   // For the dispatch path: `@claude fix the tests` has to start streaming claude before the row
@@ -440,15 +448,19 @@ export function createDiscovery({
     activeBackends.add(name)
     const dirs = new Set(state.knownWorktrees)
     if (directory) dirs.add(directory)
-    await Promise.all([...dirs].map((w) => streamBackend(name, w)))
+    await streamBackendIn(name, [...dirs])
   }
 
   const refreshPullRequests = async (fresh: Project[]) => {
+    // claude/copilot members too: a worktree fleetview made for one is in no project record, and its
+    // membership names the repository (#342).
+    const members = roster().sessions.filter((m) => isProcessBackend(backendRegistry[asString(m.backend) ?? DEFAULT_BACKEND]))
+    const dirs = [...new Set([...fresh, ...members].map((d) => d.worktree))]
     // One call per repository, never per worktree: a worktree shares its repository's remote, so
     // asking it the same question again would double the subprocesses for identical answers.
-    const parentsNow = sandboxParents(fresh)
-    const repoDirs = fresh.filter((p) => !parentsNow.has(p.worktree)).map((p) => p.worktree)
-    const results = await Promise.all(repoDirs.map((dir) => fetchPullRequestsImpl(dir)))
+    const parentsNow = rememberSandboxes(new Map(), fresh, members)
+    const repoDirs = [...new Set(dirs.map((dir) => displayProject(parentsNow, dir)))]
+    const results = await inBatches(repoDirs, fetchPullRequestsImpl, () => cancelled)
     if (cancelled) return
     // Keyed by repository dir + branch, not bare branch: branch names are not unique across
     // repositories (every repo dependabot touches has a `dependabot/github_actions/...` branch),
@@ -469,11 +481,34 @@ export function createDiscovery({
     // Branches are read for every directory including worktrees, because a session's key is the
     // branch of the directory it actually runs in, not of the repository that owns it.
     const branches = new Map<string, string>()
-    for (const p of fresh) {
-      const branch = branchOfImpl(p.worktree)
-      if (branch) branches.set(p.worktree, branch)
-    }
+    await inBatches(dirs, async (dir) => {
+      const branch = await branchOfImpl(dir)
+      if (branch) branches.set(dir, branch)
+    }, () => cancelled)
+    if (cancelled) return
+    // A new object even when nothing changed: without opencode this re-render is what moves the row
+    // ages and `waiting Ns` along on an idle roster (#354).
     update({ pullRequests: { byBranch: merged, branches, reasons } })
+  }
+  // Pull requests refresh on the tick that already re-lists projects: no second timer and no
+  // TTL bookkeeping. A poll is unavoidable rather than a shortcut — the label's colour encodes
+  // CI state, and checks go green while the session sits idle, so no session event could ever
+  // turn a row green.
+  // Never awaited, and throttled to prPollMs: the tick itself is a few local requests and
+  // runs every couple of seconds, but `gh pr list` is a GitHub API call per repository —
+  // seconds each, and billed against the user's GitHub rate limit, which their agents'
+  // own gh calls share. Awaiting it here once held every session's first seed behind it, so
+  // launch drew an empty roster until GitHub answered, for a label only peek shows.
+  // `prsInFlight` keeps one round of gh calls outstanding at a time.
+  const pollPullRequests = (fresh: Project[]) => {
+    if (prsInFlight || Date.now() - prsAt < prPollMs) return
+    prsInFlight = true
+    prsAt = Date.now()
+    void refreshPullRequests(fresh)
+      .catch(() => {})
+      .finally(() => {
+        prsInFlight = false
+      })
   }
 
   // Cross-instance roster sync. Every writer of roster.json writes only what it changed (see
@@ -500,6 +535,11 @@ export function createDiscovery({
     const sessions = disk.sessions
     const current = roster()
     if (JSON.stringify(sessions) === JSON.stringify(current.sessions)) return
+    // Before App sees them: a member whose backend nothing lists would never get a row (#340), and one
+    // in a directory listed before it was known must not be judged gone on that older listing.
+    adoptMembers(sessions)
+    const added = sessions.filter((m) => !hasSession(current, m.worktree, m.id))
+    update({ processListed: added.reduce((s, m) => withDeleted(s, listedKey(m.worktree, asString(m.backend))), state.processListed) })
     // App's replaceRoster moves its ref first, as everywhere else (F1): updateRoster writes through
     // the ref, and a call site that fires before the state flush must see these members.
     replaceRoster({ ...current, sessions })
@@ -519,16 +559,21 @@ export function createDiscovery({
     // roster first makes that ordering unconditional.
     syncRoster()
     try {
-      // A claude/copilot session in a worktree fleetview made itself (use-dispatch) lives in no
-      // project record, so the per-project loop below never reaches it: its membership, which
-      // carries `repo`, is what names the directory. Before listProjects, so the #43 ghost arm
-      // never judges one of these rows before its own listing has landed.
-      // Awaited only when there is one: a bare await would push listProjects past the mount tick.
-      const localWorktreeListings = roster().sessions.flatMap((m) => {
-        const name = asString(m.backend)
-        return name && name !== DEFAULT_BACKEND && typeof m.repo === 'string' ? [streamBackend(name, m.worktree)] : []
-      })
-      if (localWorktreeListings.length) await Promise.all(localWorktreeListings)
+      // Discovery for the process-backed backends rides the same tick: the directories fleetview
+      // already shows are exactly the ones worth asking claude/copilot about, so a session started
+      // outside fleetview in one of them joins the roster on the next poll. No-op when no backend
+      // beyond opencode is active, which is the default.
+      // Plus each backend's own members' directories: a worktree fleetview made itself
+      // (use-dispatch) is in no project record, so only its membership names it. Before
+      // listProjects, so the #43 ghost arm never judges one of these rows before its own listing
+      // has landed.
+      // Awaited only when there is a directory: a bare await would push listProjects past the mount tick.
+      const already = new Set(state.projects.map((p) => p.worktree))
+      for (const name of activeBackends) {
+        const dirs = new Set([...already, ...roster().sessions.filter((m) => m.backend === name).map((m) => m.worktree)])
+        if (name !== DEFAULT_BACKEND && dirs.size) await streamBackendIn(name, [...dirs])
+      }
+      if (cancelled) return
       // Sandboxes included: a worktree is not reliably published as a project row of its own, and
       // a session fleetview never streams is a row that never updates.
       const fresh = allProjectDirectories(await client.listProjects())
@@ -536,37 +581,14 @@ export function createDiscovery({
       setServerDown(false)
       // #43: a completed round is the ghost arm's only evidence
       update({ projectsListed: true, projects: mergeProjects(state.projects, fresh) })
-      // Pull requests refresh on the tick that already re-lists projects: no second timer and no
-      // TTL bookkeeping. A poll is unavoidable rather than a shortcut — the label's colour encodes
-      // CI state, and checks go green while the session sits idle, so no session event could ever
-      // turn a row green.
-      // Never awaited, and throttled to prPollMs: the tick itself is a few local requests and
-      // runs every couple of seconds, but `gh pr list` is a GitHub API call per repository —
-      // seconds each, and billed against the user's GitHub rate limit, which their agents'
-      // own gh calls share. Awaiting it here once held every session's first seed behind it, so
-      // launch drew an empty roster until GitHub answered, for a label only peek shows.
-      // `prsInFlight` keeps one round of gh calls outstanding at a time.
-      if (!prsInFlight && Date.now() - prsAt >= prPollMs) {
-        prsInFlight = true
-        prsAt = Date.now()
-        void refreshPullRequests(fresh)
-          .catch(() => {})
-          .finally(() => {
-            prsInFlight = false
-          })
-      }
+      pollPullRequests(fresh)
       const newOnes = fresh.filter((p) => !state.knownWorktrees.has(p.worktree))
       await Promise.all(newOnes.map((p) => seedAndStream(p.worktree)))
       // Rows exist now; PR labels and the backend/status passes below only refine them.
       update({ listed: true })
-      // Discovery for the process-backed backends rides the same tick: the directories fleetview
-      // already shows are exactly the ones worth asking claude/copilot about, so a session started
-      // outside fleetview in one of them joins the roster on the next poll. No-op when no backend
-      // beyond opencode is active, which is the default.
-      for (const name of activeBackends) {
-        if (name === DEFAULT_BACKEND) continue
-        await streamBackendIn(name, fresh.map((p) => p.worktree))
-      }
+      // The process backends, for the directories this round just discovered.
+      const added = fresh.map((p) => p.worktree).filter((w) => !already.has(w))
+      if (added.length) for (const name of activeBackends) await streamBackendIn(name, added)
       // Re-reconcile the projects already streaming. Without this the only reconciliation paths
       // were first sight and a stream that dropped and came back — so a single lost
       // `session.status` frame on a healthy connection left a row animating "working" forever,
@@ -665,6 +687,8 @@ export function createDiscovery({
       const dirs = [...new Set([...(cwd ? [cwd] : []), ...roster().sessions.map((m) => m.worktree), ...state.knownWorktrees])]
       for (const d of dirs) noteKnown(d)
       update({ projects: mergeProjects(state.projects, dirs.map((worktree) => ({ id: worktree, worktree }))) })
+      // Not `dirs`: opencode's members have no rows here, and a directory once seen stays listed.
+      pollPullRequests(cwd ? [{ id: cwd, worktree: cwd }] : [])
       for (const name of activeBackends) await streamBackendIn(name, dirs)
     } finally {
       if (!cancelled) update({ listed: true })
@@ -675,7 +699,7 @@ export function createDiscovery({
   // as it does to seedAndStream on opencode.
   const streamLocal = async (w: string) => {
     noteKnown(w)
-    await Promise.all([...activeBackends].map((name) => streamBackend(name, w)))
+    await Promise.all([...activeBackends].map((name) => streamBackendIn(name, [w])))
   }
   const refresh = hasOpencode ? refreshProjects : refreshLocal
 
@@ -683,14 +707,7 @@ export function createDiscovery({
     start: () => {
       if (started || cancelled) return
       started = true
-      for (const m of roster().sessions) {
-        // `backend` is a member field the roster file carries, so it is read like every other one:
-        // narrowed first. Absent (or anything but a name) means opencode, which is the default.
-        const memberBackend = asString(m.backend)
-        // Without this a restored row is untagged in the store, and so swept as opencode's by the
-        // three seeds the moment its project comes online.
-        if (memberBackend && memberBackend !== DEFAULT_BACKEND) store.noteOrigin(m.worktree, m.id, memberBackend)
-      }
+      adoptMembers(roster().sessions)
       if (!serverReady) return
       ;(async () => {
         await refresh()

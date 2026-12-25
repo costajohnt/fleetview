@@ -1,6 +1,7 @@
 import { test, expect, vi } from 'vitest'
 import { waitForExpect } from './helpers.ts'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCopilotBackend } from '../src/backends/copilot/index.ts'
@@ -169,11 +170,11 @@ test('attach argv resumes the session in its own directory', () => {
   }
 })
 
-test("listSessions reads the directory's sessions off disk", async () => {
+test("listSessionsIn reads the directory's sessions off disk", async () => {
   const { backend, stateDir } = harness()
   writeSession(stateDir, 'here', '/repo/alpha')
   writeSession(stateDir, 'there', '/repo/beta')
-  expect((await backend.listSessions('/repo/alpha')).map((s: any) => s.id)).toEqual(['here'])
+  expect((await backend.listSessionsIn(['/repo/alpha'])).get('/repo/alpha')!.map((s: any) => s.id)).toEqual(['here'])
 })
 
 // The node wrapper and the native binary it execs are two processes; killing the wrapper alone was
@@ -685,5 +686,46 @@ test('a tail whose session vanished is pruned, so a returning session re-folds a
     sub?.stop()
     await sub?.done
     vi.useRealTimers()
+  }
+})
+
+// #343: copilot's state is machine-wide, so N subscribed directories must not each read all of it.
+test('every subscription and listing of one turn, and every poll, share one scan of the state directory', async () => {
+  const { backend, stateDir } = harness()
+  const dirs = ['/repo/a', '/repo/b', '/repo/c']
+  dirs.forEach((d, i) => writeSession(stateDir, `s${i}`, d))
+  let scans = 0
+  const readdir = fs.readdirSync
+  const spy = vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any, ...rest: any[]) => {
+    if (p === stateDir) scans++
+    return (readdir as any)(p, ...rest)
+  }) as any)
+  syncBuiltinESMExports()
+  const online = vi.fn()
+  const seen = new Set<string>()
+  const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+  try {
+    const subs = dirs.map((directory) => backend.events({ directory }, { onOnline: online, onEvent: (dir) => seen.add(dir) }))
+    const byDir = await backend.listSessionsIn(dirs)
+    expect(online).toHaveBeenCalledTimes(3)
+    expect(dirs.map((d) => byDir.get(d)?.map((s) => s.id))).toEqual([['s0'], ['s1'], ['s2']])
+    expect(scans).toBe(1)
+    // One timer polls for all three, and a poll reads what is on disk then, not the first scan.
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1)
+    dirs.forEach((d, i) => writeSession(stateDir, `late${i}`, d, { events: `${JSON.stringify({ type: 'result', exitCode: 0 })}\n` }))
+    await waitForExpect(() => expect([...seen].sort()).toEqual(dirs))
+    // The last one out stops the timer; until then the others keep polling.
+    subs[0].stop()
+    seen.clear()
+    writeSession(stateDir, 'later', '/repo/c', { events: `${JSON.stringify({ type: 'result', exitCode: 0 })}\n` })
+    await waitForExpect(() => expect([...seen]).toEqual(['/repo/c']))
+    subs.forEach((s) => s.stop())
+    const after = scans
+    await new Promise((r) => setTimeout(r, 40))
+    expect(scans).toBe(after)
+  } finally {
+    setIntervalSpy.mockRestore()
+    spy.mockRestore()
+    syncBuiltinESMExports()
   }
 })

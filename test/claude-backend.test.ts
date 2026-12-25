@@ -415,10 +415,10 @@ test('rename and delete refuse loudly', async () => {
   await expect(b.delete('aaaa-1111', '/repo/alpha')).rejects.toThrow(/cannot delete/)
 })
 
-test('listSessions reads Claude Code’s own transcripts, so sessions fleetview never started show up', async () => {
+test('listSessionsIn reads Claude Code’s own transcripts, so sessions fleetview never started show up', async () => {
   const { b, home } = backend()
   transcript(home, '/repo/alpha', 'aaaa-1111', [{ type: 'user', cwd: '/repo/alpha', entrypoint: 'cli' }])
-  expect(await b.listSessions('/repo/alpha')).toMatchObject([{ id: 'aaaa-1111', directory: '/repo/alpha' }])
+  expect((await b.listSessionsIn(['/repo/alpha'])).get('/repo/alpha')).toMatchObject([{ id: 'aaaa-1111', directory: '/repo/alpha' }])
 })
 
 // The subscription contract opencode's events() satisfies with a socket, satisfied here by tailing

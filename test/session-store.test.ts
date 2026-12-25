@@ -1577,12 +1577,26 @@ test('get() exposes origin, noteOrigin notifies once per change, and opencode ro
   const store: any = createStore()
   seed(store)
   let notified = 0
+  store.setSessions('repoA', [{ id: 'c1', title: 'a claude run' }], undefined)
   store.subscribe(() => notified++)
   store.noteOrigin('repoA', 'c1', 'claude')
   store.noteOrigin('repoA', 'c1', 'claude') // a repeat of a known fact must not re-render the app
   expect(notified).toBe(1)
   expect(store.get('repoA', 'c1').origin).toBe('claude')
   expect('origin' in store.get('repoA', 's1')).toBe(false)
+})
+
+// A member's origin is known before, and whether or not, its session exists.
+test('noteOrigin never creates a record; whatever creates it later carries the origin', () => {
+  const store: any = createStore()
+  for (const id of ['listed', 'live', 'dead']) store.noteOrigin('repoA', id, 'claude')
+  expect(store.byProject()).toEqual([])
+  expect(store.snapshot()).toEqual({})
+  store.setSessions('repoA', [{ id: 'listed', title: 'x', time: { updated: 5 } }], { 'repoA:listed': { updated: 9, hasRun: true, stopped: true } })
+  store.apply('repoA', { type: 'session.status', properties: { sessionID: 'live', status: { type: 'busy' } } })
+  expect(store.get('repoA', 'listed')).toMatchObject({ origin: 'claude', status: 'stopped' })
+  expect(store.get('repoA', 'live').origin).toBe('claude')
+  expect(store.get('repoA', 'dead')).toBe(undefined)
 })
 
 test('the synthetic "needs input" permission survives an authoritative pending seed', () => {
@@ -2215,4 +2229,34 @@ test('an explicit idle closes the span only when the seed says its timing means 
     if (closeRuns) expect(typeof r.ranForMs).toBe('number')
     else expect(r.ranForMs ?? null).toBe(null)
   }
+})
+
+// `persisted` is met only by the first listing, so a stop restored there needs its own retirement, or a
+// session that ran again outside fleetview reads stopped for good and is saved back that way.
+test('a restored stop is retired by later server activity; a stop made this mount is not', () => {
+  const store: any = createStore()
+  const at = (updated: number) => [{ id: 's1', title: 'a', time: { updated } }]
+  const seen = { 'repoA:s1': { updated: 100, hasRun: true, stopped: true } }
+  store.setSessions('repoA', at(90), seen)
+  store.setSessions('repoA', at(100), seen) // not past what was persisted
+  expect(store.get('repoA', 's1').status).toBe('stopped')
+  store.setSessions('repoA', at(500), seen)
+  expect(store.get('repoA', 's1').status).toBe('done')
+  expect(store.snapshot()['repoA:s1'].stopped).toBe(false)
+
+  // Stopped again here, on a row that also began as a restored stop: the abort's own bump follows.
+  const again: any = createStore()
+  again.setSessions('repoA', at(90), seen)
+  again.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+  again.apply('repoA', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+  again.markStopped('repoA', 's1')
+  again.setSessions('repoA', at(600), seen)
+  expect(again.get('repoA', 's1').status).toBe('stopped')
+
+  // The same through opencode's own abort frame.
+  const aborted: any = createStore()
+  aborted.setSessions('repoA', at(90), seen)
+  aborted.apply('repoA', { type: 'session.error', properties: { sessionID: 's1', error: { name: 'MessageAbortedError' } } })
+  aborted.setSessions('repoA', at(600), seen)
+  expect(aborted.get('repoA', 's1').status).toBe('stopped')
 })

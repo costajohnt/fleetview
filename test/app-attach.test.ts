@@ -701,7 +701,7 @@ test('sessions render before the pull-request fetch settles, and a slow fetch is
       onAction: vi.fn(),
       projectPollMs: 20,
       prPollMs: 0, // due on every tick: only the in-flight guard can hold the second round back
-      branchOfImpl: () => 'opencode/fix',
+      branchOfImpl: async () => 'opencode/fix',
       fetchPullRequestsImpl: async (dir: any) => {
         calls.push(dir)
         await gate
