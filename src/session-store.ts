@@ -325,6 +325,9 @@ export function createStore() {
   // timestamps only say anything about activity before this mount: after the first listing, a bump
   // is this mount's own business (a ^r rename included) and is not evidence of a run.
   const listedKeys = new Set<string>()
+  // Which backend owns a session, for the ones that aren't opencode's (noteOrigin). Beside the records
+  // because it is learned before there is one, and a member's origin must not make a row of its own.
+  const origins = new Map<string, string>()
   const listeners = new Set<() => void>()
   const key = (projectKey: string, id: string) => `${projectKey}:${id}`
   const notify = () => listeners.forEach((fn) => fn())
@@ -383,6 +386,7 @@ export function createStore() {
         // live event, and `0 >= 0` would make the seeds skip the record.
         statusSeq: -1,
         pendingClearedSeq: -1,
+        origin: origins.get(k),
       })
     }
     return sessions.get(k)
@@ -589,7 +593,7 @@ export function createStore() {
         stopped: prev?.stopped ?? Boolean(persisted?.stopped && !(updatedAt > persisted.updated)),
         // Carried like statusSeq: this path rebuilds the record wholesale, and a backend listing
         // (streamBackendIn re-lists every poll) would otherwise erase the tag the seeds check.
-        origin: prev?.origin,
+        origin: origins.get(k),
       }
       // Field by field, by identity: every Map above is carried from `prev`, so an unchanged row is
       // one whose every field is the same value or the same object.
@@ -781,13 +785,17 @@ export function createStore() {
       return r ? publicView(r) : undefined
     },
 
-    // Tags a record as belonging to a backend other than opencode, so the seeds below — each of
+    // Tags a session as belonging to a backend other than opencode, so the seeds below — each of
     // which treats one opencode GET as the full truth for a projectKey — leave it alone. Called
     // everywhere App learns the fact, which covers every way a foreign row arrives: its events,
     // its listing, the roster membership a restart restores, and the dispatch that created it.
     // The single source of session→backend identity (M10): App reads it back through get().origin.
+    // Never creates the record: a blank one draws a dead member as a live idle row, and stands in
+    // for the previous state a listing would otherwise restore from seen.json.
     noteOrigin(projectKey: string, id: string, origin: string) {
-      const r = upsert(projectKey, id)
+      const k = key(projectKey, id)
+      origins.set(k, origin)
+      const r = sessions.get(k)
       if (!r || r.origin === origin) return
       r.origin = origin
       notify() // the roster's backend tag and the capability gates render off this

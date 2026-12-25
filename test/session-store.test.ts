@@ -1570,12 +1570,26 @@ test('get() exposes origin, noteOrigin notifies once per change, and opencode ro
   const store: any = createStore()
   seed(store)
   let notified = 0
+  store.setSessions('repoA', [{ id: 'c1', title: 'a claude run' }], undefined)
   store.subscribe(() => notified++)
   store.noteOrigin('repoA', 'c1', 'claude')
   store.noteOrigin('repoA', 'c1', 'claude') // a repeat of a known fact must not re-render the app
   expect(notified).toBe(1)
   expect(store.get('repoA', 'c1').origin).toBe('claude')
   expect('origin' in store.get('repoA', 's1')).toBe(false)
+})
+
+// A member's origin is known before, and whether or not, its session exists.
+test('noteOrigin never creates a record; whatever creates it later carries the origin', () => {
+  const store: any = createStore()
+  for (const id of ['listed', 'live', 'dead']) store.noteOrigin('repoA', id, 'claude')
+  expect(store.byProject()).toEqual([])
+  expect(store.snapshot()).toEqual({})
+  store.setSessions('repoA', [{ id: 'listed', title: 'x', time: { updated: 5 } }], { 'repoA:listed': { updated: 9, hasRun: true, stopped: true } })
+  store.apply('repoA', { type: 'session.status', properties: { sessionID: 'live', status: { type: 'busy' } } })
+  expect(store.get('repoA', 'listed')).toMatchObject({ origin: 'claude', status: 'stopped' })
+  expect(store.get('repoA', 'live').origin).toBe('claude')
+  expect(store.get('repoA', 'dead')).toBe(undefined)
 })
 
 test('the synthetic "needs input" permission survives an authoritative pending seed', () => {

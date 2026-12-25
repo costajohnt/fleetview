@@ -131,22 +131,51 @@ test('each tick lists projects and member worktrees in one call, before listProj
   expect(order.slice(0, 7)).toEqual(['/x/wt', 'projects', '/x/alpha', '/x/alpha,/x/wt', 'projects', '/x/alpha,/x/wt', 'projects'])
 })
 
-// #340: App draws a member with no session in the store as gone, so the session has to be there by the
-// time App hears of the member, not a listing later.
-test('a member another process added is in the store, as its own backend\'s, before App gets it', async () => {
-  let disk: any = { groupBy: 'state', collapsed: [], sessions: [{ worktree: '/x/alpha', id: 'c1', backend: 'claude' }] }
+// #340: a member is judged by its own backend's listing of its directory, so one that joins a
+// directory already listed must wait for the next listing rather than be judged on the last.
+test('a member another process adds is unjudged until its backend lists the directory again', async () => {
+  let live: any[] = []
+  const claude = fakeClaude(() => live)
+  let disk: any = null
   const persistRoster = Object.assign(vi.fn(), { reload: () => disk })
-  const { opts } = options({ serverReady: true, backendRegistry: { opencode: {}, claude: fakeClaude() }, persistRoster })
-  const origins: unknown[] = []
-  opts.replaceRoster = vi.fn(() => {
-    origins.push(opts.store.get('/x/alpha', 'c1')?.origin)
+  let current: any = { groupBy: 'state', sessions: [] }
+  const { opts } = options({ serverReady: true, initialBackend: 'claude', backendRegistry: { opencode: {}, claude }, persistRoster, roster: () => current })
+  const atHandover: boolean[] = []
+  opts.replaceRoster = vi.fn((next: any) => {
+    current = next
     disk = null
+    atHandover.push(d.snapshot().processListed.has('claude:/x/alpha'))
   })
   const d = createDiscovery(opts)
   d.start()
-  await waitFor(() => origins.length > 0)
+  await waitFor(() => d.snapshot().processListed.has('claude:/x/alpha'))
+  live = [{ id: 'c1', title: 'live' }]
+  disk = { groupBy: 'state', collapsed: [], sessions: [{ worktree: '/x/alpha', id: 'c1', backend: 'claude' }, { worktree: '/x/alpha', id: 'dead', backend: 'claude' }] }
+  await waitFor(() => atHandover.length > 0)
+  await waitFor(() => d.snapshot().processListed.has('claude:/x/alpha'))
   d.stop()
-  expect(origins).toEqual(['claude'])
+  expect(atHandover).toEqual([false])
+  expect(opts.store.get('/x/alpha', 'c1')?.origin).toBe('claude')
+  expect(opts.store.get('/x/alpha', 'dead')).toBe(undefined) // no blank row standing in for it
+})
+
+// A process backend's events make records, and a record is not restored from seen.json.
+test.each(['listing', 'listing and events', 'listing and a replayed run'])('a stop remembered in seen.json is restored on a claude row known from its %s', async (source) => {
+  const claude: any = fakeClaude(() => [{ id: 'c1', title: 'x', time: { updated: 5 } }])
+  const status = (type: string) => ({ type: 'session.status', properties: { sessionID: 'c1', status: { type } } })
+  const aborted = { type: 'session.error', properties: { sessionID: 'c1', error: { name: 'MessageAbortedError' } } }
+  claude.createNormaliser = () => () => (source.endsWith('run') ? [status('busy'), status('idle'), aborted] : [status('idle')])
+  claude.events = vi.fn(({ directory }: any, { onEvent }: any) => {
+    if (source !== 'listing') onEvent(directory, {})
+    return { done: Promise.resolve(), stop: vi.fn() }
+  })
+  const seen = { '/x/alpha:c1': { updated: 9, hasRun: true, stopped: true, origin: 'claude' } }
+  const { opts } = options({ serverReady: true, projectPollMs: 60_000, seen, initialBackend: 'claude', backendRegistry: { claude }, cwd: '/x/alpha' })
+  const d = createDiscovery(opts)
+  d.start()
+  await waitFor(() => opts.store.get('/x/alpha', 'c1'))
+  d.stop()
+  expect(opts.store.get('/x/alpha', 'c1')).toMatchObject({ status: 'stopped', updatedAt: 5 })
 })
 
 // Without opencode its members have no rows, and each worktree of theirs cost a gh call per round.

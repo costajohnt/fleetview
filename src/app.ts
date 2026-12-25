@@ -323,7 +323,7 @@ export function App({
     }),
   )
   useEffect(() => discovery.subscribe(rerender), [discovery, rerender])
-  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, knownWorktrees, projectsListed, listed } = discovery.snapshot()
+  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, processListed, knownWorktrees, projectsListed, listed } = discovery.snapshot()
 
   useEffect(() => {
     if (!serverReady || !hasOpencode) return
@@ -409,8 +409,10 @@ export function App({
     hasOpencode,
     knownSandboxes: knownSandboxes.current,
     seededProjectKeys,
+    processListed,
     knownWorktrees,
     projectsListed,
+    hasBackend: (name) => Object.hasOwn(backendRegistry, name),
   })
 
   const browseGroupsWith = (cap: number) =>

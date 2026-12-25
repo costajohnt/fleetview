@@ -1650,6 +1650,39 @@ test.each([['with', true], ['without', false]])('a claude session in a fleetview
   expect(fetched).toEqual(['/x/alpha']) // the repository once, never its worktree
 })
 
+// A member whose session its own backend no longer lists, or whose backend fleetview doesn't have, was
+// drawn as a live idle row that nothing could ever call gone. Present at launch, or synced in later.
+test.each([['at launch', false], ['from another process', true]])('dead claude members %s become gone, a live one never does', async (_, synced) => {
+  const deps = makeDeps()
+  const claude = fakeBackend('claude')
+  ;(claude.listSessions as any).mockImplementation(async (dir: string) => {
+    await tick() // slow enough for App to render the member before its listing lands
+    return dir === '/x/alpha' ? [claudeRow('c1', 'live one')] : []
+  })
+  const member = (id: string, over = {}) => ({ worktree: '/x/alpha', id, addedAt: 1, backend: 'claude', prompt: `prompt ${id}`, ...over })
+  const members = [
+    member('c1'),
+    member('dead'),
+    member('bogus', { backend: 'nosuch' }),
+    member('new', { addedAt: Date.now() }), // dispatched a moment ago: claude has yet to write it
+  ]
+  const full = { ...deps.roster, sessions: [...deps.roster.sessions, ...members] }
+  let disk: any = null
+  if (synced) deps.persistRoster = Object.assign(vi.fn(), { reload: () => disk })
+  else deps.roster = full
+  const instance: any = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 20, backends: { opencode: opencodeStub(deps), claude } as any, initialBackend: 'claude' }),
+  )
+  await waitFor(() => instance.lastFrame().includes('fix tests'))
+  const polls = claude.listSessions.mock.calls.length
+  await waitFor(() => claude.listSessions.mock.calls.length > polls + 1) // claude has listed /x/alpha
+  disk = full
+  await waitFor(() => ['∙ prompt dead', '∙ prompt bogus', 'live one'].every((t) => instance.lastFrame().includes(t)))
+  const all = instance.frames.join('\n')
+  expect(all).not.toContain('prompt c1') // a ghost shows its prompt; the live row never did
+  expect(all).not.toContain('prompt new')
+})
+
 // The line is drawn for the session it was worked out for, and only that one.
 test('peek never shows one session the merge-back command of another', async () => {
   const { deps, repo, root } = localRepoDeps()

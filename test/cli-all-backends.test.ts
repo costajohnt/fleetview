@@ -226,6 +226,14 @@ test('stop on a claude session signals its run through the claude adapter', asyn
   expect(h.out).toEqual([`stopped ${CLAUDE_ID}`])
 })
 
+// `ls` builds a fresh store, so the stop has to come back from seen.json through claude's real events.
+test('ls shows a claude session stopped earlier as stopped, not done', async () => {
+  const h = setup({ opencodeUp: false })
+  const seen = { [`/x/beta:${CLAUDE_ID}`]: { updated: Date.now() + 60_000, hasRun: true, stopped: true, origin: 'claude' } }
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, loadSeenImpl: () => seen })
+  expect(JSON.parse(h.out.join('\n'))[0]).toMatchObject({ id: CLAUDE_ID, state: 'stopped' })
+})
+
 test('stop on a claude session with nothing running says so rather than "stopped"', async () => {
   const h = setup({ opencodeUp: false })
   await runStop({ command: 'stop', id: CLAUDE_ID }, h.deps)

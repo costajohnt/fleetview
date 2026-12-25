@@ -671,19 +671,23 @@ async function seedOpencode(
 // once: one pass of the adapter's events() per directory for run state, then its listing for titles
 // and times. Both adapters read every session synchronously when subscribed (claude's poll loop does its
 // first pass before it first sleeps, copilot ticks once up front), so stopping straight away keeps
-// exactly that pass. The listing is asked for in the same turn as the subscriptions, so copilot
-// answers all of them from one scan.
+// exactly that pass. The listing goes in first and again after, for the reasons use-discovery's
+// streamBackendIn gives.
 async function seedProcessBackends(store: SessionStore, backends: Backends, dirs: string[], seen: SeenMap) {
   await Promise.all(
     Object.entries(backends).map(async ([name, backend]) => {
       try {
-        const passes = dirs.map((dir) => {
-          const sub = streamProcessBackend(store, name, backend, dir)
-          sub.stop()
-          return sub.done
-        })
-        const [byDir] = await Promise.all([backend.listSessionsIn(dirs), ...passes])
-        for (const dir of dirs) applyProcessListing(store, name, dir, backend.normaliseSessions(byDir.get(dir)), seen)
+        const byDir = await backend.listSessionsIn(dirs).catch(() => new Map<string, ListedSession[]>())
+        const apply = () => dirs.forEach((dir) => applyProcessListing(store, name, dir, backend.normaliseSessions(byDir.get(dir)), seen))
+        apply()
+        await Promise.all(
+          dirs.map((dir) => {
+            const sub = streamProcessBackend(store, name, backend, dir)
+            sub.stop()
+            return sub.done
+          }),
+        )
+        apply()
       } catch {
         // A CLI that isn't installed, or a state directory that doesn't exist: no sessions here.
       }

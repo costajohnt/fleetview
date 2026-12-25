@@ -422,16 +422,22 @@ export function createDiscovery({
     // opencode has its own path above: it lists over the client and streams through the shared mux.
     const backend = backendRegistry[name]
     if (!isProcessBackend(backend)) return
-    for (const d of dirs) connectBackend(name, backend, d)
-    if (cancelled) return
     try {
       const byDir = await backend.listSessionsIn(dirs)
       if (cancelled) return
-      for (const d of dirs) applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d)), seen)
+      // Before the first subscription: the store restores what seen.json remembers (a stop, an error)
+      // only onto a session it has no record of, and events make records. Again after it, because
+      // replayed events stamp rows with the time of the replay.
+      const apply = () => dirs.forEach((d) => applyProcessListing(store, name, d, backend.normaliseSessions(byDir.get(d)), seen))
+      apply()
+      const unconnected = dirs.filter((d) => !backendConns.has(`${name}:${d}`))
+      for (const d of unconnected) connectBackend(name, backend, d)
+      if (unconnected.length) apply()
       update({ processListed: dirs.reduce((s, d) => withAdded(s, listedKey(d, name)), state.processListed) })
     } catch {
       // A CLI that isn't installed, or a state directory that doesn't exist. Both are "no sessions
       // here", and neither is worth flagging the project offline for.
+      if (!cancelled) for (const d of dirs) connectBackend(name, backend, d)
     }
   }
   // For the dispatch path: `@claude fix the tests` has to start streaming claude before the row
@@ -528,8 +534,11 @@ export function createDiscovery({
     const sessions = disk.sessions
     const current = roster()
     if (JSON.stringify(sessions) === JSON.stringify(current.sessions)) return
-    // Before App sees them: a member whose backend nothing lists would be judged gone (#340).
+    // Before App sees them: a member whose backend nothing lists would never get a row (#340), and one
+    // in a directory listed before it was known must not be judged gone on that older listing.
     adoptMembers(sessions)
+    const added = sessions.filter((m) => !hasSession(current, m.worktree, m.id))
+    update({ processListed: added.reduce((s, m) => withDeleted(s, listedKey(m.worktree, asString(m.backend))), state.processListed) })
     // App's replaceRoster moves its ref first, as everywhere else (F1): updateRoster writes through
     // the ref, and a call site that fires before the state flush must see these members.
     replaceRoster({ ...current, sessions })
