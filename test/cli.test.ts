@@ -2009,6 +2009,29 @@ test('port fallback exhausted (all 10 candidates unhealthy) → {ok:false, reaso
   expect(await makeEnsureServer(deps as any)(server)).toEqual({ ok: false, server, reason: 'server did not become healthy' })
 })
 
+// #354: the next pass starts from the record, so the last candidate's port must not stay in it.
+test.each([
+  ['a generated password goes with the failed pass', server, 'unreachable', { ...server, pid: null }],
+  ['a saved password nothing saw stays', { ...server, pid: 42, password: 'saved' }, 'unreachable', { ...server, pid: 42, password: 'saved' }],
+  ['a saved password a listener rejected stays burned', { ...server, pid: 42, password: 'saved' }, 'unauthorized', { ...server, pid: null }],
+])('a failed recovery keeps the recorded port: %s', async (_name, record, state, expected) => {
+  const saved: any[] = []
+  const deps = {
+    isServerHealthy: () => Promise.resolve(false),
+    probeServer: (s: any) => Promise.resolve(s.port === 4900 ? state : 'unreachable'),
+    spawnServer: () => 555,
+    processKill: () => {},
+    saveServer: (_file: any, s: any) => saved.push(s),
+    serverFile: SERVER_FILE,
+    env: {},
+    pollMs: 1,
+    warn: () => {},
+    spawnSyncImpl: () => ({}),
+  }
+  expect((await makeEnsureServer(deps as any)(record as any)).ok).toBe(false)
+  expect(saved.at(-1)).toEqual(expected)
+})
+
 test('persistSeen drops v1 repoId keys (never start with "/") unconditionally (F8)', () => {
   const seen = {
     'sandbox-28e7e3:s1': { updated: 1, hasRun: true }, // v1 key — never seeded in v2, prune outright

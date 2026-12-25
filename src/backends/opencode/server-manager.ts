@@ -641,6 +641,10 @@ export function makeEnsureServer({
     // #216: a password minted or rotated above belongs to no server now. Left in env, the next pass
     // would read it as a user-set one and offer it with no pid to check.
     if (armed.password && env.OPENCODE_SERVER_PASSWORD === armed.password) dropPassword(env)
+    // #354: each candidate was saved as it was tried, and the next pass starts from the record, so the
+    // port would move up on every failure. A password that was replaced above is not put back.
+    const { password, ...bare } = server
+    saveServer(serverFile, armed.password === password ? server : { ...bare, pid: null })
     return { ok: false, server, reason: 'server did not become healthy' }
   }
   // The service, when there is one to use. Its password replaces whatever fleetview held (its own
