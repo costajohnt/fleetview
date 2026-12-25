@@ -1,6 +1,7 @@
 import React from 'react'
 import { test, expect, vi, afterEach } from 'vitest'
 import { waitFor } from './helpers.ts'
+import { pressUntil } from './app-helpers.ts'
 import { render } from 'ink-testing-library'
 import { App } from '../src/app.ts'
 
@@ -51,7 +52,7 @@ test('^x^x says so when the session is deleted but its worktree could not be rem
   const frame = () => stripAnsi(instance.lastFrame() ?? '')
   await waitFor(() => frame().includes('in the worktree'))
   instance.stdin.write('\x18')
-  await new Promise((r) => setTimeout(r, 50))
+  await waitFor(() => frame().includes('again to delete'))
   instance.stdin.write('\x18')
   await waitFor(() => client.removeWorktree.mock.calls.length > 0)
   expect(client.deleteSession).toHaveBeenCalledWith('s9', wt)
@@ -97,9 +98,8 @@ test('^x^x on a group holding every session of a worktree removes the worktree a
   const frame = () => stripAnsi(instance.lastFrame() ?? '')
   await waitFor(() => frame().includes('first') && frame().includes('second'))
   instance.stdin.write('\x02') // browse: grouped by project
-  await new Promise((r) => setTimeout(r, 50))
-  instance.stdin.write('\x1B[A') // up onto the group header
-  await new Promise((r) => setTimeout(r, 50))
+  await waitFor(() => frame().includes('add/remove'))
+  await pressUntil(instance.stdin, '\x1B[A', () => frame().includes('▾ expanded')) // up onto the group header
   instance.stdin.write('\x18')
   await waitFor(() => frame().includes('again to delete 2 sessions'))
   instance.stdin.write('\x18')
