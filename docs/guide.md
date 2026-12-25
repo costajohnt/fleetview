@@ -123,8 +123,8 @@ for it: `--backend`, `FLEETVIEW_BACKEND`, or a row from a previous run. Without 
 opencode and the roster is exactly what it always was. When a second backend does have sessions,
 every row grows a dim backend name after its title.
 
-From the shell, `ls`, `--json`, `status`, `attach`, `logs`, `stop` and `rm` cover every backend,
-and each `--json` row says which one it belongs to. `add`, `answer`, `watch` and `bg` act on
+From the shell, `ls`, `--json`, `status`, `add`, `attach`, `logs`, `stop` and `rm` cover every
+backend, and each `--json` row says which one it belongs to. `answer`, `watch` and `bg` act on
 opencode sessions only. The [reference](reference.md#from-the-shell) has the details, including
 what `rm` can't do for Claude Code and Copilot sessions and `logs` can't do for Copilot ones.
 

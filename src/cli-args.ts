@@ -20,8 +20,8 @@ export const USAGE = `fleetview: one roster for opencode, claude and copilot ses
   fleetview --cwd <path>         open it as if started in <path>: a bare dispatch
                                  prefers it and @repo offers the repos inside it
 
-  ls/--json/status/attach/logs/stop/rm act on every backend's sessions, and
-  still work for claude and copilot when opencode is missing. add/answer/
+  ls/--json/status/add/attach/logs/stop/rm act on every backend's sessions,
+  and still work for claude and copilot when opencode is missing. answer/
   watch/bg act on opencode sessions only.
 
   fleetview --json [--all]       print sessions as JSON instead of opening the roster
