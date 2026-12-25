@@ -38,6 +38,8 @@ export const mergeProjects = (prev: Project[], fresh: Project[]) => {
 // elsewhere), and it costs a listing plus the status/permission/question reads per worktree — so it
 // runs at the old 30s cadence while the cheap tick above it stays at a couple of seconds.
 export const RESYNC_MS = 30_000
+// How many `git rev-parse` a pull-request refresh runs at a time.
+const BRANCH_READS = 8
 // How long recovery may run before the server-down banner goes up without waiting for its answer.
 export const SLOW_RECOVERY_MS = 1000
 
@@ -89,7 +91,7 @@ export type DiscoveryOptions = {
   initialBackend: string
   backendRegistry: Record<string, Backend>
   fetchPullRequestsImpl: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
-  branchOfImpl: (dir: string) => string | null
+  branchOfImpl: (dir: string) => Promise<string | null>
   persistRoster?: ((roster: Roster, ops: RosterOp[]) => void) & { reload?: () => Roster | null }
   // App's roster: read at call time, and replaced (ref and state together) by the cross-instance sync.
   roster: () => Roster
@@ -459,9 +461,14 @@ export function createDiscovery({
     // Branches are read for every directory including worktrees, because a session's key is the
     // branch of the directory it actually runs in, not of the repository that owns it.
     const branches = new Map<string, string>()
-    for (const p of fresh) {
-      const branch = branchOfImpl(p.worktree)
-      if (branch) branches.set(p.worktree, branch)
+    for (let i = 0; i < fresh.length; i += BRANCH_READS) {
+      await Promise.all(
+        fresh.slice(i, i + BRANCH_READS).map(async ({ worktree }) => {
+          const branch = await branchOfImpl(worktree)
+          if (branch) branches.set(worktree, branch)
+        }),
+      )
+      if (cancelled) return
     }
     update({ pullRequests: { byBranch: merged, branches, reasons } })
   }

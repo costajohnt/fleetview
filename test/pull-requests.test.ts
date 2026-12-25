@@ -98,16 +98,16 @@ test('a cross-repository PR is kept only when its head is origin\'s owner (#275)
     { number: 2, headRefName: 'main', isCrossRepository: true, headRepositoryOwner: { login: 'stranger' } },
     { number: 3, headRefName: 'feat', isCrossRepository: true, headRepositoryOwner: { login: 'Me' } },
   ]) })
-  const numbers = async (owner: string | null) => (await fetchPullRequests('/r', gh as any, {}, () => owner)).prs.map((p: any) => p.number)
+  const numbers = async (owner: string | null) => (await fetchPullRequests('/r', gh as any, {}, async () => owner)).prs.map((p: any) => p.number)
   expect(await numbers('me')).toEqual([1, 3]) // a fork clone: the user's own cross-repo PR stays
   expect(await numbers(null)).toEqual([1]) // origin unreadable: cross-repository PRs are dropped
 })
 
-test('originOwner reads the owner from https, ssh and scp remotes', () => {
+test('originOwner reads the owner from https, ssh and scp remotes', async () => {
   for (const url of ['https://github.com/me/repo.git', 'ssh://git@github.com/me/repo', 'git@github.com:me/repo.git']) {
-    expect(originOwner('/r', (() => `${url}\n`) as any)).toBe('me')
+    expect(await originOwner('/r', (async () => ({ stdout: `${url}\n` })) as any)).toBe('me')
   }
-  expect(originOwner('/r', (() => { throw new Error('no origin') }) as any)).toBe(null)
+  expect(await originOwner('/r', (async () => { throw new Error('no origin') }) as any)).toBe(null)
 })
 
 test('byBranch groups several pull requests onto one branch', () => {
@@ -173,21 +173,21 @@ test('output that is not a JSON array is data roost must not trust', async () =>
   expect(wrongShape.reason).toBeTruthy()
 })
 
-test('branchOf reads the checked-out branch, and refuses a detached HEAD', () => {
-  expect(branchOf('/repo', (() => 'opencode/fix-tests\n') as any)).toBe('opencode/fix-tests')
+test('branchOf reads the checked-out branch, and refuses a detached HEAD', async () => {
+  expect(await branchOf('/repo', (async () => ({ stdout: 'opencode/fix-tests\n' })) as any)).toBe('opencode/fix-tests')
   // A detached HEAD reports the literal string "HEAD", which is not a branch and would collide
   // across every detached directory if it were used as a key.
-  expect(branchOf('/repo', (() => 'HEAD\n') as any)).toBe(null)
-  expect(branchOf('/repo', (() => { throw new Error('not a repository') }) as any)).toBe(null)
+  expect(await branchOf('/repo', (async () => ({ stdout: 'HEAD\n' })) as any)).toBe(null)
+  expect(await branchOf('/repo', (async () => { throw new Error('not a repository') }) as any)).toBe(null)
 })
 
 // --- issue #71: git and gh run with `cwd` set to directories the unauthenticated opencode server
 // named, so the `.git/config` there is attacker-controlled and several of its keys name commands git
 // will execute. Both of these fire on the 30s poll, before the user has typed anything.
 
-test('branchOf neutralises the hostile repo config git would otherwise obey', () => {
+test('branchOf neutralises the hostile repo config git would otherwise obey', async () => {
   let seen: any
-  branchOf('/repo', ((cmd: any, args: any) => { seen = { cmd, args }; return 'opencode/fix-tests\n' }) as any)
+  await branchOf('/repo', (async (cmd: any, args: any) => { seen = { cmd, args }; return { stdout: 'opencode/fix-tests\n' } }) as any)
   // Ahead of `-C`, so they are settings git applies rather than arguments to the subcommand.
   expect(seen.args.indexOf('-c')).toBeLessThan(seen.args.indexOf('-C'))
   const flags = seen.args.filter((_: any, i: any) => seen.args[i - 1] === '-c')

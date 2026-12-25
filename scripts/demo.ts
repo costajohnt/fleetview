@@ -191,7 +191,7 @@ render(
     // The PR and branch lookups must not shell out to gh and git — the recording runs in a sandbox
     // with no repository and no network.
     fetchPullRequestsImpl: async () => ({ prs: [], reason: null }),
-    branchOfImpl: () => 'main',
+    branchOfImpl: async () => 'main',
     // The fixture repo never exists on disk, and dispatch refuses a target directory that is gone
     // (#22) — the same injection test/app.test.ts uses.
     dirExistsImpl: () => true,

@@ -34,7 +34,7 @@ const options = (over: Record<string, unknown> = {}) => {
     initialBackend: 'opencode',
     backendRegistry: { opencode: {} },
     fetchPullRequestsImpl: vi.fn(async () => ({ prs: [], reason: null })),
-    branchOfImpl: () => null,
+    branchOfImpl: async () => null,
     roster: () => ({ groupBy: 'state', sessions: [] }),
     replaceRoster: vi.fn(),
     onSessionDeleted: vi.fn(),
@@ -147,6 +147,27 @@ test('a member another process added is in the store, as its own backend\'s, bef
   await waitFor(() => origins.length > 0)
   d.stop()
   expect(origins).toEqual(['claude'])
+})
+
+// #344: one git read per directory, on the render thread's timer: never all at once, and none lost.
+test('a pull-request refresh reads the branches a few at a time', async () => {
+  const dirs = Array.from({ length: 30 }, (_, i) => `/x/p${i}`)
+  let running = 0
+  let peak = 0
+  const branchOfImpl = async (dir: string) => {
+    peak = Math.max(peak, ++running)
+    await tick()
+    running--
+    return `b${dir}`
+  }
+  const { opts } = options({ serverReady: true, projectPollMs: 60_000, branchOfImpl })
+  opts.client.listProjects.mockImplementation(async () => dirs.map((worktree) => ({ id: worktree, worktree })))
+  const d = createDiscovery(opts)
+  d.start()
+  await waitFor(() => d.snapshot().pullRequests.branches.size > 0)
+  d.stop()
+  expect([...d.snapshot().pullRequests.branches]).toEqual(dirs.map((dir) => [dir, `b${dir}`]))
+  expect(peak).toBe(8)
 })
 
 test('activateBackend lists the new backend in the directory the dispatch just made', async () => {

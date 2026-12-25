@@ -93,7 +93,7 @@ type AppProps = {
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
-  branchOfImpl?: (dir: string) => string | null
+  branchOfImpl?: (dir: string) => Promise<string | null>
   cwd?: string
   launchDir?: string
   defaultProject?: string
@@ -595,7 +595,8 @@ export function App({
   // Only fires when a session was actually re-found, so the plain fallback can't loop.
   const rekeyed = keyedIndex < 0 && navIndex >= 0 ? navRows[navIndex].key : null
   useEffect(() => {
-    if (rekeyed) setSelectedKey(rekeyed)
+    // Only over the key it was resolved from: a keypress since that render has moved the selection.
+    if (rekeyed) setSelectedKey((key) => (key === selectedKey ? rekeyed : key))
   }, [rekeyed])
 
   // Resolve a by-identity selection request against whatever rows actually exist this render. The
@@ -844,16 +845,23 @@ export function App({
 
   // #113.4: only for a finished session in its own worktree — a session still working has commits
   // coming, and an unisolated one has nothing to merge back from. #188: mergeBackCommand now asks
-  // git whether there is anything to merge, so it is memoised on what can change the answer rather
-  // than run on every animation frame.
+  // git whether there is anything to merge, so it runs only when what can change the answer does,
+  // and the line joins the panel when git has answered.
   const peekStatus = peekTarget ? store.get(peekTarget.projectKey, peekTarget.id)?.status ?? '' : ''
   const peekParent = peekTarget && isSandbox(parents, peekTarget.projectKey) ? parents.get(peekTarget.projectKey) : undefined
-  const peekMergeBack = useMemo(
-    () => (peekTarget && peekParent && FINISHED_STATUSES.has(peekStatus)
-      ? mergeBackCommand(peekTarget.projectKey, peekParent, branchOfImpl(peekTarget.projectKey))
-      : null),
-    [peekTarget?.projectKey, peekParent, peekStatus],
-  )
+  const [peekMergeBack, setPeekMergeBack] = useState<string | null>(null)
+  useEffect(() => {
+    const dir = peekTarget?.projectKey
+    if (!dir || !peekParent || !FINISHED_STATUSES.has(peekStatus)) return
+    let stale = false
+    void branchOfImpl(dir).then((branch) => {
+      if (!stale) setPeekMergeBack(mergeBackCommand(dir, peekParent, branch))
+    })
+    return () => {
+      stale = true
+      setPeekMergeBack(null)
+    }
+  }, [peekTarget?.projectKey, peekParent, peekStatus])
 
   // After usePeek, as the discovery effect always was: the first tick flushes peek's saved replies.
   useEffect(() => {

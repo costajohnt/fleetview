@@ -400,7 +400,7 @@ test('a session on a branch with an open pull request carries it into the view',
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl,
-      branchOfImpl: () => 'opencode/fix',
+      branchOfImpl: async () => 'opencode/fix',
     }),
   )
   // No #N on rows and no count in the header — peek is where the decoration surfaces.
@@ -432,7 +432,7 @@ test('a matching branch name in another repository does not lend its pull reques
       ...deps,
       onAction: vi.fn(),
       // Both repositories sit on the same branch name; only alpha has a pull request on it.
-      branchOfImpl: () => 'dependabot/github_actions/actions/checkout-7',
+      branchOfImpl: async () => 'dependabot/github_actions/actions/checkout-7',
       fetchPullRequestsImpl: async (dir: any) =>
         dir === '/x/alpha'
           ? {
@@ -468,7 +468,7 @@ test('peeking a session with an open pull request shows it in the peek panel', a
         prs: [{ number: 77, url: 'https://github.com/o/r/pull/77', state: 'OPEN', isDraft: false, headRefName: 'opencode/fix', statusCheckRollup: [], reviewDecision: '' }],
         reason: null,
       }),
-      branchOfImpl: () => 'opencode/fix',
+      branchOfImpl: async () => 'opencode/fix',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -484,7 +484,7 @@ test('gh being unavailable leaves the roster exactly as it was', async () => {
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl: async () => ({ prs: [], reason: 'gh is not installed' }),
-      branchOfImpl: () => 'opencode/fix',
+      branchOfImpl: async () => 'opencode/fix',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -501,7 +501,7 @@ test('an open pull request adds no group and no count — the row sits with its 
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl: async () => ({ prs: [openPr(5)], reason: null }),
-      branchOfImpl: () => 'opencode/x',
+      branchOfImpl: async () => 'opencode/x',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -520,7 +520,7 @@ test('a waiting session with an open pull request stays under needs input — no
       ...deps,
       onAction: vi.fn(),
       fetchPullRequestsImpl: async () => ({ prs: [openPr(5)], reason: null }),
-      branchOfImpl: () => 'opencode/x',
+      branchOfImpl: async () => 'opencode/x',
     }),
   )
   await waitFor(() => lastFrame().includes('fix tests'))
@@ -1600,4 +1600,27 @@ test('a claude member another process adds is listed by claude', async () => {
   expect(claude.listSessions).not.toHaveBeenCalled()
   disk = { ...deps.roster, sessions: [...deps.roster.sessions, { worktree: '/x/elsewhere', id: 'c1', addedAt: 2, backend: 'claude' }] }
   await waitFor(() => lastFrame().includes('claude work'))
+})
+
+// #344: the branch lookup no longer blocks the render, so the merge-back line follows the panel in.
+test('peek opens before git names the branch, then shows the merge-back command', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root)
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'work'])
+  deps.roster = { groupBy: 'state', sessions: members }
+  const branch = deferred() as any
+  const { lastFrame, stdin } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      backends: { opencode: opencodeStub(deps), claude } as any,
+      fetchPullRequestsImpl: async () => ({ prs: [], reason: null }),
+      branchOfImpl: () => branch.promise,
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  await pressUntil(stdin, ' ', () => lastFrame().includes('reply'))
+  expect(lastFrame()).not.toContain('merge back')
+  branch.resolve('fleetview/claude-work')
+  await waitFor(() => lastFrame().includes('merge back: git -C'))
 })
