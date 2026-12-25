@@ -314,12 +314,24 @@ test('1.x: a quick command, a refusal and a lost connection all settle the shell
   await expect(run(() => Promise.reject(new Error('connect ECONNREFUSED')))).rejects.toThrow('ECONNREFUSED')
 })
 
-test('2.x: a shell call that times out is a running command; any other failure is reported', async () => {
+test('2.x: a shell call that times out is reported as unanswered; any other failure is reported', async () => {
   noteOpencodeApi(SHELL_URL, 2)
   const run = (error: Error) => new OpencodeClient(SHELL_URL, (() => Promise.reject(error)) as any).runShell('ses_1', 'npm test')
-  expect(await run(new DOMException('timed out', 'TimeoutError'))).toEqual({})
+  expect(await run(new DOMException('timed out', 'TimeoutError'))).toEqual({ unanswered: true })
   await expect(run(new TypeError('fetch failed'))).rejects.toThrow('fetch failed')
 })
+
+test('1.x: a shell answer with a status no Response can hold rejects instead of crashing', async () => {
+  const server = createServer((_req, res) => res.writeHead(700).end('{}'))
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  noteOpencodeApi(url, 1)
+  try {
+    await expect(new OpencodeClient(url).runShell('ses_1', 'ls')).rejects.toThrow(RangeError)
+  } finally {
+    server.close()
+  }
+}, 5000)
 
 // The built-in fetch drops a request whose answer takes 5 minutes to start, which kills the command.
 test('1.x: by default the shell call does not go through the built-in fetch', async () => {

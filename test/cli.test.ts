@@ -1,6 +1,7 @@
 import { test, expect, vi } from 'vitest'
 import { execFile, execFileSync } from 'node:child_process'
 import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync, utimesSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
@@ -1224,6 +1225,66 @@ test('--exec saves the member and prints the id before the shell call, then wait
   finish()
   await run
   expect(h.codes).toEqual([])
+})
+
+test('--exec says when the server has not answered, and still succeeds', async () => {
+  const h = bgHarness({ runShell: () => Promise.resolve({ unanswered: true }) })
+  await runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, h.deps)
+  expect(h.errs).toEqual(["opencode hasn't answered for ses_new after 10s, so the command is assumed to be running"])
+  expect(h.codes).toEqual([])
+})
+
+test('a failed --name rename is reported and the work is sent anyway', async () => {
+  for (const exec of [false, true]) {
+    const h = bgHarness({ renameSession: () => Promise.reject(new Error('PATCH → 500')) })
+    await runBg({ command: 'bg', prompt: 'x', cwd: '/x', name: 'n', exec }, h.deps)
+    expect(h.errs).toEqual(["couldn't name ses_new, carrying on without: PATCH → 500"])
+    expect(h.calls.map((c: any) => c[0])).toEqual(['createSession', exec ? 'runShell' : 'promptAsync'])
+    expect(h.codes).toEqual([])
+  }
+})
+
+// The real CLI against a fake 1.x server, for what only a process shows: its exit code, and that it
+// is still there when the command ends (the request's socket alone doesn't keep it alive). PATH is
+// empty so no opencode on this machine is asked for anything.
+const bgAgainst = async (answer: (req: any, res: any) => void, ...args: string[]) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleetview-bg-'))
+  const server = createHttpServer((req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url!.startsWith('/project')) return res.end('[{"id":"global","worktree":"/"}]')
+    if (/^\/session(\?|$)/.test(req.url!)) return res.end('{"id":"ses_new"}')
+    if (/^\/session\/ses_new\//.test(req.url!)) return answer(req, res)
+    res.writeHead(404).end('{}')
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  writeFileSync(join(dir, 'server.json'), JSON.stringify({ host: '127.0.0.1', port: (server.address() as any).port, pid: null }))
+  try {
+    return await execFileAsync(process.execPath, [resolvePath(import.meta.dirname, '../src/cli.ts'), 'bg', ...args], {
+      env: { ...process.env, HOME: dir, XDG_STATE_HOME: dir, FLEETVIEW_CONFIG_DIR: dir, PATH: dir, OPENCODE_SERVER_PASSWORD: '', OPENCODE_PASSWORD: '' },
+    }).then((r) => ({ code: 0, ...r }), (e: any) => ({ code: e.code, stdout: e.stdout, stderr: e.stderr }))
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+}
+
+test('bg exits 1 when the prompt is refused, naming the session it left behind', async () => {
+  const r = await bgAgainst((_req, res) => res.writeHead(500).end('{}'), 'ship it')
+  expect(r.code).toBe(1)
+  expect(r.stdout).toBe('ses_new  ship it\n')
+  expect(r.stderr).toContain('ses_new was created and is on the roster, but its prompt was not accepted')
+})
+
+// Waits out the real 10s: nothing a subprocess can be handed shortens it.
+test('bg --exec on 1.x is still connected when a command longer than 10s ends', async () => {
+  let ended: string | undefined
+  const r = await bgAgainst((_req, res) => {
+    const timer = setTimeout(() => { ended = 'finished'; res.end('{}') }, 11_500)
+    res.on('close', () => { clearTimeout(timer); ended ??= 'killed' })
+  }, '--exec', 'npm test')
+  expect(ended).toBe('finished')
+  expect(r.code).toBe(0)
+  expect(r.stderr).toContain('waiting for it to finish')
 })
 
 test('--exec reports a refused shell call, and one lost after it started, with the row kept', async () => {

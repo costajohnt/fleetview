@@ -41,7 +41,7 @@ const errorDetail = (text: string) => {
 export const waitingFetch = ((url: string, { method, headers, body }: { method: string; headers: Record<string, string>; body?: string }) =>
   new Promise<Response>((resolve, reject) => {
     const req = request(url, { method, headers, agent: false }, (res) => {
-      readText(res).then((text) => resolve(new Response(text || null, { status: res.statusCode })), reject)
+      readText(res).then((text) => resolve(new Response(text || null, { status: res.statusCode }))).catch(reject)
     })
     req.on('socket', (socket) => socket.unref())
     req.on('error', reject)

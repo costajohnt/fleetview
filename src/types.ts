@@ -117,6 +117,11 @@ export type PendingMeta = { __seq?: number; __askedAt?: number }
 // POST/GET /experimental/worktree item (schema: Worktree).
 export type Worktree = { name: string; directory: string; branch?: string }
 
+// What a backend says about a shell command it took. `running`: still going, and it ends if its
+// connection closes (opencode 1.x); settles with the command. `unanswered`: the server owns the
+// command (2.x) but hadn't answered in time, so running is an assumption.
+export type ShellRun = { running?: Promise<unknown>; unanswered?: boolean }
+
 // The 11 SSE bus events the session store handles, as a discriminated union
 // keyed on `type`. Each `properties` names only the fields the handler reads.
 // Other event types ride the same stream and the handler ignores them, so the
@@ -316,7 +321,7 @@ export type Backend = {
   // the backend that owns it.
   fork?(id: string, directory: string): Promise<{ id: string }>
   listMessages?(id: string, directory: string): Promise<OpencodeMessage[]>
-  shell?(id: string, command: string, directory: string): Promise<unknown>
+  shell?(id: string, command: string, directory: string): Promise<ShellRun>
   // Answering a pending permission or question, by the backend's own request id. Absent means the
   // backend has no channel to deliver an answer on (a headless run's denials are after the fact).
   respondPermission?(requestID: string, reply: 'once' | 'always' | 'reject', directory: string): Promise<unknown>

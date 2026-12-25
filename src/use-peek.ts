@@ -166,7 +166,10 @@ export function usePeek({
     const shell = backend.shell
     if (bang && !shell) return setPeekError({ id: row.id, message: "! shell replies run on opencode only" })
     try {
-      if (shell && bang) await shell(row.id, body, row.projectKey)
+      if (shell && bang) {
+        const { running } = await shell(row.id, body, row.projectKey)
+        running?.catch(() => setPeekError({ id: row.id, message: 'the shell command failed after it started' }))
+      }
       // A follow-up IS in the Backend contract (prompt()) — on opencode it is the same promptAsync
       // call this always made, and on both process backends it is a resume of the same session.
       else await backend.prompt(row.id, body, row.projectKey)

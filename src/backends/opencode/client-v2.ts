@@ -8,13 +8,13 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
-import type { ListedSession, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, Project, QuestionAsked, StatusSnapshot, Worktree } from '../../types.ts'
+import type { ListedSession, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, Project, QuestionAsked, ShellRun, StatusSnapshot, Worktree } from '../../types.ts'
 import type { RosterClient } from './client.ts'
 import { asString, isRecord } from '../../types.ts'
 import { opencodeRequest } from './request.ts'
 import { stateDir } from '../../paths.ts'
 import { deleteMergedBranch, isNewWorktreeOf, opencodeWorktreeBranch, putOnOpencodeBranch } from '../../worktree.ts'
-import type { AgentInfo, CommandInfo, ModelSelection, ProvidersResponse, ShellRun } from './client.ts'
+import type { AgentInfo, CommandInfo, ModelSelection, ProvidersResponse } from './client.ts'
 
 type Auth = () => string | undefined
 
@@ -309,13 +309,16 @@ export class OpencodeV2Client implements RosterClient {
     return this.req('POST', `/api/session/${encodeURIComponent(id)}/interrupt`, undefined, directory)
   }
   // 2.x has no agent on the shell call. #339: it too answers when the command exits, but the server
-  // owns the command (opencode v2.6.7 session/session.ts forks it outside the request), so a timeout
-  // means it is running and the connection can go.
+  // owns the command (opencode v2.6.7 session/session.ts forks it outside the request), so on a
+  // timeout the connection can go.
   async runShell(id: string, command: string, directory?: string, _agent?: string): Promise<ShellRun> {
-    await this.req('POST', `/api/session/${encodeURIComponent(id)}/shell`, { command }, directory).catch((e: unknown) => {
-      if ((e as Error)?.name !== 'TimeoutError') throw e
-    })
-    return {}
+    return this.req('POST', `/api/session/${encodeURIComponent(id)}/shell`, { command }, directory).then(
+      () => ({}),
+      (e: unknown) => {
+        if ((e as Error)?.name !== 'TimeoutError') throw e
+        return { unanswered: true }
+      },
+    )
   }
 
   // Replies are routed by session in 2.x, and fleetview only holds the request id, so the pending

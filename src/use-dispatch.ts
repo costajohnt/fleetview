@@ -181,8 +181,10 @@ export function useDispatch({
       addMember(directory, session.id, { ...(shell ? { shell: true } : {}), prompt: text.slice(0, 2000) })
       // Same launch --agent fallback — a `fleetview --agent foo` run must not silently send `!` jobs
       // as 'build' (the CLI's runBg --exec honors it).
-      if (shell) await client.runShell(session.id, text, directory, agent ?? 'build')
-      else await client.promptAsync(session.id, text, directory)
+      if (shell) {
+        const { running } = await client.runShell(session.id, text, directory, agent ?? 'build')
+        running?.catch(() => flash(`shell job failed after it started: ! ${truncateGraphemes(stripControl(text).replace(/\s+/g, ' '), 40)}`, 5000))
+      } else await client.promptAsync(session.id, text, directory)
       return session.id
     },
     relist: (directory) => client.listSessions(directory),

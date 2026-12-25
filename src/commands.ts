@@ -191,9 +191,15 @@ export async function runBg(
   commitRosterOps(rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   log(`${session.id}  ${args.exec ? '!' : ''}${(args.prompt ?? '').slice(0, 60)}`)
   // Only now: the session exists whatever these do, and a shell job can run for as long as it likes.
-  if (args.name) await client.renameSession(session.id, args.name, dir)
-  if (!args.exec) return void (await client.promptAsync(session.id, args.prompt ?? '', dir))
-  const { running } = await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
+  const reason = (e: unknown) => stripControl(e instanceof Error ? e.message : String(e))
+  // A title is not worth losing the work over.
+  if (args.name) await client.renameSession(session.id, args.name, dir).catch((e: unknown) => error(`couldn't name ${session.id}, carrying on without: ${reason(e)}`))
+  const unsent = (e: unknown): never => {
+    throw new Error(`${session.id} was created and is on the roster, but its ${args.exec ? 'command' : 'prompt'} was not accepted: ${reason(e)}`)
+  }
+  if (!args.exec) return void (await client.promptAsync(session.id, args.prompt ?? '', dir).catch(unsent))
+  const { running, unanswered } = await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build').catch(unsent)
+  if (unanswered) error(`opencode hasn't answered for ${session.id} after 10s, so the command is assumed to be running`)
   if (!running) return
   // #339: opencode 1.x kills the command when this process's connection closes, so exiting now would.
   error(`${session.id} is still running, and opencode 1.x stops it if this command exits; waiting for it to finish`)
@@ -201,7 +207,7 @@ export async function runBg(
   try {
     await running
   } catch (e) {
-    throw new Error(`the shell job on ${session.id} failed after it started: ${stripControl((e as Error).message)}`)
+    throw new Error(`the shell job on ${session.id} failed after it started: ${reason(e)}`)
   } finally {
     clearInterval(hold)
   }

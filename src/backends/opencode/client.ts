@@ -1,4 +1,4 @@
-import type { Session, ListedSession, OpencodeMessage, Project, PermissionAsked, QuestionAsked, OpencodeSessionStatus, StatusSnapshot, Worktree } from '../../types.ts'
+import type { Session, ListedSession, OpencodeMessage, Project, PermissionAsked, QuestionAsked, OpencodeSessionStatus, ShellRun, StatusSnapshot, Worktree } from '../../types.ts'
 import { opencodeRequest, REQUEST_MS, waitingFetch } from './request.ts'
 import { isRecord } from '../../types.ts'
 import { OpencodeV2Client } from './client-v2.ts'
@@ -91,10 +91,6 @@ export const resetOpencodeApiMemo = () => {
   apiByUrl.clear()
   settledApi.clear()
 }
-
-// A shell command the server took. `running` is there only when the command is still going AND ends if
-// its connection closes (1.x): it settles with the command, for a caller about to exit.
-export type ShellRun = { running?: Promise<unknown> }
 
 // What the roster and its hooks actually call on a client, and the type App takes rather than the
 // class itself: a class with a private field can only ever be satisfied by an instance of it, which

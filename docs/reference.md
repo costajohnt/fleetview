@@ -63,7 +63,8 @@ does — grep's convention, so `fleetview status && notify-send "fleet needs you
 looks. `watch` prints new output as it arrives and returns when the session goes idle.
 
 `bg` prints the session id and returns; the session carries on without it. `bg --exec` waits up to 10
-seconds for the command. On opencode 2.x it then returns and the command keeps running. On 1.x the
+seconds for the command. On opencode 2.x it then says there was no answer yet, assumes
+the command is running, and returns; the server keeps it going. On 1.x the
 command would be stopped with the connection that started it, so `bg --exec` says so on stderr and
 stays until the command finishes (`^c` stops the command too). The id is printed first either way.
 

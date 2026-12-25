@@ -788,6 +788,23 @@ test('a repeated number key does not answer the next queued question until it ha
   expect(deps.client.respondQuestion).toHaveBeenLastCalledWith('q2', [['yes']], '/x/alpha')
 })
 
+test('a ! reply whose command fails after it started is reported in peek', async () => {
+  const deps = makeDeps()
+  let fail: (e: Error) => void = () => {}
+  deps.client.runShell = vi.fn(() => Promise.resolve({ running: new Promise((_, reject) => { fail = reject }) }))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('> █ reply'))
+  stdin.write('!npm test')
+  await waitFor(() => lastFrame().includes('!npm test█'))
+  stdin.write('\r')
+  await waitFor(() => deps.client.runShell.mock.calls.length > 0)
+  await tick()
+  fail(new Error('socket hang up'))
+  await waitFor(() => lastFrame().includes('the shell command failed after it started'))
+})
+
 test('typing in peek and pressing ⏎ sends a follow-up prompt to that session', async () => {
   const deps = makeDeps()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
