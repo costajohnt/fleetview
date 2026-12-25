@@ -474,6 +474,17 @@ test('a worktree with an embedded repo staged as a gitlink (no .gitmodules) is k
   expect(existsSync(wt)).toBe(true)
 })
 
+test('a worktree whose index listing is over 1MB can still be removed', () => {
+  const repo = makeRepo()
+  const git = (args: string[], input?: string) => execFileSync('git', ['-C', repo.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', input }).trim()
+  const blob = git(['hash-object', '-w', '--stdin'], 'x')
+  const pad = 'd'.repeat(200)
+  git(['update-index', '--index-info'], Array.from({ length: 5000 }, (_, i) => `100644 ${blob}\t${pad}/${i}\n`).join(''))
+  git(['commit', '-qm', 'many files'])
+  const wt = makeWorktree(repo, 'large')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: true })
+})
+
 // --- #113.4: the merge-back command line ---
 
 test('mergeBackCommand names the parent repository and the session branch', () => {

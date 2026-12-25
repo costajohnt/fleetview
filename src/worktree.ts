@@ -167,6 +167,9 @@ const git = (dir: string, args: string[], run = execFileSync, configDirs = [dir]
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: gitFilterSafeEnv(),
+      // The default 1MB is about 13,000 lines of `ls-files -s`; past it every worktree of a large
+      // repository would read as unreadable and never be removed.
+      maxBuffer: 256 * 1024 * 1024,
     }).trim()
   } catch (e) {
     const said = String((e as { stderr?: unknown })?.stderr ?? '').trim().split('\n').pop()
