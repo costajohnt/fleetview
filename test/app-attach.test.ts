@@ -33,8 +33,14 @@ test('a ! dispatch that fails while a session is attached is reported on detach'
   await waitFor(() => lastFrame().includes('dispatched into'))
   await pressUntil(stdin, '\r', () => detach)
   await waitFor(() => lastFrame() === '')
-  fail(new Error('socket hang up'))
-  await tick()
+  // Long enough attached for a notice shown at once to have expired unseen.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fail(new Error('socket hang up'))
+    await vi.advanceTimersByTimeAsync(10_000)
+  } finally {
+    vi.useRealTimers()
+  }
   detach({ detached: true, sessionId: 's1', worktree: '/x/alpha' })
   await waitFor(() => lastFrame().includes('shell job failed after it started: ! npm test'))
 })
