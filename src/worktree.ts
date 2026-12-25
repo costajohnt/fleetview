@@ -181,13 +181,11 @@ const git = (dir: string, args: string[], run = execFileSync, configDirs = [dir]
 // `.gitmodules` alone is not sufficient: `git add <dir>` where <dir> is a repository stages a
 // gitlink (mode 160000) without creating `.gitmodules`. Checking `ls-files -s` for 160000 entries
 // catches embedded repos the file-presence check misses.
+// Errors propagate: in worktreeSafety they fall into the 'could not read the worktree' catch;
+// in removeLocalWorktree they throw and keep the worktree. Both are fail-closed.
 const hasSubmodules = (dir: string, run = execFileSync) => {
   if (existsSync(join(dir, '.gitmodules'))) return true
-  try {
-    return git(dir, ['ls-files', '-s'], run).split('\n').some((line) => line.startsWith('160000 '))
-  } catch {
-    return false
-  }
+  return git(dir, ['ls-files', '-s'], run).split('\n').some((line) => line.startsWith('160000 '))
 }
 
 // Worktrees for the process-backed CLIs, made locally because there is no server to ask. Same shape
@@ -335,8 +333,8 @@ export async function putOnOpencodeBranch(dir: string, removeWorktree: () => Pro
 // repository — measuring against the parent instead asks the question that actually matters, which
 // is whether deleting this branch would lose work that exists nowhere else.
 export function worktreeSafety(dir: string, parentDir: string | null | undefined, run = execFileSync) {
-  if (hasSubmodules(dir, run)) return { removable: false, dirty: false, unpushed: true, reason: 'contains submodules' }
   try {
+    if (hasSubmodules(dir, run)) return { removable: false, dirty: false, unpushed: true, reason: 'contains submodules' }
     const dirty = git(dir, ['status', '--porcelain', '--ignore-submodules=all'], run).length > 0
     let base
     try {

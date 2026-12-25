@@ -285,6 +285,7 @@ test('a parent on a detached HEAD is not a base, so real commits are not approve
 // false, so without the guard an unread count read as "nothing unpushed" and approved the delete.
 test('worktreeSafety refuses when the unpushed count cannot be parsed', () => {
   const run = ((cmd: any, args: string[]) => {
+    if (args.includes('ls-files')) return '' // no gitlinks
     if (args.includes('status')) return ''
     if (args.includes('rev-parse')) return 'origin/main'
     if (args.includes('rev-list')) return 'warning: refname is ambiguous'
@@ -292,6 +293,18 @@ test('worktreeSafety refuses when the unpushed count cannot be parsed', () => {
     throw new Error(`unexpected git ${args.join(' ')}`)
   }) as any
   expect(worktreeSafety('/wt', '/repo', run)).toEqual({ removable: false, dirty: false, unpushed: true, reason: 'could not count unpushed commits' })
+})
+
+// #356: if ls-files -s fails (e.g. maxBuffer exceeded on a large repo), worktreeSafety must
+// refuse rather than pass the worktree as safe. The call is inside the try-catch that yields
+// 'could not read the worktree', so errors are fail-closed.
+test('worktreeSafety refuses when ls-files -s throws, treating the worktree as unreadable', () => {
+  const run = ((cmd: any, args: string[]) => {
+    if (args.includes('config')) return '' // no filter drivers configured
+    if (args.includes('ls-files')) throw new Error('stdout maxBuffer length exceeded')
+    throw new Error(`unexpected git ${args.join(' ')}`)
+  }) as any
+  expect(worktreeSafety('/wt', '/repo', run)).toMatchObject({ removable: false, reason: 'could not read the worktree' })
 })
 
 // --- issue #71: `dir` and `parentDir` are paths the unauthenticated opencode server named, so the
