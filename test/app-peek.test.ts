@@ -701,6 +701,168 @@ test('a number key answers the oldest pending question with that option label', 
   await waitFor(() => !lastFrame().includes('? question')) // optimistically cleared
 })
 
+// #355: the reply carries one answer per question, so one key can't answer several.
+test('a number key refuses a request that asks several questions and points to attach', async () => {
+  const deps = makeDeps()
+  deps.client.respondQuestion = vi.fn(() => Promise.resolve({}))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const ask = (question: string) => ({ question, header: 'h', options: [{ label: 'yes', description: '' }, { label: 'no', description: '' }] })
+  deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'question.asked', properties: { sessionID: 's1', id: 'q1', questions: [ask('rebase?'), ask('push?')] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('asks 2 questions at once: → to attach'))
+  expect(lastFrame()).not.toContain('1. yes')
+  stdin.write('1')
+  await waitFor(() => lastFrame().includes('it asks 2 questions at once'))
+  expect(deps.client.respondQuestion).not.toHaveBeenCalled()
+  expect(lastFrame()).toContain('? question: rebase?')
+})
+
+// #355: a held or doubled key reaches peek after the next queued request is already the oldest.
+// Advances Date.now by hand: each ignored press starts the second again, so a held key never gets through.
+const repeatThenWait = async (stdin: any, key: string, answered: () => number) => {
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    stdin.write(key)
+    await vi.waitFor(() => expect(answered()).toBe(1))
+    await tick()
+    for (let i = 0; i < 3; i++) {
+      now += 600
+      stdin.write(key)
+      await tick()
+    }
+    expect(answered()).toBe(1)
+    now += 1000
+    stdin.write(key)
+    await vi.waitFor(() => expect(answered()).toBe(2))
+  } finally {
+    clock.mockRestore()
+  }
+}
+
+test.each(['y', 'a'])('a repeated %s does not approve the next queued permission until it has been up a while', async (key) => {
+  const deps = makeDeps()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  const ask = (id: string, patterns: string[]) =>
+    deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id, permission: 'bash', patterns, always: ['x*'] } })
+  const lines = (n: number) => [Array.from({ length: n }, (_, i) => `echo ${i}`).join('\n')]
+  // The longest request peek can show here: one more row, such as an error line, would withdraw y/a.
+  ask('p0', lines(60))
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('→ attach to review'))
+  let fits = 60
+  while (!lastFrame().includes('y allow')) {
+    ask('p0', lines(--fits))
+    await tick()
+  }
+  expect(fits).toBeGreaterThan(1)
+  stdin.write('d')
+  await waitFor(() => deps.client.respondPermission.mock.calls.length > 0 && !lastFrame().includes('⚠ permission'))
+  deps.client.respondPermission.mockClear()
+  stdin.write('\x1b') // reopened, so p1 is the request peek opens on
+  await waitFor(() => !lastFrame().includes('> █ reply'))
+  ask('p1', ['ls'])
+  ask('p2', lines(fits))
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('(+1 more)'))
+  await repeatThenWait(stdin, key, () => deps.client.respondPermission.mock.calls.length)
+  expect(deps.client.respondPermission).toHaveBeenLastCalledWith('p2', key === 'y' ? 'once' : 'always', '/x/alpha')
+})
+
+test('a repeated number key does not answer the next queued question until it has been up a while', async () => {
+  const deps = makeDeps()
+  deps.client.respondQuestion = vi.fn(() => Promise.resolve({}))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.connectEventsImpl.mock.calls.length > 0)
+  for (const id of ['q1', 'q2'])
+    deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'question.asked', properties: { sessionID: 's1', id, questions: [{ question: id, header: 'h', options: [{ label: 'yes', description: '' }] }] } })
+  await tick()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('1. yes'))
+  await repeatThenWait(stdin, '1', () => deps.client.respondQuestion.mock.calls.length)
+  expect(deps.client.respondQuestion).toHaveBeenLastCalledWith('q2', [['yes']], '/x/alpha')
+})
+
+test('a ! reply whose command fails after it started is reported in peek', async () => {
+  const deps = makeDeps()
+  let fail: (e: Error) => void = () => {}
+  deps.client.runShell = vi.fn(() => Promise.resolve({ running: new Promise((_, reject) => { fail = reject }) }))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('> █ reply'))
+  stdin.write('!npm test')
+  await waitFor(() => lastFrame().includes('!npm test█'))
+  stdin.write('\r')
+  await waitFor(() => deps.client.runShell.mock.calls.length > 0)
+  await tick()
+  fail(new Error('socket hang up'))
+  await waitFor(() => lastFrame().includes('the shell command failed after it started'))
+  stdin.write('\x1b')
+  await waitFor(() => lastFrame().includes('shell job failed after it started: ! npm test'))
+})
+
+// Peek a session, run `!npm test` in it, and close peek: `fail` then ends the command on 1.x.
+const startShellReply = async () => {
+  const deps = makeDeps()
+  let fail: (e: Error) => void = () => {}
+  deps.client.runShell = vi.fn(() => Promise.resolve({ running: new Promise((_, reject) => { fail = reject }) }))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('> █ reply'))
+  stdin.write('!npm test')
+  await waitFor(() => lastFrame().includes('!npm test█'))
+  stdin.write('\r')
+  await waitFor(() => deps.client.runShell.mock.calls.length > 0 && lastFrame().includes('> █ reply'))
+  stdin.write('\x1b')
+  await waitFor(() => !lastFrame().includes('> █ reply'))
+  return { deps, stdin, lastFrame, fail: () => fail(new Error('socket hang up')) }
+}
+
+test('a ! reply that fails while another peek is open is reported once peek closes', async () => {
+  const { stdin, lastFrame, fail } = await startShellReply()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('> █ reply'))
+  fail()
+  await tick()
+  stdin.write('\x1b')
+  await waitFor(() => lastFrame().includes('shell job failed after it started: ! npm test'))
+})
+
+test.each([
+  ['stopped with ^x', async ({ deps, stdin, lastFrame }: any) => {
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes('stopped "fix tests"'))
+    // The server's idle after the abort is what settles the row as stopped.
+    deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+    await waitFor(() => !lastFrame().includes('1 working'))
+  }],
+  ['deleted with ^x^x, before the server has answered the delete', async ({ deps, stdin, lastFrame }: any) => {
+    deps.client.deleteSession = vi.fn(() => new Promise(() => {}))
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes('stopped "fix tests"'))
+    stdin.write('\x18')
+    await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
+  }],
+  ['deleted from elsewhere', async ({ deps, lastFrame }: any) => {
+    deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'session.deleted', properties: { info: { id: 's1' } } })
+    await waitFor(() => !lastFrame().includes('1 working'))
+  }],
+])('a ! command whose session the user ended raises no failure: %s', async (_name, end) => {
+  const h = await startShellReply()
+  await end(h)
+  h.fail()
+  for (let i = 0; i < 5; i++) await tick()
+  expect(h.lastFrame()).not.toContain('failed after it started')
+})
+
 test('typing in peek and pressing ⏎ sends a follow-up prompt to that session', async () => {
   const deps = makeDeps()
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))

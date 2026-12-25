@@ -252,6 +252,20 @@ test('! dispatches a shell job instead of prompting a model', async () => {
   expect(deps.client.promptAsync).not.toHaveBeenCalled()
 })
 
+test('a ! dispatch whose command fails after it started is reported', async () => {
+  const deps = withVocab(makeDeps())
+  let fail: (e: Error) => void = () => {}
+  deps.client.runShell = vi.fn(() => Promise.resolve({ running: new Promise((_, reject) => { fail = reject }) }))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('!npm test')
+  await waitFor(() => lastFrame().includes('!npm test█'))
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatched into'))
+  fail(new Error('socket hang up'))
+  await waitFor(() => lastFrame().includes('shell job failed after it started: ! npm test'))
+})
+
 // The `!` branch used to pass `agent ?? 'build'` while the prompt branch fell back to the launch
 // --agent default, so a `fleetview --agent reviewer` run silently sent shell jobs as build.
 test('! dispatch falls back to the launch --agent default like the prompt branch', async () => {

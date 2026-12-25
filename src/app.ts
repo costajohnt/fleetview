@@ -8,7 +8,7 @@ import { connectEvents } from './backends/opencode/event-mux.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND, NO_AGENT_CLI, resolveBackend } from './backends/index.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
-import { stripControl } from './text-utils.ts'
+import { stripControl, truncateGraphemes } from './text-utils.ts'
 import { diffRoster, withMember, withoutMember, type Roster as RosterType, type RosterOp } from './roster-store.ts'
 import { Roster, flattenGroups, navigableRows } from './ui/roster.ts'
 import { DispatchInput, inputRows, INPUT_BOX_ROWS } from './ui/dispatch-input.ts'
@@ -75,13 +75,14 @@ type AppProps = {
   notices?: { show: ((message: string) => void) | null; queued: string[] }
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
+  // Required, like persistRoster below: a roster mounted without them runs and never saves.
   // false: the save was skipped (another instance held the lock) and must be retried.
-  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
+  persistSeen: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
   roster?: RosterState
   // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
   // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
   // makePersistRoster's carries it, and without it the cross-instance roster sync is simply off.
-  persistRoster?: ((roster: RosterState, ops: RosterOp[]) => void) & { reload?: () => RosterState | null }
+  persistRoster: ((roster: RosterState, ops: RosterOp[]) => void) & { reload?: () => RosterState | null }
   initialModel?: ModelPair | null
   initialAgent?: string | null
   backends?: Record<string, Backend>
@@ -266,7 +267,7 @@ export function App({
   // during an attach/detach cycle, which re-renders via `attached` anyway. Not persisted across
   // restarts — a stale bold weeks later is worse than none.
   const lastAttached = useRef<{ id: string; projectKey: string } | null>(null)
-  // #204: notices held for the return to the roster, drained by the attach's `back()`. A list, so a
+  // #204: notices held for the return to the roster, drained by the effect below `tell`. A list, so a
   // dispatch-then-attach that arrives while another session is attached still gets its say.
   const returnNotices = useRef<string[]>([])
   // #222: the attach waiting for Ink to let go of the terminal. See `attach`.
@@ -352,7 +353,6 @@ export function App({
   // stream stalled behind them. Coalesce to at most one write per second, and flush on the way out
   // so nothing in the last second is lost.
   useEffect(() => {
-    if (!persistSeen) return
     let timer: ReturnType<typeof setTimeout> | null = null
     // A failed save must not escape the timer or the unmount cleanup that runs this: an uncaught
     // throw there exits the TUI over a full or read-only disk. Same rule as the roster save in
@@ -653,7 +653,7 @@ export function App({
     // the TUI over a disk hiccup). The in-memory update stands; persist keeps the ops and retries
     // them on the next change.
     try {
-      persistRoster?.(updated, diffRoster(before, updated))
+      persistRoster(updated, diffRoster(before, updated))
     } catch {
       flash("couldn't save roster — will retry on next change")
     }
@@ -674,19 +674,39 @@ export function App({
     }, ms)
   }, [])
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
+  // For a line that must be seen: the notice line is only drawn on the roster, so a flash made behind
+  // peek, help or an attached session would expire unseen. Those wait for the return.
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const tell = (line: string) => {
+    if (attachedRef.current || modeRef.current !== 'roster') returnNotices.current.push(line)
+    else flash(line, 6000)
+  }
+  useEffect(() => {
+    if (mode === 'roster' && !attached && returnNotices.current.length) flash(returnNotices.current.splice(0).join('; '), 5000)
+  }, [mode, attached])
+  // A `!` command that opencode 1.x runs on our connection (ShellRun.running) and that then failed.
+  // Not said for one the user stopped or deleted: deleting its session can fail the call.
+  const watchShell = (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string, failed?: () => void) => {
+    const onRoster = () => rosterRef.current.sessions.some((m) => m.worktree === projectKey && m.id === id)
+    const wasOnRoster = onRoster()
+    running?.catch(() => {
+      const row = store.get(projectKey, id)
+      if (!row || row.status === 'stopped' || (wasOnRoster && !onRoster())) return
+      failed?.()
+      tell(`shell job failed after it started: ! ${truncateGraphemes(stripControl(command).replace(/\s+/g, ' '), 40)}`)
+    })
+  }
   // Lines that land in one pass are buffered and shown together, or the second flash would replace
   // the first. Each is cut to its first sentence: the notice line is one row, and the host keeps the
-  // whole text in exit.log. While attached a flash would expire unseen, so those wait for the detach
-  // like returnNotices do.
+  // whole text in exit.log.
   useEffect(() => {
     if (!notices) return
     const pending: string[] = []
     let timer: ReturnType<typeof setImmediate> | null = null
     const flush = () => {
       timer = null
-      const line = pending.splice(0).map(firstSentence).join('; ')
-      if (attachedRef.current) returnNotices.current.push(line)
-      else flash(line, 6000)
+      tell(pending.splice(0).map(firstSentence).join('; '))
     }
     const show = (message: string) => {
       pending.push(message)
@@ -696,7 +716,7 @@ export function App({
     notices.queued.splice(0).forEach(show)
     return () => {
       if (timer) clearImmediate(timer)
-      notices.queued.push(...pending) // unshown: the next roster or the exit path gets them
+      notices.queued.push(...pending, ...returnNotices.current.splice(0)) // unshown: the next roster or the exit path gets them
       if (notices.show === show) notices.show = null
     }
   }, [])
@@ -789,9 +809,7 @@ export function App({
         // launch failure, an instant silent death), so the row was never attached to.
         if (message && !result?.detached) lastAttached.current = previous
         // Joined, not either-or: an attach that failed still leaves the dispatched session running.
-        const queued = returnNotices.current.splice(0).join('; ')
-        const said = [message, queued].filter(Boolean).join('; ')
-        if (said) flash(said, queued ? 5000 : 4000)
+        if (message) returnNotices.current.unshift(message)
       }
       done.then(back, () => back())
       return
@@ -840,6 +858,7 @@ export function App({
     serverReady,
     attached,
     permissionFit,
+    watchShell,
   })
 
   // #113.4: only for a finished session in its own worktree — a session still working has commits
@@ -910,6 +929,7 @@ export function App({
     setInput,
     flash,
     progress,
+    watchShell,
     attach,
     expandPastes,
     dispatchTarget,

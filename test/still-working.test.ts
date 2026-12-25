@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { waitFor } from './helpers.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { createCopilotBackend } from '../src/backends/copilot/index.ts'
 import { endRun, STILL_WORKING } from '../src/backends/ps.ts'
@@ -122,7 +123,8 @@ test('claude events() appends synthetic result for a run that shows working but 
   const runDir = join(tmp(), 'runs')
   mkdirSync(runDir, { recursive: true })
   const id = randomUUID()
-  // Simulate a run dispatched by a previous fleetview: meta exists, log has only the init line.
+  // Simulate a run dispatched by a previous fleetview: meta exists, log has only the init line and the
+  // start of one the kill cut short, which must not swallow the result (#351).
   writeFileSync(
     join(runDir, `${id}.json`),
     JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: Date.now() }),
@@ -130,15 +132,14 @@ test('claude events() appends synthetic result for a run that shows working but 
   )
   writeFileSync(
     join(runDir, `${id}.jsonl`),
-    JSON.stringify({ type: 'system', subtype: 'init', session_id: id }) + '\n',
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: id }) + '\n{"type":"assis',
     { mode: 0o600 },
   )
   // pid 9999 is dead: psImpl returns null (confirmed dead, not 'unavailable').
   const psImpl = (_pid: number) => null as any
   const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn() as any, psImpl, pollMs: 20 })
   const sub = b.events({ directory: '/repo/alpha' }, { onEvent: () => {} })
-  // Allow at most a few poll cycles for the dead-pid detection to fire.
-  await new Promise<void>((r) => setTimeout(r, 100))
+  await waitFor(() => readFileSync(join(runDir, `${id}.jsonl`), 'utf8').includes('"result"'))
   sub.stop()
   await sub.done
   const log = readFileSync(join(runDir, `${id}.jsonl`), 'utf8')
@@ -149,20 +150,22 @@ test('claude events() appends synthetic result for a run that shows working but 
 })
 
 // A run a previous fleetview dispatched: meta on disk (pid 9999), log holding only init. The clock
-// moves 10s per read, so every poll is past the sweep's throttle. `during` runs between polls.
-// Returns the result lines in the log afterwards.
-async function sweepRun(ps: (pid: number, id: string) => any, during?: (runDir: string, id: string) => void) {
+// moves `step` per read, 10s by default, so every poll is past the sweep's throttle. `during` runs once
+// ps has been asked, and ten more polls follow. Returns the result lines in the log afterwards.
+async function sweepRun(ps: (pid: number, id: string) => any, during?: (runDir: string, id: string) => void, step = 10_000) {
   const runDir = join(tmp(), 'runs')
   mkdirSync(runDir, { recursive: true })
   const id = randomUUID()
   writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: Date.now() }), { mode: 0o600 })
   writeFileSync(join(runDir, `${id}.jsonl`), JSON.stringify({ type: 'system', subtype: 'init', session_id: id }) + '\n', { mode: 0o600 })
-  let clock = 0
-  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn() as any, psImpl: (pid: number) => ps(pid, id), pollMs: 10, now: () => (clock += 10_000) })
+  let polls = 0 // the sweep reads the clock once per poll
+  const psImpl = vi.fn((pid: number) => ps(pid, id))
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn() as any, psImpl, pollMs: 1, now: () => ++polls * step })
   const sub = b.events({ directory: '/repo/alpha' }, { onEvent: () => {} })
-  await new Promise<void>((r) => setTimeout(r, 60))
+  await waitFor(() => psImpl.mock.calls.length > 0)
   during?.(runDir, id)
-  await new Promise<void>((r) => setTimeout(r, 100))
+  const seen = polls
+  await waitFor(() => polls >= seen + 10)
   sub.stop()
   await sub.done
   return readFileSync(join(runDir, `${id}.jsonl`), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.type === 'result')
@@ -184,6 +187,13 @@ test('a live pid that started with the run is left alone even when its argv does
 test('the sweep leaves a run alone while ps cannot say, or the pid is still this run (#258)', async () => {
   expect(await sweepRun(() => 'unavailable')).toHaveLength(0)
   expect(await sweepRun((_pid, id) => ({ startedAt: 1, command: `claude -p --session-id ${id}` }))).toHaveLength(0)
+})
+
+// #351: ps is a synchronous fork on the render thread, so not one per poll.
+test('the sweep asks ps about a run once per window, not once per poll', async () => {
+  const ps = vi.fn(() => 'unavailable')
+  await sweepRun(ps, undefined, 1)
+  expect(ps).toHaveBeenCalledTimes(1)
 })
 
 // Another instance resumed the session: meta.json now names a new live pid and the log has a fresh

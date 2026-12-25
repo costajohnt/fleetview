@@ -20,6 +20,31 @@ const setRows = (stdout: any, rows: number) => {
   stdout.emit('resize')
 }
 
+test('a ! dispatch that fails while a session is attached is reported on detach', async () => {
+  const deps = makeDeps()
+  let fail: (e: Error) => void = () => {}
+  deps.client.runShell = vi.fn(() => Promise.resolve({ running: new Promise((_, reject) => { fail = reject }) }))
+  let detach: any
+  const onAction = vi.fn((a: any) => (a.type === 'enter' ? new Promise((r) => { detach = r }) : undefined))
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await typeText(stdin, lastFrame, '!npm test')
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatched into'))
+  await pressUntil(stdin, '\r', () => detach)
+  await waitFor(() => lastFrame() === '')
+  // Long enough attached for a notice shown at once to have expired unseen.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fail(new Error('socket hang up'))
+    await vi.advanceTimersByTimeAsync(10_000)
+  } finally {
+    vi.useRealTimers()
+  }
+  detach({ detached: true, sessionId: 's1', worktree: '/x/alpha' })
+  await waitFor(() => lastFrame().includes('shell job failed after it started: ! npm test'))
+})
+
 // #59: `if (backgrounded) setBackgrounded(null)` ran before every other branch, so any byte in the
 // post-resume quiet window — a fragment of the child's terminal-query answers, a mouse report —
 // destroyed the Esc-undo. Unlike clearing the input, that one is not recoverable.

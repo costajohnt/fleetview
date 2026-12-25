@@ -47,6 +47,7 @@ function makeDeps(): any {
     serverReady: true,
     roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }], collapsed: [] },
     persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
     dirExistsImpl: () => true,
   }
 }

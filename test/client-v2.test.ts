@@ -409,7 +409,7 @@ test('2.x events translate to the 1.x events the store handles', () => {
   // deltas accumulate into the part's whole text, as 1.x sent it
   t({ type: 'session.text.delta', data: { sessionID: 's', assistantMessageID: 'm', ordinal: 0, delta: 'Hel' } })
   expect(t({ type: 'session.text.delta', data: { sessionID: 's', assistantMessageID: 'm', ordinal: 0, delta: 'lo' } })).toEqual([
-    { type: 'message.part.updated', properties: { sessionID: 's', part: { type: 'text', text: 'Hello', messageID: 'm' } } },
+    { type: 'message.part.updated', properties: { sessionID: 's', part: { type: 'text', id: 'm:0', text: 'Hello', messageID: 'm' } } },
   ])
   expect(t({ type: 'session.execution.failed', data: { sessionID: 's', error: { type: 'APIError', message: 'x' } } })[0]).toEqual({ type: 'session.error', properties: { sessionID: 's', error: { name: 'APIError', data: { message: 'x' } } } })
   expect(t({ type: 'form.created', data: { form } })[0]).toMatchObject({ type: 'question.asked', properties: { id: 'frm_1', sessionID: 'ses_1' } })

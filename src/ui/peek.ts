@@ -61,11 +61,19 @@ export function wrapLines(text: string, columns: number) {
 // row started previewing the same pending request this panel banners (#7) — one label, one place,
 // so the row and the panel can never describe the same request differently.
 
+// A reply answers every question of a request at once, so one that asks several can't take a single
+// pick. Says so, for peek's hint and `fleetview answer`; null for an ordinary request.
+export const severalQuestions = (q: PeekQuestion | null | undefined): string | null => {
+  const count = q?.questions?.length ?? 0
+  return count > 1 ? `asks ${count} questions at once` : null
+}
+
 // Stripped here rather than at each render site so peek's numbered list, the Tab suggestion and
 // use-peek's answer all get a clean label from one place. Stripping before the answer goes back on
 // the wire is deliberate: a label that only matches with an ESC in it is not a label worth echoing.
+// None for a request with several questions (severalQuestions): a pick would answer only the first.
 export const questionOptions = (q: PeekQuestion | null | undefined): PeekQuestionOption[] =>
-  (q?.questions?.[0]?.options ?? []).map((o) => (typeof o?.label === 'string' ? { ...o, label: stripControl(o.label) } : o))
+  (severalQuestions(q) ? [] : q?.questions?.[0]?.options ?? []).map((o) => (typeof o?.label === 'string' ? { ...o, label: stripControl(o.label) } : o))
 
 // "Press Tab to fill the input with a suggested reply." The only reply fleetview can suggest honestly
 // is one the session already offered: the first option of a pending question. With no options
@@ -278,6 +286,7 @@ export function Peek({
   // numbered list and you can press a number key to pick one." Capped at 9 because that's how
   // many single keypresses there are — and capped again below by whatever the viewport allows,
   // since banners plus nine options can exceed a short terminal on their own.
+  const several = severalQuestions(pendingQuestions[0])
   const allOptions = questionLineText ? questionOptions(pendingQuestions[0]).slice(0, 9) : []
   // Fixed cost before options: title + reply + each banner and its hint + the error line.
   const fixedReserve =
@@ -340,7 +349,9 @@ export function Peek({
               ? `${backend ?? 'this backend'} can't be answered from here — → to attach`
               : options.length
                 ? `press a number to answer, tab to fill${optionsHidden > 0 ? ` (+${optionsHidden} more, attach to see)` : ''}`
-                : 'type a reply and press ⏎',
+                : several
+                  ? `${several}: → to attach and answer them`
+                  : 'type a reply and press ⏎',
             columns,
           ),
         )

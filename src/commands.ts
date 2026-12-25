@@ -17,6 +17,7 @@ import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isA
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
+import { severalQuestions } from './ui/peek.ts'
 import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
 import { CONTROL, stripControl, oneLine } from './text-utils.ts'
@@ -101,6 +102,7 @@ type RunRmDeps = {
 
 type RunWatchDeps = SessionCommandDeps<Pick<RosterClient, 'listProjects' | 'listSessions' | 'sessionStatus'>> & {
   connect?: typeof connectEvents
+  write?(text: string): void
 }
 
 type RunStatusDeps = {
@@ -182,9 +184,6 @@ export async function runBg(
   } catch (e) {
     throw new Error(`${(e as Error).message} (the session was created on the server and is not on the roster)`)
   }
-  if (args.name) await client.renameSession(session.id, args.name, dir)
-  if (args.exec) await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
-  else await client.promptAsync(session.id, args.prompt ?? '', dir)
   // #106: one locked add op, the same write path a running TUI's persist takes — so a pin or a TTL
   // clean there at this moment can neither drop this append nor be clobbered by it.
   // Same membership shape App writes: shell flag drives the job auto-clean, prompt feeds the
@@ -192,6 +191,30 @@ export async function runBg(
   const member = { worktree: dir, id: session.id, addedAt: now(), ...(args.exec ? { shell: true } : {}), prompt: (args.prompt ?? '').slice(0, 2000) }
   commitRosterOps(rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   log(`${session.id}  ${args.exec ? '!' : ''}${(args.prompt ?? '').slice(0, 60)}`)
+  // Only now: the session exists whatever these do, and a shell job can run for as long as it likes.
+  const reason = (e: unknown) => stripControl(e instanceof Error ? e.message : String(e))
+  // A title is not worth losing the work over.
+  if (args.name) await client.renameSession(session.id, args.name, dir).catch((e: unknown) => error(`couldn't name ${session.id}, carrying on without: ${reason(e)}`))
+  const unsent = (e: unknown): never => {
+    const what = args.exec ? 'command' : 'prompt'
+    // Only an HTTP status is the server saying no; after a timeout or a dropped connection it may have the work.
+    const refused = httpStatus(e) !== undefined
+    throw new Error(`${session.id} was created and is on the roster, but ${refused ? `its ${what} was not accepted` : `sending its ${what} failed, and the server may have received it`}: ${reason(e)}`)
+  }
+  if (!args.exec) return void (await client.promptAsync(session.id, args.prompt ?? '', dir).catch(unsent))
+  const { running, unanswered } = await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build').catch(unsent)
+  if (unanswered) error(`opencode hasn't answered for ${session.id} after 10s, so the command is assumed to be running`)
+  if (!running) return
+  // #339: opencode 1.x kills the command when this process's connection closes, so exiting now would.
+  error(`${session.id} is still running, and opencode 1.x stops it if this command exits; waiting for it to finish`)
+  const hold = setInterval(() => {}, 60_000) // the request's own socket doesn't keep the process alive
+  try {
+    await running
+  } catch (e) {
+    throw new Error(`the shell job on ${session.id} failed after it started: ${reason(e)}`)
+  } finally {
+    clearInterval(hold)
+  }
 }
 
 // Every session across every project whose id matches — exactly, or by prefix, because ids are long
@@ -460,6 +483,13 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
       setExitCode(1)
       return
     }
+    // The reply carries one answer per question, so a single number would leave the others blank.
+    const several = severalQuestions(question)
+    if (several) {
+      error(`${session.id} ${several}; fleetview attach ${session.id} to answer them`)
+      setExitCode(1)
+      return
+    }
     const options = question.questions?.[0]?.options ?? []
     const option = options[Number(reply) - 1]
     if (!option) {
@@ -490,6 +520,12 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
   log(`sent to ${session.id}`)
 }
 
+// console.log swallows a broken pipe (`fleetview watch … | head -1`); a raw write would crash on it.
+const writeStdout = (text: string) => {
+  if (!process.stdout.listenerCount('error')) process.stdout.on('error', () => {})
+  process.stdout.write(text)
+}
+
 // `fleetview watch <id>`: tail -f for one session. `logs` is a snapshot and `attach` takes the whole
 // terminal; this is the middle ground a split pane or a script wants — new output on stdout as it
 // arrives, and an exit when the session goes idle.
@@ -498,16 +534,39 @@ export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
 // `message.part.updated` verbatim would reprint the message from the top on every frame. What has
 // already been written per part is remembered and only the tail goes out.
 export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
-  const { connect = connectEvents } = deps
+  const { connect = connectEvents, write = writeStdout } = deps
   const d = withDefaults(deps)
-  const { log, error, setExitCode } = d
+  const { error, setExitCode } = d
   const found = await findSession(args.id, { ...d, cwd: args.cwd })
   if (!found) return
   if (!found.opencode) return opencodeOnly(found, 'watched', d)
   const { client, server } = found.opencode
   const session = { id: found.id }
   const { worktree } = found
-  const printed = new Map<string, number>()
+  const printed = new Map<string, string>()
+  // Deltas go out as they come, so the line is ended only where the text itself stops: at another
+  // part, before a message on stderr, and at the end.
+  let lastPart: string | undefined
+  let midLine = false
+  const endLine = () => {
+    if (midLine) write('\n')
+    midLine = false
+  }
+  const print = (key: string, text: string) => {
+    const before = printed.get(key) ?? ''
+    // Nothing new: the full part 1.x sends after its deltas, or that part with its end trimmed.
+    if (printed.has(key) && before.startsWith(text)) return
+    printed.set(key, text)
+    // Text that doesn't continue what was printed is a different part reusing the key, not a rewind:
+    // print it whole rather than slicing into the middle of it.
+    const continues = text.startsWith(before)
+    const fresh = continues ? text.slice(before.length) : text
+    if (!fresh) return
+    if (key !== lastPart || !continues) endLine()
+    lastPart = key
+    write(fresh)
+    midLine = !fresh.endsWith('\n')
+  }
   // #179: opencode 1.x streams the user's own prompt as a text part too (the store's M7 check exists
   // for the same reason). A deny-list of known user messages rather than an allow-list of assistant
   // ones: a watch started mid-turn never saw the assistant's message.updated, and must still print.
@@ -530,21 +589,23 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
             const part = event.properties.part
             if (typeof part?.messageID === 'string' && userMessages.has(part.messageID)) return
             // #174: 'reasoning' parts carry `.text` too; only 'text' parts are the reply (as in logs/peek).
-            const text = part?.type === 'text' && typeof part.text === 'string' ? stripControl(part.text) : ''
-            if (!text) return
+            if (part?.type !== 'text' || typeof part.text !== 'string') return
             // messageID rather than the part's own id: parts arrive keyed either way across
             // opencode versions, and a message id is the one field the Part type promises.
-            const key = typeof part?.id === 'string' ? part.id : (part?.messageID ?? 'part')
-            const already = printed.get(key) ?? 0
-            // A shorter text than last time is a different part reusing the key, not a rewind:
-            // print it whole rather than slicing into the middle of it.
-            const fresh = text.length >= already ? text.slice(already) : text
-            printed.set(key, text.length)
-            if (fresh.trim()) log(fresh)
+            print(typeof part.id === 'string' ? part.id : (part.messageID ?? 'part'), stripControl(part.text))
+            return
+          }
+          // opencode 1.x announces a part empty, streams it as deltas and sends it whole at the end.
+          // Reasoning streams the same way, so only parts already seen as text count.
+          if (event.type === 'message.part.delta' && event.properties.sessionID === session.id) {
+            const { partID, field, delta } = event.properties
+            const before = printed.get(partID)
+            if (field === 'text' && before !== undefined && typeof delta === 'string') print(partID, before + stripControl(delta))
             return
           }
           if (event.type === 'session.error' && event.properties.sessionID === session.id) {
             const failure = errorLabel(event.properties.error)
+            endLine()
             error(failure ? `error: ${failure}` : `${session.id} reported an error with no detail`)
             // #21: a stop the user asked for is not a failed turn.
             if (!isAbortError(event.properties.error)) turnFailed = true
@@ -561,7 +622,10 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
         // proves nothing, so the watch keeps waiting on the stream — and says so, because a session
         // that is in fact idle sends nothing more and the command would otherwise sit there mute.
         onOnline: () => {
-          const unread = () => error(`couldn't read ${session.id}'s status; waiting on its stream`)
+          const unread = () => {
+            endLine()
+            error(`couldn't read ${session.id}'s status; waiting on its stream`)
+          }
           void client.sessionStatus(worktree).then((statuses) => {
             if (!statuses || typeof statuses !== 'object') return unread()
             if ((statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')
@@ -579,6 +643,7 @@ export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
   // Always: a watch that ended because the session went idle still holds an open SSE request, and
   // leaving it open keeps the process alive after the command is logically over.
   ;(conn as ReturnType<typeof connect> | null)?.stop()
+  endLine()
   if (outcome === 'lost') error(`lost the event stream before ${session.id} went idle`)
   if (outcome === 'deleted') error(`${session.id} was deleted before it went idle`)
   if (outcome !== 'idle' || turnFailed) setExitCode(1)

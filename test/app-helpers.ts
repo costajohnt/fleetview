@@ -92,6 +92,7 @@ export function makeDeps(): Deps {
     // membership model keep working without every test wiring up dispatch/browse first.
     roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }], collapsed: [] },
     persistRoster: vi.fn((_roster: unknown) => {}),
+    persistSeen: vi.fn(),
     // The re-sync of already-streaming projects runs on every tick here, as the periodic-reseed
     // tests below expect; production waits resyncMs (30s) between passes.
     resyncMs: 0,

@@ -226,7 +226,7 @@ test('2.x translator: the branches no recording reaches without a model', () => 
   const at = (type: string, data: object) => t({ type, created: 9, data })
   expect(at('permission.asked', { id: 'per_1', sessionID: 's', action: 'bash', resources: ['ls'] })).toEqual([{ type: 'permission.asked', properties: { id: 'per_1', sessionID: 's', permission: 'bash', patterns: ['ls'], metadata: undefined } }])
   t({ type: 'session.text.delta', data: { sessionID: 's', assistantMessageID: 'm', ordinal: 0, delta: 'Hel' } })
-  expect(at('session.text.ended', { sessionID: 's', assistantMessageID: 'm', ordinal: 0, text: 'Hello' })).toEqual([{ type: 'message.part.updated', properties: { sessionID: 's', part: { type: 'text', text: 'Hello', messageID: 'm' } } }])
+  expect(at('session.text.ended', { sessionID: 's', assistantMessageID: 'm', ordinal: 0, text: 'Hello' })).toEqual([{ type: 'message.part.updated', properties: { sessionID: 's', part: { type: 'text', id: 'm:0', text: 'Hello', messageID: 'm' } } }])
   // ended clears the accumulator: a later delta for the same part starts over
   expect(t({ type: 'session.text.delta', data: { sessionID: 's', assistantMessageID: 'm', ordinal: 0, delta: 'x' } })[0]).toMatchObject({ properties: { part: { text: 'x' } } })
   expect(at('form.cancelled', { sessionID: 's', id: 'frm_1' })).toEqual([{ type: 'question.rejected', properties: { sessionID: 's', requestID: 'frm_1' } }])
