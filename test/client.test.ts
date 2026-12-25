@@ -253,3 +253,24 @@ test('a failed request\'s error carries the body without control bytes, capped',
   expect(err.message).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/)
   expect(err.message.length).toBeLessThan(600)
 })
+
+test('catalogue and project rows whose name holds a control byte are dropped', async () => {
+  const bad = 'x\u001b]8;;http://e\u0007'
+  const bodies: Record<string, unknown> = {
+    '/project': [{ id: 'a', worktree: '/a', sandboxes: ['/a/1', bad] }, { id: 'b', worktree: '/b\u009b' }],
+    '/agent': [{ name: 'build' }, { name: bad }],
+    '/command': [{ name: 'init' }, { name: bad }],
+  }
+  const fetchImpl = vi.fn((url: string) => ok(bodies[new URL(url).pathname] ?? null))
+  const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
+  expect(await c.listProjects()).toEqual([{ id: 'a', worktree: '/a', sandboxes: ['/a/1'] }])
+  expect(await c.listAgents()).toEqual([{ name: 'build' }])
+  expect(await c.listCommands()).toEqual([{ name: 'init' }])
+})
+
+test('an answer that is not JSON is reported without quoting it', async () => {
+  const fetchImpl = vi.fn(() => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('\u001b[2J') }))
+  const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
+  const error = await c.listSessions('/a').then(() => null, (e: Error) => e)
+  expect(error?.message).toBe("GET /session: the server's answer is not JSON")
+})

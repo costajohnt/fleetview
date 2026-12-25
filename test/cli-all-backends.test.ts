@@ -421,3 +421,11 @@ test('the same id prefix is ambiguous to add as it is to stop', async () => {
   expect(h.codes).toEqual([1])
   expect(readFileSync(h.rosterFile, 'utf8')).toBe(before)
 })
+
+test('--json escapes the control bytes JSON.stringify leaves raw', async () => {
+  const h = setup({ opencodeSessions: [{ id: 'ses_open1', title: 't', agent: 'build\u009b', time: { created: 1, updated: 3000 } }] })
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
+  const text = h.out.join('\n')
+  expect(text).not.toMatch(/[\x7f-\x9f]/)
+  expect(JSON.parse(text).find((r: any) => r.id === 'ses_open1').agent).toBe('build\u009b')
+})

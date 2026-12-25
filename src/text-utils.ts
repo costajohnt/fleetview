@@ -39,6 +39,9 @@ export const stripControl = (text: string): string => {
   return out
 }
 
+// Any control byte, tab and newline included: no real path, id or name holds one.
+export const CONTROL = /[\x00-\x1f\x7f-\x9f]/
+
 // #253: zero-width and bidi format characters render as nothing or reorder what is around them, so
 // in text the user approves (a permission label) they can hide or disguise part of a command.
 // \p{Cf} is every Unicode format character: zero-width, bidi, soft hyphen, tag characters and more.

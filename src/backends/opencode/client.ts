@@ -2,6 +2,7 @@ import type { Session, ListedSession, OpencodeMessage, Project, PermissionAsked,
 import { opencodeRequest } from './request.ts'
 import { isRecord } from '../../types.ts'
 import { OpencodeV2Client } from './client-v2.ts'
+import { CONTROL } from '../../text-utils.ts'
 
 // The three catalogue endpoints, named for the one field each caller reads off them (an agent's or
 // command's name, a provider's id and its model map). Same convention as types.ts: only what
@@ -229,6 +230,11 @@ class OpencodeV1Client implements RosterClient {
   }
 }
 
+// Rows whose `field` holds a control byte are dropped, not cleaned: the value is shown on screen and
+// sent back to the server, and a cleaned one would name nothing.
+const printable = <T extends Record<string, unknown>>(rows: T[] | null, field: string): T[] =>
+  (Array.isArray(rows) ? rows : []).filter((r) => !(isRecord(r) && CONTROL.test(String(r[field]))))
+
 // The client fleetview holds per server: asks once which API the server speaks (opencodeApi), then
 // hands every call to that version's client. The choice lives here and nowhere else.
 export class OpencodeClient implements RosterClient {
@@ -270,7 +276,8 @@ export class OpencodeClient implements RosterClient {
     return (await this.#wire()).listMessages(id, directory)
   }
   async listProjects() {
-    return (await this.#wire()).listProjects()
+    const projects = printable(await (await this.#wire()).listProjects(), 'worktree')
+    return projects.map((p) => (Array.isArray(p.sandboxes) ? { ...p, sandboxes: p.sandboxes.filter((d) => !CONTROL.test(String(d))) } : p))
   }
   async abortSession(id: string, directory?: string) {
     return (await this.#wire()).abortSession(id, directory)
@@ -307,10 +314,10 @@ export class OpencodeClient implements RosterClient {
     return wire instanceof OpencodeV2Client ? wire.statusSnapshot() : null
   }
   async listAgents() {
-    return (await this.#wire()).listAgents()
+    return printable(await (await this.#wire()).listAgents(), 'name')
   }
   async listCommands() {
-    return (await this.#wire()).listCommands()
+    return printable(await (await this.#wire()).listCommands(), 'name')
   }
   async providers() {
     return (await this.#wire()).providers()
