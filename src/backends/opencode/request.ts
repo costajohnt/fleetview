@@ -72,5 +72,11 @@ export async function opencodeRequest<T = unknown>(
     throw Object.assign(new Error(`${method} ${path} → ${res.status}: ${stripControl(text).slice(0, 500)}`), { status: res.status, detail })
   }
   const text = await res.text()
-  return (text.trim() ? JSON.parse(text) : null) as T
+  if (!text.trim()) return null as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    // Not the parser's own message: it quotes the body, control bytes included.
+    throw new Error(`${method} ${path}: the server's answer is not JSON`)
+  }
 }

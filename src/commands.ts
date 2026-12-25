@@ -19,7 +19,7 @@ import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
 import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
-import { stripControl, oneLine } from './text-utils.ts'
+import { CONTROL, stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import { isListedSession, isRecord } from './types.ts'
@@ -199,8 +199,6 @@ export async function runBg(
 // deleted) an arbitrary one of the matches. Exported for tests.
 // Takes only the one method it calls, in method syntax, for the same reason RosterClient does: the
 // tests hand over a two-line fake and the real client satisfies it unchanged.
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/
-
 export async function matchSessions(
   client: { listSessions(directory: string): Promise<unknown> },
   projects: { worktree: string }[],
@@ -754,7 +752,8 @@ export async function listSessions(
   }
   rows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
   const visible = filterForList(rows, { all })
-  if (json) return log(JSON.stringify(visible, null, 2))
+  // JSON.stringify leaves DEL and C1 bytes raw, and some terminals act on those.
+  if (json) return log(JSON.stringify(visible, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`))
   if (visible.length === 0) return log(all ? 'no sessions' : 'nothing running — fleetview ls --all to include finished sessions')
   for (const row of visible) log(formatRow(row))
 }

@@ -34,6 +34,7 @@ import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cac
 import { noteExit, withFileLockIfFree } from './paths.ts'
 import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
+import { stripControl } from './text-utils.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
 import type { AppAction, AttachOutcome, AttachSibling, AttachSpec, Backend, ServerRef } from './types.ts'
@@ -375,7 +376,7 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
         process.removeListener('exit', restoreScreen)
         const detail = thrown instanceof Error ? (thrown.stack ?? thrown.message) : String(thrown)
         noteExit(`${event}: ${detail.split('\n')[0]}`)
-        console.error(`fleetview crashed (${event}):\n${detail}`)
+        console.error(`fleetview crashed (${event}):\n${stripControl(detail)}`)
         process.exit(1)
       })
   }
@@ -699,7 +700,7 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
 // symlinks for import.meta.url, but argv[1] stays the symlink (e.g. npm link).
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((e) => {
-    console.error(e.message)
+    console.error(stripControl(e.message))
     process.exit(1)
   })
 }

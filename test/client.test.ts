@@ -1,5 +1,5 @@
 import { beforeEach, test, expect, vi } from 'vitest'
-import { OpencodeClient, resetOpencodeApiMemo } from '../src/backends/opencode/client.ts'
+import { OpencodeClient, noteOpencodeApi, resetOpencodeApiMemo } from '../src/backends/opencode/client.ts'
 
 // Every test here shares a base URL, and the API-version answer is memoised per URL module-wide.
 beforeEach(resetOpencodeApiMemo)
@@ -189,7 +189,7 @@ test('sessionStatus GETs /session/status; returns sessionID→status map', async
 // The server exposes POST /session/:id/shell — arbitrary command execution — and fleetview spawns it
 // detached so it outlives fleetview. opencode supports basic auth; fleetview has to actually send it.
 test('requests carry basic auth when a server password is set', async () => {
-  const fetchImpl = vi.fn(() => ok({}))
+  const fetchImpl = vi.fn(() => ok([]))
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
   const saved = process.env.OPENCODE_SERVER_PASSWORD
   process.env.OPENCODE_SERVER_PASSWORD = 'hunter2'
@@ -204,7 +204,7 @@ test('requests carry basic auth when a server password is set', async () => {
 })
 
 test('no password means no authorization header, so an existing open server still works', async () => {
-  const fetchImpl = vi.fn(() => ok({}))
+  const fetchImpl = vi.fn(() => ok([]))
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
   const saved = process.env.OPENCODE_SERVER_PASSWORD
   delete process.env.OPENCODE_SERVER_PASSWORD
@@ -252,4 +252,33 @@ test('a failed request\'s error carries the body without control bytes, capped',
   expect(err.message.startsWith('POST /session/s1/abort → 500: boom ]52;c;ZXZpbA== ')).toBe(true)
   expect(err.message).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/)
   expect(err.message.length).toBeLessThan(600)
+})
+
+test('catalogue and project rows whose name holds a control byte are dropped', async () => {
+  const bad = 'x\u001b]8;;http://e\u0007'
+  const bodies: Record<string, unknown> = {
+    '/project': [{ id: 'a', worktree: '/a', sandboxes: ['/a/1', bad] }, { id: 'b', worktree: '/b\u009b' }],
+    '/agent': [{ name: 'build' }, { name: bad }],
+    '/command': [{ name: 'init' }, { name: bad }],
+  }
+  const fetchImpl = vi.fn((url: string) => ok(bodies[new URL(url).pathname] ?? null))
+  const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
+  expect(await c.listProjects()).toEqual([{ id: 'a', worktree: '/a', sandboxes: ['/a/1'] }])
+  expect(await c.listAgents()).toEqual([{ name: 'build' }])
+  expect(await c.listCommands()).toEqual([{ name: 'init' }])
+})
+
+test('a project answer that is not a list is an error, not an empty list', async () => {
+  for (const api of [1, 2] as const) {
+    noteOpencodeApi('http://127.0.0.1:4801', api)
+    const c = new OpencodeClient('http://127.0.0.1:4801', vi.fn(() => ok({ error: 'x' })) as any)
+    await expect(c.listProjects()).rejects.toThrow('not a list')
+  }
+})
+
+test('an answer that is not JSON is reported without quoting it', async () => {
+  const fetchImpl = vi.fn(() => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('\u001b[2J') }))
+  const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
+  const error = await c.listSessions('/a').then(() => null, (e: Error) => e)
+  expect(error?.message).toBe("GET /session: the server's answer is not JSON")
 })

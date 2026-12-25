@@ -1,6 +1,6 @@
 import { test, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, utimesSync, symlinkSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, utimesSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import {
@@ -472,6 +472,86 @@ test('a worktree with an embedded repo staged as a gitlink (no .gitmodules) is k
   expect(worktreeSafety(wt, outer.dir)).toMatchObject({ removable: false, reason: 'contains submodules' })
   expect(() => removeLocalWorktree(wt, outer.dir)).toThrow(/submodules/)
   expect(existsSync(wt)).toBe(true)
+})
+
+// #338: the setting hides new files from `status` and from `worktree remove`'s own check alike.
+test('new files keep a worktree when config hides untracked files', () => {
+  const repo = makeRepo()
+  const wt = makeWorktree(repo, 'untracked')
+  writeFileSync(join(wt, 'new.txt'), 'work')
+  repo.g('config', 'status.showUntrackedFiles', 'no')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, dirty: true })
+  expect(() => removeLocalWorktree(wt, repo.dir)).toThrow()
+  expect(existsSync(join(wt, 'new.txt'))).toBe(true)
+})
+
+test('an upstream named like an option does not hide unpushed commits', () => {
+  const repo = makeRepo()
+  const wt = makeWorktree(repo, 'upstream')
+  execFileSync('git', ['-C', wt, 'commit', '-qm', 'work', '--allow-empty'])
+  repo.g('update-ref', 'refs/heads/--branches=zzz', 'main')
+  repo.g('config', 'branch.opencode/upstream.remote', '.')
+  repo.g('config', 'branch.opencode/upstream.merge', 'refs/heads/--branches=zzz')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, unpushed: true })
+})
+
+test('making a worktree in a partial clone never starts a fetch', () => {
+  const source = makeRepo()
+  source.g('config', 'uploadpack.allowFilter', 'true')
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-partial-'))
+  repos.push(base)
+  const clone = join(base, 'clone')
+  execFileSync('git', ['clone', '-q', '--no-checkout', '--filter=blob:none', `file://${source.dir}`, clone])
+  const script = join(base, 'transport.sh')
+  writeFileSync(script, `#!/bin/sh\ntouch '${join(base, 'ran')}'\nexit 1\n`, { mode: 0o755 })
+  execFileSync('git', ['-C', clone, 'config', 'remote.origin.uploadpack', script])
+  expect(() => createLocalWorktree(clone, 'partial', join(base, 'worktrees'))).toThrow()
+  expect(existsSync(join(base, 'ran'))).toBe(false)
+  const listed = (...args: string[]) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8' }).trim().split('\n')
+  expect(listed('worktree', 'list')).toHaveLength(1)
+  expect(listed('branch', '--list', 'fleetview/*')).toEqual([''])
+})
+
+// git 2.54 and later. The control shows this git runs such hooks at all; an older one skips.
+test('no hook defined in config runs while making, checking or removing a worktree', (ctx) => {
+  const repo = makeRepo()
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-hooks-'))
+  repos.push(base)
+  const ran = join(base, 'ran')
+  for (const event of ['post-index-change', 'reference-transaction', 'post-checkout']) {
+    repo.g('config', `hook.my ${event}.event`, event)
+    repo.g('config', `hook.my ${event}.command`, `touch '${ran}'`)
+  }
+  repo.g('update-ref', 'refs/heads/control', 'HEAD')
+  if (!existsSync(ran)) ctx.skip()
+  rmSync(ran)
+  const wt = createLocalWorktree(repo.dir, 'hooks', join(base, 'worktrees'))
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: true })
+  removeLocalWorktree(wt, repo.dir)
+  expect(existsSync(wt)).toBe(false)
+  expect(existsSync(ran)).toBe(false)
+})
+
+test('a driver or hook whose name is not UTF-8 is refused, since it cannot be overridden', () => {
+  for (const section of ['filter', 'hook']) {
+    const repo = makeRepo()
+    const wt = makeWorktree(repo, 'bytes')
+    appendFileSync(join(repo.dir, '.git', 'config'), Buffer.concat([Buffer.from(`[${section} "x`), Buffer.from([0xff]), Buffer.from('"]\n\tcommand = true\n')]))
+    expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, reason: 'could not read the worktree' })
+    expect(() => createLocalWorktree(repo.dir, 'more', join(repo.dir, '..', `${section}-worktrees`))).toThrow('unoverridable')
+  }
+})
+
+test('a name refused only inside the new worktree still leaves nothing behind', () => {
+  const repo = makeRepo()
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-gated-'))
+  repos.push(base)
+  writeFileSync(join(base, 'gated'), '[hook "a=b"]\n\tcommand = true\n')
+  repo.g('config', 'includeIf.onbranch:fleetview/**.path', join(base, 'gated'))
+  expect(() => createLocalWorktree(repo.dir, 'gated', join(base, 'worktrees'))).toThrow('unoverridable')
+  const listed = (...args: string[]) => execFileSync('git', ['-C', repo.dir, ...args], { encoding: 'utf8' }).trim().split('\n')
+  expect(listed('worktree', 'list')).toHaveLength(1)
+  expect(listed('branch', '--list', 'fleetview/*')).toEqual([''])
 })
 
 test('a worktree whose index listing is over 1MB can still be removed', () => {
