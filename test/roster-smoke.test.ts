@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from 'vitest'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -39,7 +39,7 @@ afterEach(() => {
 // `launch` is the --cwd directory's name under the sandbox home; the pty itself always starts in
 // `work`, so a --cwd that never reaches App shows `work` in the header instead. `claude` is the
 // stub's script; `setup` writes into the sandbox before fleetview starts.
-function start({ launch = 'work', claude = '#!/bin/sh\nexit 0\n', setup }: { launch?: string; claude?: string; setup?: (home: string) => void } = {}) {
+function start({ launch = 'work', claude = '#!/bin/sh\nexit 0\n', setup, env: extraEnv }: { launch?: string; claude?: string; setup?: (home: string) => void; env?: Record<string, string> } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'fleetview-smoke-'))
   homes.push(home)
   const bin = join(home, 'bin')
@@ -60,6 +60,7 @@ function start({ launch = 'work', claude = '#!/bin/sh\nexit 0\n', setup }: { lau
     XDG_STATE_HOME: join(home, '.local', 'state'),
     PATH: [bin, '/usr/bin', '/bin'].join(':'),
     TERM: 'xterm-256color',
+    ...extraEnv,
   }
   // Under a shell that outlives fleetview: node-pty can drop a child's last bytes when the child's
   // exit closes the pty, and those bytes are exactly the restore sequence. The shell reports the
@@ -74,7 +75,7 @@ function start({ launch = 'work', claude = '#!/bin/sh\nexit 0\n', setup }: { lau
   const exited = new Promise<void>((r) => child.onExit(() => r()))
   // fleetview itself: the shell's only child.
   const fleetviewPid = () => Number(execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' }).trim().split('\n')[0])
-  return { child, output: () => out, exited, fleetviewPid }
+  return { home, child, output: () => out, exited, fleetviewPid }
 }
 
 test.skipIf(!pty)('bare fleetview opens the roster on a real terminal and ^c ^c quits it cleanly', async () => {
@@ -89,16 +90,34 @@ test.skipIf(!pty)('bare fleetview opens the roster on a real terminal and ^c ^c 
   expect(output().slice(output().lastIndexOf(DRAWN))).toContain(LEAVE_ALT_SCREEN)
 }, 30000)
 
-test.skipIf(!pty)('a SIGTERM mid-roster restores the terminal and exits by the signal', async () => {
+test.skipIf(!pty).each([['SIGTERM', 143], ['SIGHUP', 129], ['SIGINT', 130]] as const)('a %s mid-roster restores the terminal and exits by the signal', async (signal, status) => {
   const { output, exited, fleetviewPid } = start()
   await waitFor(() => output().includes(DRAWN))
-  process.kill(fleetviewPid(), 'SIGTERM')
+  process.kill(fleetviewPid(), signal)
   await exited
-  expect(output()).toContain('EXIT=143') // 128 + SIGTERM: re-raised, not a plain exit
+  expect(output()).toContain(`EXIT=${status}`) // 128 + the signal: re-raised, not a plain exit
   // Nothing is drawn after the restore: a frame there lands in the user's shell.
   const after = output().slice(output().lastIndexOf(LEAVE_ALT_SCREEN))
   expect(after).not.toContain('fleetview')
   expect(output().slice(output().lastIndexOf(DRAWN))).toContain(LEAVE_ALT_SCREEN)
+}, 30000)
+
+// #360: a crash prints its reason on the normal screen, where it can still be read, and in exit.log.
+// The preload is what crashes: fleetview has no way to be told to.
+test.skipIf(!pty).each([
+  ['uncaughtException', `throw new Error('smoke crash')`],
+  ['unhandledRejection', `void Promise.reject(new Error('smoke crash'))`],
+])('an %s restores the terminal before it prints the crash', async (event, crash) => {
+  const preload = `data:text/javascript,${encodeURIComponent(`process.on('SIGUSR2', () => { ${crash} })`)}`
+  const { home, output, exited, fleetviewPid } = start({ env: { NODE_OPTIONS: `--import=${preload}` } })
+  await waitFor(() => output().includes(DRAWN))
+  process.kill(fleetviewPid(), 'SIGUSR2')
+  await exited
+  expect(output()).toMatch(/EXIT=1\s/)
+  const after = output().slice(output().lastIndexOf(LEAVE_ALT_SCREEN))
+  expect(after).toContain(`fleetview crashed (${event}):`)
+  expect(after).toContain('Error: smoke crash')
+  expect(readFileSync(join(home, '.local', 'state', 'fleetview', 'exit.log'), 'utf8')).toContain(`${event}: Error: smoke crash`)
 }, 30000)
 
 // #251: `--cwd` is the launch directory App shows in the header and prefers as the dispatch

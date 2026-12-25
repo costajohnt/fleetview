@@ -93,6 +93,7 @@ function makeDeps() {
       collapsed: [],
     },
     persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
   }
 }
 

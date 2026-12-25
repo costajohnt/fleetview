@@ -3,6 +3,8 @@ import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { listSessions, runAdd, runAnswer, runAttach, runLogs, runRm, runStatus, runStop, runWatch } from '../src/commands.ts'
+import { withFileLockIfFree } from '../src/paths.ts'
+import { loadSeen } from '../src/seen-store.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
@@ -169,7 +171,13 @@ test('an opencode id still resolves to opencode with claude in the mix', async (
 test('stop on a running opencode session records it as stopped for ls', async () => {
   const h = setup()
   const seenFile = join(mkdtempSync(join(tmpdir(), 'fleetview-all-seen-')), 'seen.json')
-  await runStop({ command: 'stop', id: 'ses_open1' }, { ...h.deps, seenFile: () => seenFile })
+  let locked = false
+  const loadSeenImpl = (file: string) => {
+    locked = !withFileLockIfFree(file, () => {}) // read and written under the lock the TUI's own save takes
+    return loadSeen(file)
+  }
+  await runStop({ command: 'stop', id: 'ses_open1' }, { ...h.deps, seenFile: () => seenFile, loadSeenImpl })
+  expect(locked).toBe(true)
   expect(h.out).toEqual(['stopped ses_open1'])
   expect(JSON.parse(readFileSync(seenFile, 'utf8'))['/x/alpha:ses_open1']).toMatchObject({ hasRun: true, stopped: true })
   h.client.sessionStatus = vi.fn(() => Promise.resolve({} as any)) // what the server says once the abort lands
