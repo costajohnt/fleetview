@@ -90,6 +90,10 @@ export function createCopilotBackend({
   // declares its value as optional (`-r, --resume[=value]`), and an optional-value flag only sees a
   // value attached with `=` — space-separated, the id would be parsed as a stray argument and
   // copilot would open its session picker instead of resuming.
+  //
+  // Note: unlike the claude backend, the prompt is passed as a named flag (`-p <prompt>`) because
+  // copilot has no stdin-based prompt path in its CLI. This means the prompt is visible in `ps aux`
+  // on shared machines (#359). The claude backend avoids this by piping the prompt via stdin.
   function run(id: string, sessionArgs: string[], prompt: string, directory: string, extra: string[]) {
     const fd = openLog(id)
     try {

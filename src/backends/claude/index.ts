@@ -5,7 +5,7 @@
 // verified against claude 2.1.220.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ProcessBackend, BackendEventHandlers, EventSubscription, SessionRef } from '../../types.ts'
@@ -100,10 +100,25 @@ export function createClaudeBackend({
     }
   }
 
+  // A read descriptor on a private file holding `text`, already unlinked. A file rather than a pipe:
+  // a prompt larger than the pipe's buffer would be cut off if fleetview quit before claude read it.
+  function openPrompt(id: string, text: string) {
+    const file = join(runDir, `${id}.${randomUUID()}.prompt`)
+    try {
+      writeFileSync(file, text, { mode: 0o600, flag: 'wx' })
+      return openSync(file, 'r')
+    } finally {
+      rmSync(file, { force: true })
+    }
+  }
+
   // Both dispatch and prompt spawn the same way: detached, stdout and stderr onto one appended log,
   // and no handle kept. `claude` is not a daemon — it runs, writes and exits — so nothing waits on
   // it, and the log is the only record that it happened.
-  function run(argv: string[], id: string, directory: string) {
+  //
+  // The prompt goes in on stdin, not argv (#359): `ps` shows argv to every local user. `claude -p`
+  // with no positional reads it from there, and a leading `-` is plain text (verified on 2.1.358).
+  function run(argv: string[], id: string, directory: string, stdinText: string) {
     // 0o700/0o600 like every other file fleetview writes: the log holds the prompt, the paths and
     // whatever the session printed, so it must not be world-readable (openPrivateAppend re-tightens
     // a pre-existing dir and file, and refuses a symlinked log).
@@ -112,7 +127,9 @@ export function createClaudeBackend({
     // markers: a dispatched agent runs attacker-influenced prompts, and that credential would hand
     // it ungated shell on the server; the markers make the child think it is a nested run of
     // fleetview's own session (see childEnv).
-    const child = spawnImpl('claude', argv, { cwd: directory, detached: true, stdio: ['ignore', fd, fd], env: childEnv() })
+    const promptFd = openPrompt(id, stdinText)
+    const child = spawnImpl('claude', argv, { cwd: directory, detached: true, stdio: [promptFd, fd, fd], env: childEnv() })
+    closeSync(promptFd)
     // An async spawn failure (ENOENT for a missing claude) would otherwise be an unhandled error
     // event that crashes out-of-band. Writing a synthetic failed `result` into the log instead means
     // events() tails it like any other terminal line and the row goes `failed` through the normal
@@ -182,24 +199,23 @@ export function createClaudeBackend({
       const argv = ['-p', '--output-format=stream-json', '--verbose', '--session-id', id]
       if (model) argv.push('--model', model)
       if (agent) argv.push('--agent', agent)
-      // The prompt is a positional (`-p` is bare --print), so a prompt starting with `-` would be
-      // eaten as flags — `claude -p '--version' …` prints the version instead of running (verified
-      // on 2.1.220, as was `--` making it literal). Last, behind `--`, always.
-      argv.push('--', prompt)
-      run(argv, id, directory)
+      // The prompt is delivered via stdin (#359) instead of as a positional argument, so it does
+      // not appear in `ps aux` output visible to all local users.
+      run(argv, id, directory, prompt)
       reap()
       return { id, directory }
     },
 
     // Resume is scoped by cwd: the same id from a sibling directory fails with "No conversation
     // found" before any API call, so `directory` here is load-bearing rather than a label.
-    // The text rides behind `--` for the same leading-dash reason as dispatch.
+    // The text is delivered via stdin (#359) for the same reason as dispatch: argv is world-readable
+    // in `ps aux`, stdin is not.
     // Refused while the recorded run is still alive (M15): a second resume would race the first on
     // one transcript and overwrite the meta pid abort() needs.
     prompt: async (id, text, directory) => {
       assertSessionId(id) // before the meta read, which builds a path from it
       if (isLiveRun(freshMeta(id)?.pid, id, psImpl)) throw new Error(STILL_WORKING)
-      return run(['--resume', id,'-p', '--output-format=stream-json', '--verbose', '--', text], id, directory)
+      return run(['--resume', id, '-p', '--output-format=stream-json', '--verbose'], id, directory, text)
     },
 
     // Same subscription contract as opencode's, satisfied by polling rather than by a socket:
