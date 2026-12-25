@@ -1,6 +1,7 @@
 import { test, expect, vi } from 'vitest'
 import { execFile, execFileSync } from 'node:child_process'
 import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync, utimesSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
@@ -11,7 +12,8 @@ import { loadSeen, saveSeen } from '../src/seen-store.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
-import { SERVER_FILE, ROSTER_FILE } from './helpers.ts'
+import { createV2Translator } from '../src/backends/opencode/event-v2.ts'
+import { SERVER_FILE, ROSTER_FILE, waitFor } from './helpers.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -1177,7 +1179,7 @@ const bgHarness = ({ createSession, ...clientOverrides }: any = {}) => {
   const client = {
     createSession: record('createSession', createSession ?? (() => Promise.resolve({ id: 'ses_new' }))),
     renameSession: record('renameSession'),
-    runShell: record('runShell'),
+    runShell: record('runShell', () => Promise.resolve({})),
     promptAsync: record('promptAsync'),
     ...clientOverrides,
   }
@@ -1254,6 +1256,106 @@ test('--exec routes to runShell with build as the default agent and flags the ro
   ])
   expect(h.saved[0][1].sessions[0]).toEqual({ worktree: '/x', id: 'ses_new', addedAt: 1_700_000_000_000, shell: true, prompt: 'npm test' })
   expect(h.out).toEqual(['ses_new  !npm test'])
+})
+
+// #339: opencode 1.x answers the shell call when the command exits and kills it if the connection
+// closes, so the row and the id come first and bg stays until it is done.
+test('--exec saves the member and prints the id before the shell call, then waits for a running job', async () => {
+  let finish: (v?: unknown) => void = () => {}
+  let atCall: any
+  const h = bgHarness({
+    runShell: () => {
+      atCall = { saved: h.saved.length, out: [...h.out] }
+      return Promise.resolve({ running: new Promise((r) => { finish = r }) })
+    },
+  })
+  let done = false
+  const run = runBg({ command: 'bg', prompt: 'npm test', cwd: '/x', exec: true }, h.deps).then(() => { done = true })
+  await waitFor(() => h.errs.length > 0)
+  expect(atCall).toEqual({ saved: 1, out: ['ses_new  !npm test'] })
+  expect(h.errs[0]).toMatch(/^ses_new is still running.*waiting for it to finish$/)
+  expect(done).toBe(false)
+  finish()
+  await run
+  expect(h.codes).toEqual([])
+})
+
+test('--exec says when the server has not answered, and still succeeds', async () => {
+  const h = bgHarness({ runShell: () => Promise.resolve({ unanswered: true }) })
+  await runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, h.deps)
+  expect(h.errs).toEqual(["opencode hasn't answered for ses_new after 10s, so the command is assumed to be running"])
+  expect(h.codes).toEqual([])
+})
+
+test('a failed --name rename is reported and the work is sent anyway', async () => {
+  for (const exec of [false, true]) {
+    const h = bgHarness({ renameSession: () => Promise.reject(new Error('PATCH → 500')) })
+    await runBg({ command: 'bg', prompt: 'x', cwd: '/x', name: 'n', exec }, h.deps)
+    expect(h.errs).toEqual(["couldn't name ses_new, carrying on without: PATCH → 500"])
+    expect(h.calls.map((c: any) => c[0])).toEqual(['createSession', exec ? 'runShell' : 'promptAsync'])
+    expect(h.codes).toEqual([])
+  }
+})
+
+// The real CLI against a fake 1.x server, for what only a process shows: its exit code, and that it
+// is still there when the command ends (the request's socket alone doesn't keep it alive). PATH is
+// empty so no opencode on this machine is asked for anything.
+const bgAgainst = async (answer: (req: any, res: any) => void, ...args: string[]) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleetview-bg-'))
+  const server = createHttpServer((req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url!.startsWith('/project')) return res.end('[{"id":"global","worktree":"/"}]')
+    if (/^\/session(\?|$)/.test(req.url!)) return res.end('{"id":"ses_new"}')
+    if (/^\/session\/ses_new\//.test(req.url!)) return answer(req, res)
+    res.writeHead(404).end('{}')
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  writeFileSync(join(dir, 'server.json'), JSON.stringify({ host: '127.0.0.1', port: (server.address() as any).port, pid: null }))
+  try {
+    return await execFileAsync(process.execPath, [resolvePath(import.meta.dirname, '../src/cli.ts'), 'bg', ...args], {
+      env: { ...process.env, HOME: dir, XDG_STATE_HOME: dir, FLEETVIEW_CONFIG_DIR: dir, PATH: dir, OPENCODE_SERVER_PASSWORD: '', OPENCODE_PASSWORD: '' },
+    }).then((r) => ({ code: 0, ...r }), (e: any) => ({ code: e.code, stdout: e.stdout, stderr: e.stderr }))
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+}
+
+test('a dispatch that got no answer is not called refused', async () => {
+  for (const exec of [false, true]) {
+    const lost = () => Promise.reject(new DOMException('timed out', 'TimeoutError'))
+    const h = bgHarness({ promptAsync: lost, runShell: lost })
+    await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec }, h.deps)).rejects.toThrow(
+      `ses_new was created and is on the roster, but sending its ${exec ? 'command' : 'prompt'} failed, and the server may have received it: timed out`,
+    )
+  }
+})
+
+test('bg exits 1 when the prompt is refused, naming the session it left behind', async () => {
+  const r = await bgAgainst((_req, res) => res.writeHead(500).end('{}'), 'ship it')
+  expect(r.code).toBe(1)
+  expect(r.stdout).toBe('ses_new  ship it\n')
+  expect(r.stderr).toContain('ses_new was created and is on the roster, but its prompt was not accepted')
+})
+
+// Waits out the real 10s: nothing a subprocess can be handed shortens it.
+test('bg --exec on 1.x is still connected when a command longer than 10s ends', async () => {
+  let ended: string | undefined
+  const r = await bgAgainst((_req, res) => {
+    const timer = setTimeout(() => { ended = 'finished'; res.end('{}') }, 11_500)
+    res.on('close', () => { clearTimeout(timer); ended ??= 'killed' })
+  }, '--exec', 'npm test')
+  expect(ended).toBe('finished')
+  expect(r.code).toBe(0)
+  expect(r.stderr).toContain('waiting for it to finish')
+})
+
+test('--exec reports a refused shell call, and one lost after it started, with the row kept', async () => {
+  const refused = bgHarness({ runShell: () => Promise.reject(new Error('POST /session/ses_new/shell → 400: no')) })
+  await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, refused.deps)).rejects.toThrow('→ 400: no')
+  expect(refused.saved).toHaveLength(1)
+  const lost = bgHarness({ runShell: () => Promise.resolve({ running: Promise.reject(new Error('socket hang up')) }) })
+  await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, lost.deps)).rejects.toThrow('the shell job on ses_new failed after it started: socket hang up')
 })
 
 test('--exec with an explicit --agent runs the shell job as that agent, not build', async () => {
@@ -2032,6 +2134,29 @@ test('port fallback exhausted (all 10 candidates unhealthy) → {ok:false, reaso
   expect(await makeEnsureServer(deps as any)(server)).toEqual({ ok: false, server, reason: 'server did not become healthy' })
 })
 
+// #354: the next pass starts from the record, so the last candidate's port must not stay in it.
+test.each([
+  ['a generated password goes with the failed pass', server, 'unreachable', { ...server, pid: null }],
+  ['a saved password nothing saw stays', { ...server, pid: 42, password: 'saved' }, 'unreachable', { ...server, pid: 42, password: 'saved' }],
+  ['a saved password a listener rejected stays burned', { ...server, pid: 42, password: 'saved' }, 'unauthorized', { ...server, pid: null }],
+])('a failed recovery keeps the recorded port: %s', async (_name, record, state, expected) => {
+  const saved: any[] = []
+  const deps = {
+    isServerHealthy: () => Promise.resolve(false),
+    probeServer: (s: any) => Promise.resolve(s.port === 4900 ? state : 'unreachable'),
+    spawnServer: () => 555,
+    processKill: () => {},
+    saveServer: (_file: any, s: any) => saved.push(s),
+    serverFile: SERVER_FILE,
+    env: {},
+    pollMs: 1,
+    warn: () => {},
+    spawnSyncImpl: () => ({}),
+  }
+  expect((await makeEnsureServer(deps as any)(record as any)).ok).toBe(false)
+  expect(saved.at(-1)).toEqual(expected)
+})
+
 test('persistSeen drops v1 repoId keys (never start with "/") unconditionally (F8)', () => {
   const seen = {
     'sandbox-28e7e3:s1': { updated: 1, hasRun: true }, // v1 key — never seeded in v2, prune outright
@@ -2453,6 +2578,15 @@ test('a number picks that option of the pending question, one answer array per q
   expect(h.out).toEqual(['answered ses_abc123: merge'])
 })
 
+// #355: the reply carries one answer per question; a single pick would leave the rest unanswered.
+test('a number refuses a request that asks several questions and points to attach', async () => {
+  const h = answerHarness({ questions: [{ ...pendingQuestion, questions: [...pendingQuestion.questions, { question: 'push?', header: 'p', options: [{ label: 'yes', description: '' }] }] }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, h.deps)
+  expect(h.client.respondQuestion).not.toHaveBeenCalled()
+  expect(h.errs).toEqual(['ses_abc123 asks 2 questions at once; fleetview attach ses_abc123 to answer them'])
+  expect(h.codes).toEqual([1])
+})
+
 test('an out-of-range option lists the real ones instead of answering', async () => {
   const h = answerHarness({ questions: [pendingQuestion] })
   await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '9' }, h.deps)
@@ -2545,7 +2679,7 @@ const watchHarness = () => {
       emit = (event: any) => onEvent('/x/repo', event)
       return { done: new Promise<void>((res) => { endStream = res }), stop }
     }),
-    log: (m: any) => out.push(m),
+    write: (text: any) => out.push(text),
     error: (m: any) => errs.push(m),
     setExitCode: (c: any) => codes.push(c),
   }
@@ -2554,7 +2688,7 @@ const watchHarness = () => {
   const opened = async () => {
     for (let i = 0; i < 100 && !deps.connect.mock.calls.length; i++) await new Promise((r) => setImmediate(r))
   }
-  return { out, errs, codes, deps, stop, opened, emit: (e: any) => emit(e), endStream: () => endStream() }
+  return { text: () => out.join(''), errs, codes, deps, stop, opened, emit: (e: any) => emit(e), endStream: () => endStream() }
 }
 
 const part = (text: string, id = 'prt_1') => ({
@@ -2570,7 +2704,7 @@ test('watch prints only the new tail of a growing text part', async () => {
   h.emit(part('Looking at the tests'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['Look', 'ing at the tests'])
+  expect(h.text()).toBe('Looking at the tests\n')
   expect(h.stop).toHaveBeenCalled() // or the SSE request keeps the process alive
 })
 
@@ -2583,7 +2717,7 @@ test('watch ignores other sessions on the same project stream', async () => {
   h.emit(part('mine'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['mine'])
+  expect(h.text()).toBe('mine\n')
 })
 
 test('watch skips reasoning parts and prints only the reply (#174)', async () => {
@@ -2594,7 +2728,84 @@ test('watch skips reasoning parts and prints only the reply (#174)', async () =>
   h.emit(part('1 2 3'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['1 2 3'])
+  expect(h.text()).toBe('1 2 3\n')
+})
+
+// #355
+test('watch keeps blank lines and starts another part on its own line', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  h.emit(part('one'))
+  h.emit(part('one\n\n'))
+  h.emit(part('one\n\ntwo'))
+  h.emit(part('three\n', 'prt_2'))
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('one\n\ntwo\nthree\n')
+})
+
+// opencode 1.x: a part is announced empty, grows by delta events, and is sent whole at its end.
+test('watch prints 1.x deltas as they arrive, once, and leaves reasoning and the prompt out', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  const update = (type: string, id: string, text: string, messageID = 'msg_a') =>
+    h.emit({ type: 'message.part.updated', properties: { sessionID: 'ses_abc123', part: { type, id, messageID, text } } })
+  const delta = (partID: string, text: string, field = 'text') =>
+    h.emit({ type: 'message.part.delta', properties: { sessionID: 'ses_abc123', messageID: 'msg_a', partID, field, delta: text } })
+  h.emit({ type: 'message.updated', properties: { sessionID: 'ses_abc123', info: { id: 'msg_u', role: 'user' } } })
+  update('text', 'prt_u', '', 'msg_u')
+  delta('prt_u', 'my prompt')
+  update('reasoning', 'prt_r', '')
+  delta('prt_r', 'thinking')
+  update('text', 'prt_a', '')
+  delta('prt_a', 'Hel')
+  expect(h.text()).toBe('Hel')
+  delta('prt_a', 'lo \n')
+  delta('prt_a', 'x', 'metadata')
+  update('text', 'prt_a', 'Hello') // whole, its end trimmed
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('Hello \n')
+})
+
+// Through the translator, so these are the events 2.x produces: two text blocks of one message.
+test('watch prints both text blocks of one 2.x message whole', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  const translate = createV2Translator()
+  const send = (type: string, ordinal: number, body: object) =>
+    translate({ type, data: { sessionID: 'ses_abc123', assistantMessageID: 'msg_a', ordinal, ...body } }).forEach(h.emit)
+  send('session.text.delta', 0, { delta: 'Hm' })
+  send('session.text.delta', 0, { delta: 'm.' })
+  send('session.text.ended', 0, { text: 'Hmm.' })
+  send('session.text.delta', 1, { delta: 'Looking at' })
+  send('session.text.ended', 1, { text: 'Looking at tests' })
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('Hmm.\nLooking at tests\n')
+})
+
+test('watch ends the line before an error message, and outlives a closed pipe', async () => {
+  const h = watchHarness()
+  const seq: string[] = []
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((s: any) => (seq.push(s), true))
+  const before = process.stdout.listeners('error')
+  try {
+    const done = runWatch({ command: 'watch', id: 'ses_abc1' }, { ...h.deps, write: undefined, error: (m: string) => seq.push(m) } as any)
+    await h.opened()
+    h.emit(part('partial'))
+    expect(() => process.stdout.emit('error', new Error('EPIPE'))).not.toThrow()
+    h.emit({ type: 'session.error', properties: { sessionID: 'ses_abc123', error: { name: 'APIError', data: { message: 'overloaded' } } } })
+    h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+    await done
+    expect(seq).toEqual(['partial', '\n', 'error: APIError: overloaded'])
+  } finally {
+    stdout.mockRestore()
+    for (const l of process.stdout.listeners('error')) if (!before.includes(l)) process.stdout.off('error', l as () => void)
+  }
 })
 
 test('a shorter text under the same key is a new part, printed whole', async () => {
@@ -2605,7 +2816,7 @@ test('a shorter text under the same key is a new part, printed whole', async () 
   h.emit(part('short'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['a long first answer', 'short'])
+  expect(h.text()).toBe('a long first answer\nshort\n')
 })
 
 test('watch reports a failed turn and ends when the stream itself ends', async () => {
@@ -2681,7 +2892,7 @@ test('watch does not echo the user prompt back as output', async () => {
   h.emit({ type: 'message.part.updated', properties: { sessionID: 'ses_abc123', part: { type: 'text', id: 'prt_a', messageID: 'msg_a', text: '1 2 3' } } })
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['1 2 3'])
+  expect(h.text()).toBe('1 2 3\n')
 })
 
 // --- `fleetview status`: the header counts line for a prompt or tmux (#113.3) ---

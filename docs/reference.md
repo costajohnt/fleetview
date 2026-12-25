@@ -51,7 +51,8 @@ tmux binding can act on a waiting session without opening the roster: `y`, `a` a
 oldest pending permission once / always / reject, a number picks that option of a pending question,
 and anything else is sent as a follow-up prompt. A letter reply with no permission waiting is
 refused rather than sent as text, and a number is only an option pick when a question is actually
-waiting. A permission answer prints, on one line, the request it answered: its id and the same
+waiting. A request that asks several questions at once is refused, since one number can't answer them
+all; attach to answer it. A permission answer prints, on one line, the request it answered: its id and the same
 label peek shows (line breaks in it shown as `⏎`), plus what `a` saved when opencode reports it.
 Pass `--request <request-id>` to answer only that request, taking the id from `permissionId` in
 `--json`; if the oldest pending permission is a different one, nothing is answered and `answer`
@@ -60,6 +61,13 @@ exits 1.
 `status` prints the header's counts line and exits 0 when something awaits input, 1 when nothing
 does — grep's convention, so `fleetview status && notify-send "fleet needs you"` reads the way it
 looks. `watch` prints new output as it arrives and returns when the session goes idle.
+On opencode 1.x a `watch` started mid-reply prints the text block already under way only when it ends.
+
+`bg` prints the session id and returns; the session carries on without it. `bg --exec` waits up to 10
+seconds for the command. On opencode 2.x it then says there was no answer yet, assumes
+the command is running, and returns; the server keeps it going. On 1.x the
+command would be stopped with the connection that started it, so `bg --exec` says so on stderr and
+stays until the command finishes (`^c` stops the command too). The id is printed first either way.
 
 States are reported in agent view's words — `working`, `blocked`, `failed`, `done`, `stopped`,
 `idle` — so a script written against `claude agents --json` reads fleetview's output too. `cwd`
