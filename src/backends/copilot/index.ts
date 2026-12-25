@@ -10,8 +10,8 @@ import type { ProcessBackend } from '../../types.ts'
 import { copilotNormaliser, normaliseCopilotSessions } from './normalise.ts'
 import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { foldEvents, initialRun, parseJsonlChunk, type CopilotStatus, type RunState } from './events.ts'
-import { listSessions, listSessionsIn, lockInfo, runningPid, sessionStateDir } from './sessions.ts'
-import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
+import { listSessions, listSessionsIn, locks, sessionStateDir } from './sessions.ts'
+import { isLiveRun, maybeRun, psInfo, sameRun, stillThere, STILL_WORKING, unsureRun, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
 import { assertSessionId } from '../session-id.ts'
@@ -34,6 +34,8 @@ const CAPABILITIES = {
 // process-backed backend, and a roster that takes five seconds to notice a session finished reads as
 // broken. Injectable so tests don't wait on a real clock.
 const POLL_MS = 1500
+// How often one live lock's holder may be looked up with ps.
+const HOLDER_MS = 10_000
 
 const logDirFor = () => join(configDir(), 'copilot')
 
@@ -136,7 +138,7 @@ export function createCopilotBackend({
   }
 
   // A run of this session is alive: the one this fleetview started, or whoever holds copilot's lock.
-  const busy = (id: string) => isLiveRun(started.get(id)?.pid, id, psImpl) || isLiveRun(lockInfo(join(stateDir, id))?.pid, id, psImpl)
+  const busy = (id: string) => isLiveRun(started.get(id)?.pid, id, psImpl) || locks(join(stateDir, id)).some((l) => isLiveRun(l.pid, id, psImpl))
 
   return {
     name: 'copilot',
@@ -181,20 +183,23 @@ export function createCopilotBackend({
       // leaves one behind naming a pid that no longer runs — and a roster trusting the file alone
       // would show that session `working` forever. Signal 0 is the existence probe; EPERM still
       // means "exists", and anything else means the lock is stale.
-      const aliveImpl = (pid: number) => {
-        try {
-          killImpl(pid, 0)
-          return true
-        } catch (e) {
-          return (e as NodeJS.ErrnoException)?.code === 'EPERM'
-        }
-      }
+      const aliveImpl = (pid: number) => stillThere([pid], killImpl).length > 0
 
-      const lockAlive = (id: string) => {
-        const pid = runningPid(join(stateDir, id))
-        if (pid === null) return false
-        return aliveImpl(pid)
-      }
+      // Existing is not enough: after a crash the pid can belong to another program, and the session
+      // would read `working` for as long as that one lives. Same identity rule as abort().
+      const holders = new Map<string, { at: number; ours: boolean }>()
+      const lockAlive = (id: string) =>
+        locks(join(stateDir, id)).some(({ pid, mtimeMs }) => {
+          if (!aliveImpl(pid)) return false
+          const key = `${pid}:${mtimeMs}`
+          let holder = holders.get(key)
+          if (!holder || now() - holder.at >= HOLDER_MS) {
+            const info = psImpl(pid)
+            holder = { at: now(), ours: sameRun(info, id) || maybeRun(info, mtimeMs) }
+            holders.set(key, holder)
+          }
+          return holder.ours
+        })
 
       const visible = (dir: string) => {
         const disk = listSessions(dir, stateDir).map((s) => (s.running && !lockAlive(s.id) ? { ...s, running: false } : s))
@@ -312,6 +317,13 @@ export function createCopilotBackend({
 
     async abort(id) {
       const own = started.get(id)
+      const run: number[] = []
+      const unsure: number[] = []
+      for (const { pid, mtimeMs } of locks(join(stateDir, id))) {
+        const holder = psImpl(pid)
+        if (sameRun(holder, id)) run.push(pid)
+        else if (maybeRun(holder, mtimeMs)) unsure.push(pid)
+      }
       // The pid is kept for as long as this process lives, and ^x on a row that finished hours ago
       // is how it gets removed — by then the pid may belong to something else, and the group signal
       // would kill that. So a live process at that pid must still name this session in its argv,
@@ -327,18 +339,18 @@ export function createCopilotBackend({
         // — a no-op, not a failure, and throwing would be the one abort in three backends that can.
         try {
           killImpl(-own.pid, 'SIGTERM')
-          // The pid is kept: signalled is not exited, and until it is gone attach() must still refuse
-          // and endRun must still see it. The next abort that finds nothing there forgets it.
-          return { aborted: true }
+          // The pid is kept: signalled is not exited, and until it is gone attach() must still refuse.
+          // The next abort that finds nothing there forgets it. The locks' holders are normally in
+          // this group, so they are waited for and not signalled a second time.
+          return { aborted: true, left: () => stillThere([-own.pid, ...run, ...unsure], killImpl) }
         } catch (e) {
           // EPERM or anything else is a real failure; the callers report it as one, and the pid is
           // kept so a retry still reaches this run rather than falling through to the lock.
+          // Only a run that is over falls through: the session may have been resumed elsewhere since.
           if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
-          started.delete(id)
-          return { aborted: false }
         }
       }
-      started.delete(id) // a pid that no longer looks like this run is forgotten
+      started.delete(id) // a pid that is gone, or no longer looks like this run, is forgotten
       // Started by another fleetview run, or by the user directly. The lock names the native process
       // holding the session, and it is not a group leader — so it is signalled directly, which was
       // verified to end the run and remove the lock. A lock left behind by a crash names a pid that
@@ -346,17 +358,19 @@ export function createCopilotBackend({
       // session's copilot: its argv names this session (a resume always carries `--resume=<id>`,
       // and the lock's own holder is that resume). Same guard as the claude backend's abort, and
       // the same reasons — sameRun in ps.ts holds them.
-      const lock = lockInfo(join(stateDir, id))
-      if (lock === null) return { aborted: false } // nothing running; abort has already happened
-      if (!sameRun(psImpl(lock.pid), id)) return { aborted: false }
-      try {
-        killImpl(lock.pid, 'SIGTERM')
-        return { aborted: true }
-      } catch (e) {
-        // Same rule as the group signal above: only ESRCH means there was nothing left to stop.
-        if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
-        return { aborted: false }
-      }
+      const signalled = run.filter((pid) => {
+        try {
+          killImpl(pid, 'SIGTERM')
+          return true
+        } catch (e) {
+          // Same rule as the group signal above: only ESRCH means there was nothing left to stop.
+          if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
+          return false
+        }
+      })
+      if (signalled.length) return { aborted: true, left: () => stillThere([...signalled, ...unsure], killImpl) }
+      if (unsure.length) throw unsureRun(unsure[0])
+      return { aborted: false }
     },
 
     // The contract requires both, the CLI supports neither, and capabilities says so. Rejecting

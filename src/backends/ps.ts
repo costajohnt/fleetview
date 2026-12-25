@@ -5,7 +5,7 @@
 // process still looks like the run the pid was recorded for.
 import { execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { isRecord, type Backend } from '../types.ts'
+import type { ProcessBackend } from '../types.ts'
 
 // null = the pid does not exist (ps exited non-zero): the run already finished.
 // 'unavailable' = ps itself is missing or does not speak this dialect (busybox has neither -o nor
@@ -50,6 +50,8 @@ export function psInfo(pid: number): PidInfo {
   if (tokens.length < 6) return 'unavailable' // a ps that ignored the format string
   const startedAt = Date.parse(tokens.slice(0, 5).join(' '))
   if (!Number.isFinite(startedAt)) return 'unavailable'
+  // A zombie has exited; only its parent has yet to notice.
+  if (out.trimEnd().endsWith('<defunct>')) return null
   return { startedAt, command: tokens.slice(5).join(' ') }
 }
 
@@ -78,34 +80,42 @@ export const isLiveRun = (pid: number | null | undefined, id: string, psImpl: (p
   return info !== 'unavailable' && sameRun(info, id)
 }
 
-// Stops a process-backed run and waits until nothing of it is left, so that its worktree can go.
-// Resolves to whether there was a run to stop; throws, with the reason, when one may still be live.
-// attach() is the liveness probe: it refuses exactly while the run is alive, and signals nothing.
-// abort() has the last word, because without a usable ps attach() cannot tell and abort() can: it
-// answers {aborted:false} once there is no process left to signal.
-export async function endRun(backend: Pick<Backend, 'attach' | 'abort'>, id: string, directory: string, waitMs = 5000): Promise<boolean> {
-  const alive = () => {
+// A process that started this long after its pid was recorded is another program on a recycled pid.
+// One that did not may be the run after all, whatever its argv says: ps can truncate argv, a process
+// can retitle itself, and a copilot started by hand never names its session.
+const RECYCLED_AFTER_MS = 5_000
+export const maybeRun = (info: PidInfo, recordedAt: number): boolean =>
+  info !== null && info !== 'unavailable' && info.startedAt <= recordedAt + RECYCLED_AFTER_MS
+// Not signalled, since it may be somebody else's, and not called finished either.
+export const unsureRun = (pid: number) => new Error(`pid ${pid} may be it but does not name the session; if it is, end it with kill ${pid}`)
+
+// Which of these processes (negative: process groups) still exist. Only ESRCH says one is gone.
+export const stillThere = (pids: number[], killImpl: (pid: number, signal: 0) => void): number[] =>
+  pids.filter((pid) => {
     try {
-      backend.attach({ id, directory })
-      return false
-    } catch {
+      killImpl(pid, 0)
       return true
+    } catch (e) {
+      return (e as NodeJS.ErrnoException)?.code !== 'ESRCH'
     }
-  }
-  const abort = async () => {
-    const result = await backend.abort(id, directory).catch((e: unknown) => {
-      throw new Error(`its run could not be stopped (${e instanceof Error ? e.message : String(e)})`)
-    })
-    return !(isRecord(result) && result.aborted === false)
-  }
-  if (!(await abort())) {
-    if (alive()) throw new Error('its run could not be stopped')
-    return false
-  }
+  })
+
+// Stops a process-backed run and waits until its processes are gone, so that its worktree can go.
+// Resolves to whether there was a run to stop; throws, with the reason, when one may still be live.
+export async function endRun(
+  backend: Pick<ProcessBackend, 'abort'>,
+  id: string,
+  directory: string,
+  { onWait, waitMs = 5000 }: { onWait?: () => void; waitMs?: number } = {},
+): Promise<boolean> {
+  const { aborted, left } = await backend.abort(id, directory).catch((e: unknown) => {
+    throw new Error(`its run could not be stopped: ${e instanceof Error ? e.message : String(e)}`)
+  })
   const deadline = Date.now() + waitMs
-  while (alive() || (await abort())) {
-    if (Date.now() >= deadline) throw new Error('its run was told to stop but has not exited yet')
-    await sleep(200)
+  for (let pids = left?.() ?? []; pids.length; pids = left?.() ?? []) {
+    if (Date.now() >= deadline) throw new Error(`its run is still going; end it with kill -9 -- ${pids.join(' ')}`)
+    onWait?.()
+    await sleep(100)
   }
-  return true
+  return aborted
 }

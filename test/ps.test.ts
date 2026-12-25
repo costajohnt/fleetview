@@ -1,8 +1,10 @@
 import { test, expect } from 'vitest'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { psInfo, sameRun } from '../src/backends/ps.ts'
+import { waitFor } from './helpers.ts'
 
 // The one place the real `ps` invocation runs in the suite: every backend abort test injects a fake
 // psImpl, so without this the lstart parse and the format string would ship with zero runnable
@@ -52,6 +54,17 @@ test('psInfo reports a dead pid as null, not unavailable', () => {
 
 // The abort guard both process-backed backends share: only argv naming the session is accepted as
 // identity; unverifiable ('unavailable') passes, finished (null) and mismatched argv refuse.
+// The parent (sleep, after the exec) never reaps its child, as a hung fleetview would not.
+test('psInfo reports a zombie as dead: it has exited, only its parent has not noticed', async () => {
+  const parent = spawn('bash', ['-c', 'sleep 0.2 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+  try {
+    const pid = Number(await new Promise<string>((resolve) => parent.stdout!.once('data', (d) => resolve(String(d)))))
+    await waitFor(() => psInfo(pid) === null)
+  } finally {
+    parent.kill('SIGKILL')
+  }
+})
+
 test('sameRun accepts only a live process whose argv carries the id, or an unverifiable ps', () => {
   expect(sameRun({ startedAt: 0, command: 'claude --resume abc-123 -p' }, 'abc-123')).toBe(true)
   expect(sameRun({ startedAt: 0, command: 'claude --resume other-id -p' }, 'abc-123')).toBe(false)

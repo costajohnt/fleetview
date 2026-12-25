@@ -5,7 +5,7 @@ import { stripControl } from './text-utils.ts'
 import { STATE_GROUPS } from './state-groups.ts'
 import { httpStatus, isRecord } from './types.ts'
 import { endRun } from './backends/ps.ts'
-import { DEFAULT_BACKEND } from './backends/index.ts'
+import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
 import type { AttachTarget, Backend, BackendCapabilities } from './types.ts'
 import { abortStopped } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
@@ -24,7 +24,6 @@ export function useStopDelete({
   client,
   store,
   parents,
-  byProjectSessions,
   unfoldedGroups,
   rosterRef,
   updateRoster,
@@ -42,7 +41,6 @@ export function useStopDelete({
   client: RosterClient
   store: SessionStore
   parents: Map<string, string>
-  byProjectSessions: Map<string, RosterSession[]>
   unfoldedGroups: { projectKey: string; repoName: string; sessions: RosterSession[] }[]
   rosterRef: { current: Roster }
   updateRoster: (updater: (prev: Roster) => Roster) => void
@@ -63,6 +61,11 @@ export function useStopDelete({
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (armTimer.current) clearTimeout(armTimer.current) }, [])
 
+  // Rows whose delete is under way (`worktree:id`). One can wait seconds for a run to exit, and a ^x
+  // meanwhile must not start a second.
+  const deleting = useRef(new Set<string>()).current
+  const rowKey = (row: AttachTarget) => `${row.projectKey}:${row.id}`
+
   // The two verbs ^x drives, through the row's adapter — the only thing that knows whether stopping
   // means an HTTP abort or signalling a detached CLI's process group.
   const abortRow = (row: AttachTarget) => backendFor(row).abort(row.id, row.projectKey)
@@ -79,14 +82,19 @@ export function useStopDelete({
     }
   }
   // Forgetting a row leaves its process alone, so its run has to be over first. Returns why the row
-  // and its worktree must stay, or null once nothing is running. `wasRunning`: the row read as
-  // running, so a backend that found nothing to stop could not tell which process it is (as in
-  // stopOrDelete).
-  const whyKept = async (row: AttachTarget, wasRunning = false) => {
-    if (!forgetOnly(row)) return null
+  // and its worktree must stay, or null once nothing is running.
+  const whyKept = async (row: RosterSession) => {
+    const backend = backendFor(row)
+    if (!forgetOnly(row) || !isProcessBackend(backend)) return null
+    let waited = false
+    const onWait = () => {
+      waited = true
+      flash(`stopping "${row.title}"`) // again on every check, so it stays up for the whole wait
+    }
     try {
-      const stopped = await endRun(backendFor(row), row.id, row.projectKey)
-      return wasRunning && !stopped ? 'no live run found to stop, it may have just finished' : null
+      await endRun(backend, row.id, row.projectKey, { onWait })
+      if (waited) setNotice(null)
+      return null
     } catch (e) {
       return stripControl(e instanceof Error ? e.message : String(e))
     }
@@ -110,13 +118,11 @@ export function useStopDelete({
     // Only when it was the last session in that worktree. Adopting a second session into one is
     // unusual, but removing the directory out from under it would not be recoverable.
     //
-    // Counted by excluding the id just deleted rather than by trusting the count to have gone
-    // down. `byProjectSessions` belongs to the render this keypress came from, so whether it has
-    // already dropped the deleted row depends on whether React re-rendered during the await — and
-    // a guard whose correctness turns on that is a guard waiting to break.
-    // Also exclude any sessions already deleted earlier in the same deleteGroup loop, since they
-    // are still present in the render snapshot but have already been removed.
-    const remaining = (byProjectSessions.get(projectKey) ?? []).filter((s) => s.id !== deletedId && !deletedInGroup?.has(s.id)).length
+    // Counted from the store as it is now, not from the render this keypress came from: the wait for
+    // a run to exit can be seconds, and a session started in there meanwhile must count. The ids
+    // deleted here are excluded by name, because a listing can bring a forgotten claude or copilot
+    // session straight back.
+    const remaining = (store.byProject().find((g) => g.projectKey === projectKey)?.sessions ?? []).filter((s) => s.id !== deletedId && !deletedInGroup?.has(s.id)).length
     // The rest is removeSessionWorktree's (#262): the same decision `fleetview rm` makes. Only the
     // wording is this surface's: a sibling keeps it silently, as before.
     const result = await removeSessionWorktree({ dir: projectKey, repo, siblings: remaining, remove: client.removeWorktree?.bind(client), safety: worktreeSafetyImpl })
@@ -135,7 +141,7 @@ export function useStopDelete({
     // to delete (and count) only the visible subset — folded completed rows and browse rows past the
     // cap survived, contradicting "every session in the group".
     const group = unfoldedGroups.find((g) => g.projectKey === projectKey)
-    const rows: RosterSession[] = group?.sessions ?? []
+    const rows: RosterSession[] = (group?.sessions ?? []).filter((row) => !deleting.has(rowKey(row)))
     if (rows.length === 0) return
     const armKey = `group:${projectKey}`
     const armed = stopArm.current && stopArm.current.key === armKey && Date.now() - stopArm.current.at < stopArmMs
@@ -145,8 +151,8 @@ export function useStopDelete({
     }
     stopArm.current = null
     setNotice(null)
-    // Track which sessions have been deleted within this call so removeWorktreeFor can exclude
-    // them from the remaining count — they are still in the render snapshot but already gone.
+    for (const row of rows) deleting.add(rowKey(row))
+    // Which sessions this call has deleted, so removeWorktreeFor can leave them out of its count.
     const deletedInGroup = new Set<string>()
     const kept: string[] = []
     // Sequential rather than parallel: each one may take its worktree with it, and the safety
@@ -164,9 +170,7 @@ export function useStopDelete({
         flash(`${backendNameOf(row)} can't delete a session`, 4000)
         continue
       }
-      const wasRunning = store.isRunning(row.projectKey, row.id)
-      if (wasRunning && forgetOnly(row)) flash(`stopping "${row.title}"`)
-      const why = await whyKept(row, wasRunning)
+      const why = await whyKept(row)
       if (why) {
         kept.push(`kept "${row.title}" and its worktree: ${why}`)
         continue
@@ -188,6 +192,7 @@ export function useStopDelete({
         flash('delete failed')
       }
     }
+    for (const row of rows) deleting.delete(rowKey(row))
     // Last, so no later row's notice covers it.
     if (kept.length) flash(kept.length === 1 ? kept[0] : `kept ${kept.length} sessions and their worktrees: their runs may still be going`, 5000)
   }
@@ -201,7 +206,8 @@ export function useStopDelete({
       updateRoster((prev) => withoutMember(prev, row.projectKey, row.id))
       return flash(`removed "${row.title}"`)
     }
-    const armKey = `${row.projectKey}:${row.id}`
+    const armKey = rowKey(row)
+    if (deleting.has(armKey)) return
     const armed = stopArm.current && stopArm.current.key === armKey && stopArm.current.settled !== false && Date.now() - stopArm.current.at < stopArmMs
     if (armed) {
       stopArm.current = null
@@ -210,8 +216,12 @@ export function useStopDelete({
       // as a generic "delete failed", and — worst — flag the whole project offline, blanking the
       // opencode rows sharing the directory. The first ^x already stopped the run; that stays.
       if (!capabilitiesOf(row).delete && !forgetOnly(row)) return flash(`${backendNameOf(row)} can't delete a session`, 4000)
+      deleting.add(armKey)
       const why = await whyKept(row)
-      if (why) return flash(`kept "${row.title}" and its worktree: ${why}`, 5000)
+      if (why) {
+        deleting.delete(armKey)
+        return flash(`kept "${row.title}" and its worktree: ${why}`, 5000)
+      }
       const member = takeMember(row.projectKey, row.id) // see deleteGroup: the rollback restores this object, not a bare one
       updateRoster((prev) => withoutMember(prev, row.projectKey, row.id))
       try {
@@ -225,6 +235,8 @@ export function useStopDelete({
         updateRoster((prev) => withMember(prev, row.projectKey, row.id, member))
         if (httpStatus(e) === undefined) setOffline(row.projectKey, true)
         flash('delete failed')
+      } finally {
+        deleting.delete(armKey)
       }
       return
     }
@@ -259,11 +271,9 @@ export function useStopDelete({
       // M14: a process backend answers {aborted:false} when there was nothing of this run left to
       // signal (no pid, a recycled one, already exited). Marking that "stopped" would label a row
       // whose run may still be going — or that finished on its own — with a stop that never happened.
-      // A row that was running a moment ago is not "nothing running": the backend could not tell
-      // which process is this run (or it ended this instant), and saying so keeps the user from
-      // reading a run that is still going as already finished.
-      // The store can lag a run that just exited on its own, so the wording allows for that.
-      if (isRecord(result) && result.aborted === false) return wasRunning ? refuse(`couldn't stop "${row.title}": no live run found, it may have just finished`) : report('nothing running to stop')
+      // A process backend throws when it can't tell, so its answer stands even if the row still reads
+      // as running: refusing would leave a row nothing can remove.
+      if (isRecord(result) && result.aborted === false) return wasRunning && !isProcessBackend(backendFor(row)) ? refuse(`couldn't stop "${row.title}": no live run found, it may have just finished`) : report('nothing running to stop')
       // M4: a session whose "waiting" came only from the ?-heuristic (idle underneath, no real
       // pending permission/question) won't get a session.status SSE event from this abort —
       // nothing else would ever clear the heuristic, so the row would stay stuck showing waiting.
@@ -278,7 +288,8 @@ export function useStopDelete({
       // Only opencode's failure says anything about the server: a claude or copilot signal refused
       // (EPERM) must not blank the opencode rows sharing the directory.
       if (backendNameOf(row) === DEFAULT_BACKEND && httpStatus(e) === undefined) setOffline(row.projectKey, true)
-      refuse(`couldn't stop "${row.title}"`)
+      // A process backend's reason names the process and the way out.
+      refuse(`couldn't stop "${row.title}"${isProcessBackend(backendFor(row)) ? `: ${stripControl(e instanceof Error ? e.message : String(e))}` : ''}`)
     }
   }
 

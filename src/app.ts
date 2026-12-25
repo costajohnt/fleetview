@@ -982,7 +982,6 @@ export function App({
     client,
     store,
     parents,
-    byProjectSessions,
     unfoldedGroups,
     rosterRef,
     updateRoster,

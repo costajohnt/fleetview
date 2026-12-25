@@ -35,9 +35,9 @@ Two verbs can't do everything for claude and copilot sessions. `rm` can't delete
 session, because neither CLI can (`stop` ends a running one). On a session in a worktree fleetview
 made, it stops the run if one is going, drops the row from the roster and removes the worktree under
 the same guards as `^x^x` (see the [guide](guide.md)). If the run can't be stopped, or has not
-exited within about 5 seconds, `rm` keeps the row and the worktree, says so and exits 1. On any
-other claude or copilot session it refuses. `logs` on a claude session reads its
-transcript file in `~/.claude/projects`; on a copilot session it refuses and points at `attach`
+exited within about 5 seconds, `rm` keeps the row and the worktree, names the process still in the
+way and exits 1. On any other claude or copilot session it refuses. `logs` on a claude session reads
+its transcript file in `~/.claude/projects`; on a copilot session it refuses and points at `attach`
 instead. `stop` on one with nothing running says so rather than claiming it stopped something.
 
 Session ids can be abbreviated to any unique prefix, across all backends. A prefix that matches

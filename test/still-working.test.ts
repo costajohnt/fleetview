@@ -213,36 +213,47 @@ test('claude attach and prompt read the pid another instance wrote, not the cach
   await expect(b.prompt(id, 'more', '/repo/alpha')).rejects.toThrow(STILL_WORKING)
 })
 
-// #337: what has to be true before a run's worktree may go. `alive` is what attach() reports.
-const run = (alive: () => boolean, abort: () => Promise<unknown>) => ({
-  abort: vi.fn(abort),
-  attach: vi.fn(() => {
-    if (alive()) throw new Error(STILL_WORKING)
-    return { argv: [], env: {}, survivesDetach: false }
-  }),
+// #337: what has to be true before a run's worktree may go. `left` is what still exists of the run.
+test('endRun signals once and waits until nothing of the run is left', async () => {
+  const left = vi.fn(() => (left.mock.calls.length < 4 ? [-42] : []))
+  const abort = vi.fn(async () => ({ aborted: true, left }))
+  const onWait = vi.fn()
+  expect(await endRun({ abort }, 'x', '/repo', { onWait })).toBe(true)
+  expect(abort).toHaveBeenCalledTimes(1)
+  expect(left).toHaveBeenCalledTimes(4)
+  expect(onWait).toHaveBeenCalled()
 })
 
-test('endRun waits for a stopped run to exit, and signals it once', async () => {
-  let checks = 0
-  const b = run(() => ++checks < 3, async () => ({ aborted: checks === 0 }))
-  expect(await endRun(b, 'x', '/repo')).toBe(true)
-  expect(checks).toBe(3)
-  expect(b.abort).toHaveBeenCalledTimes(2) // the stop, then the check that nothing is left
+test('endRun gives up on a run that ignores the stop, naming what is left', async () => {
+  await expect(endRun({ abort: async () => ({ aborted: true, left: () => [-42] }) }, 'x', '/repo', { waitMs: 200 })).rejects.toThrow('kill -9 -- -42')
+  // Nothing was signalled this time, but the group an earlier stop left behind is still there.
+  await expect(endRun({ abort: async () => ({ aborted: false, left: () => [-42] }) }, 'x', '/repo', { waitMs: 200 })).rejects.toThrow('kill -9 -- -42')
 })
 
-test('endRun gives up on a run that ignores the stop', async () => {
-  await expect(endRun(run(() => true, async () => ({ aborted: true })), 'x', '/repo', 300)).rejects.toThrow('has not exited yet')
+test('endRun passes on why a run could not be stopped, and says when there was none', async () => {
+  await expect(endRun({ abort: () => Promise.reject(new Error('kill EPERM')) }, 'x', '/repo')).rejects.toThrow('its run could not be stopped: kill EPERM')
+  expect(await endRun({ abort: async () => ({ aborted: false }) }, 'x', '/repo')).toBe(false)
 })
 
-test('endRun does not take "nothing signalled" for "nothing running"', async () => {
-  await expect(endRun(run(() => true, async () => ({ aborted: false })), 'x', '/repo')).rejects.toThrow('could not be stopped')
-  expect(await endRun(run(() => false, async () => ({ aborted: false })), 'x', '/repo')).toBe(false)
+// No usable ps: the pid can't be verified, so it gets one signal, and only its existence is polled.
+test('a stop without ps sends one SIGTERM and records one stop, however long the run takes to exit', async () => {
+  const runDir = join(tmp(), 'runs')
+  let polls = 0
+  const killImpl = vi.fn((_pid: number, signal?: unknown) => {
+    if (signal === 0 && ++polls > 5) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+  })
+  const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl: vi.fn(() => child(4242)) as any, killImpl, psImpl: () => 'unavailable' as const })
+  const { id } = await b.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  expect(await endRun(b, id, '/repo/alpha')).toBe(true)
+  expect(killImpl.mock.calls.filter((c) => c[1] === 'SIGTERM')).toEqual([[-4242, 'SIGTERM']])
+  expect(readFileSync(join(runDir, `${id}.jsonl`), 'utf8').match(/aborted/g)).toHaveLength(1)
 })
 
-// Without a usable ps, attach() never refuses; only abort() can see that the process is gone.
-test('endRun keeps asking abort when attach cannot tell', async () => {
-  let left = 2
-  expect(await endRun(run(() => false, async () => ({ aborted: left-- > 0 })), 'x', '/repo')).toBe(true)
-  left = Infinity
-  await expect(endRun(run(() => false, async () => ({ aborted: left-- > 0 })), 'x', '/repo', 300)).rejects.toThrow('has not exited yet')
+// A resume whose spawn failed records no pid; its row read `working` until the log was reaped.
+test('the sweep ends a working run that never had a pid', async () => {
+  const results = await sweepRun(
+    () => ({ startedAt: 1, command: 'claude' }),
+    (runDir, id) => writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: null, startedAt: Date.now() }), { mode: 0o600 }),
+  )
+  expect(results).toHaveLength(1)
 })

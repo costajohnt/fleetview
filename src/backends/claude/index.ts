@@ -14,7 +14,7 @@ import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
 import { atomicWrite } from '../../paths.ts'
 import { encodeProjectDir, listTranscripts, projectsDir, readTranscriptMessages, TAIL_WINDOW } from './projects.ts'
 import { emptyRunState, emptyTranscriptState, parseStreamChunk, reduceRun, type ClaudeRunState } from './stream.ts'
-import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
+import { isLiveRun, maybeRun, psInfo, sameRun, stillThere, STILL_WORKING, unsureRun, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
 import { assertSessionId } from '../session-id.ts'
@@ -36,8 +36,6 @@ const CAPABILITIES = {
 const POLL_MS = 500
 // How often the dead-pid sweep may ask ps about one working run.
 const SWEEP_MS = 5_000
-// A process that started this long after the run's meta was written is not the run's child.
-const RECYCLED_AFTER_MS = 5_000
 
 // What fleetview records for a session it dispatched, next to the log. The pid is the only handle
 // abort() has, and the directory is what lets events() find this run's log from a directory alone.
@@ -47,7 +45,7 @@ export function createClaudeBackend({
   home = homedir(),
   runDir = join(configDir(), 'claude-runs'),
   spawnImpl = spawn,
-  killImpl = process.kill.bind(process) as (pid: number, signal?: NodeJS.Signals) => void,
+  killImpl = process.kill.bind(process) as (pid: number, signal?: NodeJS.Signals | 0) => void,
   psImpl = psInfo,
   now = Date.now,
   // Injected the way connectEvents takes idleMs: a test that has to prove what happens *between*
@@ -57,7 +55,7 @@ export function createClaudeBackend({
   home?: string
   runDir?: string
   spawnImpl?: typeof spawn
-  killImpl?: (pid: number, signal?: NodeJS.Signals) => void
+  killImpl?: (pid: number, signal?: NodeJS.Signals | 0) => void
   psImpl?: (pid: number) => PidInfo
   now?: () => number
   pollMs?: number
@@ -351,14 +349,15 @@ export function createClaudeBackend({
             // From disk (freshMeta): a cached finished pid would read as dead while another
             // instance's resume is live.
             const meta = freshMeta(id)
-            if (!meta?.pid) continue
-            const info = psImpl(meta.pid)
+            if (!meta) continue
+            // No pid: the spawn itself failed, so there is no process to find either.
+            const info = meta.pid ? psImpl(meta.pid) : null
             // ps can't say, or the pid is alive and still this run: leave it. A live pid counts as
             // recycled (after a reboot, say) only when its argv does not name the run AND it started
             // well after this run did: ps can truncate or a process can retitle its argv, and a
             // failure line in a live run's log is worse than a row left working.
             if (info === 'unavailable') continue
-            if (info !== null && (sameRun(info, id) || info.startedAt <= meta.startedAt + RECYCLED_AFTER_MS)) continue
+            if (sameRun(info, id) || maybeRun(info, meta.startedAt)) continue
             // Process confirmed dead but log still shows working: write a synthetic result once.
             runFolded.set(id, { ...state, status: 'failed' })
             try {
@@ -411,27 +410,34 @@ export function createClaudeBackend({
     // build) orphaned and still writing.
     abort: async (id) => {
       const meta = freshMeta(id)
-      if (!meta?.pid) return { aborted: false }
+      if (!meta?.pid || meta.pid <= 1) return { aborted: false } // -1 would signal everything
+      const group = -meta.pid
+      const left = () => stillThere([group], killImpl)
       // The meta outlives the run by up to KEEP_RUNS_MS, so this pid can be weeks stale and the OS
       // may have handed it to an unrelated process — which the group signal below would kill. A
       // live pid is only trusted when it still looks like this run (sameRun in ps.ts).
-      // Known trade: the old unconditional kill(-pid) also swept a group whose leader had already
-      // exited but whose tool children lived on; the guard gives that up, and such children fall to
-      // the run's own teardown instead.
-      if (!sameRun(psImpl(meta.pid), id)) return { aborted: false }
-      // A SIGTERM'd `claude -p` writes no `result` (verified: exit 143, nothing after init), and the
-      // exit listener that writes one lives only in the fleetview that spawned the run. So the stop
-      // writes its own terminal line, before the kill so it is the first result and wins over the
-      // spawner's synthetic failure. On a run that had already finished, the run's own result is
-      // already first and this line is ignored by the fold.
-      try {
-        appendFileSync(logPath(id), `\n${JSON.stringify({ type: 'result', is_error: true, subtype: 'aborted', session_id: id })}\n`)
-      } catch {
-        // the log is gone; the session is unreadable either way
+      const info = psImpl(meta.pid)
+      // The leader is gone, but a tool process it left behind keeps the group alive. Such a group is
+      // reported and not signalled: it is probably this run's, and a stale id could be another's.
+      if (info === null) return { aborted: false, left }
+      if (!sameRun(info, id)) {
+        if (maybeRun(info, meta.startedAt)) throw unsureRun(meta.pid)
+        return { aborted: false }
       }
       try {
-        killImpl(-meta.pid, 'SIGTERM')
-        return { aborted: true }
+        killImpl(group, 0) // a signal that would be refused throws here, before anything is recorded
+        // A SIGTERM'd `claude -p` writes no `result` (verified: exit 143, nothing after init), and the
+        // exit listener that writes one lives only in the fleetview that spawned the run. So the stop
+        // writes its own terminal line, before the kill so it is the first result and wins over the
+        // spawner's synthetic failure. On a run that had already finished, the run's own result is
+        // already first and this line is ignored by the fold.
+        try {
+          appendFileSync(logPath(id), `\n${JSON.stringify({ type: 'result', is_error: true, subtype: 'aborted', session_id: id })}\n`)
+        } catch {
+          // the log is gone; the session is unreadable either way
+        }
+        killImpl(group, 'SIGTERM')
+        return { aborted: true, left }
       } catch (e) {
         // ESRCH: the run already finished. Aborting a finished session is a no-op, not a failure.
         // Anything else (EPERM) is a run that is still going, and the callers must hear so.

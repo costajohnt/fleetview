@@ -2,7 +2,7 @@ import { test, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listSessions, listSessionsIn, parseWorkspace, runningPid } from '../src/backends/copilot/sessions.ts'
+import { listSessions, listSessionsIn, parseWorkspace, locks } from '../src/backends/copilot/sessions.ts'
 
 const workspaceFixture = readFileSync(join(import.meta.dirname, 'fixtures', 'copilot-workspace.yaml'), 'utf8')
 
@@ -75,8 +75,8 @@ test('an id with a path separator is rejected (it becomes a path segment)', () =
 
 test('the lock file names the pid holding the session, and its absence means nothing is running', () => {
   const stateDir = tmp()
-  expect(runningPid(writeSession(stateDir, 'idle', yaml({ id: 'idle', cwd: '/repo/alpha' })))).toBeNull()
-  expect(runningPid(writeSession(stateDir, 'busy', yaml({ id: 'busy', cwd: '/repo/alpha' }), 4242))).toBe(4242)
+  expect(locks(writeSession(stateDir, 'idle', yaml({ id: 'idle', cwd: '/repo/alpha' })))).toEqual([])
+  expect(locks(writeSession(stateDir, 'busy', yaml({ id: 'busy', cwd: '/repo/alpha' }), 4242)).map((l) => l.pid)).toEqual([4242])
 })
 
 test('a missing state directory is an empty roster, not an error', () => {
