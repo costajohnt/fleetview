@@ -53,6 +53,8 @@ export function useDispatch({
   // Sticky notice for the steps between Enter and the confirmation: the prompt clears at once, and
   // without this the seconds a worktree and session take to make read as nothing happening.
   progress = () => {},
+  // Reports a shell job that fails after its call was taken.
+  watchShell,
   attach,
   // Display placeholders back to what was actually pasted, and where a dispatch lands — both
   // stay in App (the paste buffer belongs to the input handler, the target resolution to the
@@ -85,6 +87,7 @@ export function useDispatch({
   setInput: (value: string | ((current: string) => string)) => void
   flash: (message: string, ms?: number) => void
   progress?: (message: string | null) => void
+  watchShell: (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string) => void
   attach: (row: AttachTarget, notice?: string) => void
   expandPastes: (text: string) => string
   dispatchTarget: (repo?: string) => string | undefined
@@ -183,7 +186,7 @@ export function useDispatch({
       // as 'build' (the CLI's runBg --exec honors it).
       if (shell) {
         const { running } = await client.runShell(session.id, text, directory, agent ?? 'build')
-        running?.catch(() => flash(`shell job failed after it started: ! ${truncateGraphemes(stripControl(text).replace(/\s+/g, ' '), 40)}`, 5000))
+        watchShell(running, directory, session.id, text)
       } else await client.promptAsync(session.id, text, directory)
       return session.id
     },

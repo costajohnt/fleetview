@@ -803,6 +803,64 @@ test('a ! reply whose command fails after it started is reported in peek', async
   await tick()
   fail(new Error('socket hang up'))
   await waitFor(() => lastFrame().includes('the shell command failed after it started'))
+  stdin.write('\x1b')
+  await waitFor(() => lastFrame().includes('shell job failed after it started: ! npm test'))
+})
+
+// Peek a session, run `!npm test` in it, and close peek: `fail` then ends the command on 1.x.
+const startShellReply = async () => {
+  const deps = makeDeps()
+  let fail: (e: Error) => void = () => {}
+  deps.client.runShell = vi.fn(() => Promise.resolve({ running: new Promise((_, reject) => { fail = reject }) }))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('> █ reply'))
+  stdin.write('!npm test')
+  await waitFor(() => lastFrame().includes('!npm test█'))
+  stdin.write('\r')
+  await waitFor(() => deps.client.runShell.mock.calls.length > 0 && lastFrame().includes('> █ reply'))
+  stdin.write('\x1b')
+  await waitFor(() => !lastFrame().includes('> █ reply'))
+  return { deps, stdin, lastFrame, fail: () => fail(new Error('socket hang up')) }
+}
+
+test('a ! reply that fails while another peek is open is reported once peek closes', async () => {
+  const { stdin, lastFrame, fail } = await startShellReply()
+  stdin.write(' ')
+  await waitFor(() => lastFrame().includes('> █ reply'))
+  fail()
+  await tick()
+  stdin.write('\x1b')
+  await waitFor(() => lastFrame().includes('shell job failed after it started: ! npm test'))
+})
+
+test.each([
+  ['stopped with ^x', async ({ deps, stdin, lastFrame }: any) => {
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes('stopped "fix tests"'))
+    // The server's idle after the abort is what settles the row as stopped.
+    deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
+    await waitFor(() => !lastFrame().includes('1 working'))
+  }],
+  ['deleted with ^x^x, before the server has answered the delete', async ({ deps, stdin, lastFrame }: any) => {
+    deps.client.deleteSession = vi.fn(() => new Promise(() => {}))
+    stdin.write('\x18')
+    await waitFor(() => lastFrame().includes('stopped "fix tests"'))
+    stdin.write('\x18')
+    await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
+  }],
+  ['deleted from elsewhere', async ({ deps, lastFrame }: any) => {
+    deps.connectEventsImpl.mock.calls[0][1].onEvent('/x/alpha', { type: 'session.deleted', properties: { info: { id: 's1' } } })
+    await waitFor(() => !lastFrame().includes('1 working'))
+  }],
+])('a ! command whose session the user ended raises no failure: %s', async (_name, end) => {
+  const h = await startShellReply()
+  await end(h)
+  h.fail()
+  for (let i = 0; i < 5; i++) await tick()
+  expect(h.lastFrame()).not.toContain('failed after it started')
 })
 
 test('typing in peek and pressing ⏎ sends a follow-up prompt to that session', async () => {

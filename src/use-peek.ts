@@ -54,6 +54,7 @@ export function usePeek({
   backendRegistry,
   // #253: written by Peek on each render. Until it names this request as fully shown, y/a refuse.
   permissionFit = { current: { fits: false, always: false } },
+  watchShell,
 }: {
   store: SessionStore
   navRows: RosterLine[]
@@ -69,6 +70,7 @@ export function usePeek({
   backendFor: (row: RosterSession) => Backend
   backendRegistry: Record<string, Backend>
   permissionFit?: { current: PermissionFit }
+  watchShell: (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string, failed?: () => void) => void
 }) {
   // "Undeliverable replies are saved and sent when the session's process starts again." Keyed by
   // `${projectKey}:${id}` so a saved reply follows its session and nothing else. Replies prefixed
@@ -168,7 +170,8 @@ export function usePeek({
     try {
       if (shell && bang) {
         const { running } = await shell(row.id, body, row.projectKey)
-        running?.catch(() => setPeekError({ id: row.id, message: 'the shell command failed after it started' }))
+        // Both: the error line for a peek still open here, the notice for one that has moved on.
+        watchShell(running, row.projectKey, row.id, body, () => setPeekError({ id: row.id, message: 'the shell command failed after it started' }))
       }
       // A follow-up IS in the Backend contract (prompt()) — on opencode it is the same promptAsync
       // call this always made, and on both process backends it is a resume of the same session.
