@@ -190,7 +190,8 @@ export function App({
   // to be manually kept in step with store.noteOrigin — a desync (the map satisfied its dedup
   // guard, the store never learned) already happened once. Absent means opencode, which is what
   // makes an opencode-only roster carry no extra state at all.
-  const backendNameOf = (row: AttachTarget) => store.get(row.projectKey, row.id)?.origin ?? DEFAULT_BACKEND
+  // A ghost has no record; its row carries the member's.
+  const backendNameOf = (row: AttachTarget) => store.get(row.projectKey, row.id)?.origin ?? row.backend ?? DEFAULT_BACKEND
   // The adapter a row's keys and actions go through — opencode's included (H2). Its adapter verbs
   // are byte-for-byte the client calls the roster always made (backends/opencode/index.ts is a
   // mapping onto OpencodeClient and nothing more), so routing opencode rows through it changes no

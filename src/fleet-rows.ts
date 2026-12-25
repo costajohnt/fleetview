@@ -150,6 +150,7 @@ export function fleetRows({
       projectKey: m.worktree,
       ghost: true,
       status: 'gone',
+      ...((asString(m.backend) ?? DEFAULT_BACKEND) === DEFAULT_BACKEND ? {} : { backend: asString(m.backend) }),
       // The member's stored fields are all that is left of it. The dispatch prompt is the closest
       // thing to a title (it is what the session was for), the worktree says which project it
       // belonged to, and `addedAt` is the only timestamp there has ever been.

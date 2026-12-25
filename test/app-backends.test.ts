@@ -13,6 +13,7 @@ import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
 import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
 import { copilotNormaliser, normaliseCopilotSessions } from '../src/backends/copilot/normalise.ts'
+import { STILL_WORKING } from '../src/backends/ps.ts'
 import { headerRows } from '../src/ui/header.ts'
 import { deferred, isolatingDeps, makeDeps, pressUntil, project, render, sectionBody, server, withVocab } from './app-helpers.ts'
 
@@ -1605,6 +1606,90 @@ test('^x^x keeps a local worktree another session still runs in', async () => {
   await waitFor(() => lastFrame().includes('sibling work') && !lastFrame().includes('claude work'))
   await tick()
   expect(existsSync(wt)).toBe(true)
+})
+
+// The sibling has no row at all: its CLI has not written it, and it is too new to be judged gone.
+test('^x^x keeps a local worktree another member was just dispatched into, before its CLI lists it', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root)
+  const { stdin, lastFrame } = render(
+    React.createElement(App, {
+      ...deps,
+      onAction: vi.fn(),
+      roster: { groupBy: 'state', sessions: [...members, { worktree: wt, id: 'c2', addedAt: Date.now(), backend: 'claude', repo, prompt: 'just sent' }], collapsed: [] },
+      backends: { opencode: opencodeStub(deps), claude } as any,
+    }),
+  )
+  await waitFor(() => lastFrame().includes('claude work'))
+  expect(lastFrame()).not.toContain('just sent')
+  stdin.write('\x18')
+  await waitFor(() => claude.abort.mock.calls.length > 0)
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept the worktree — 1 other session still uses it'))
+  expect(existsSync(wt)).toBe(true)
+})
+
+// A ghost's membership is the only way back to the worktree fleetview made for it.
+const ghostIn = async (over: { member?: Record<string, unknown>; attach?: () => never } = {}) => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude, members } = await localMember(repo, root, [])
+  if (over.attach) claude.attach = over.attach
+  const ghost = { worktree: wt, id: 'dead', addedAt: 1, backend: 'claude', repo, prompt: 'dead work', ...over.member }
+  const view = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions: [...members, ghost], collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } as any }),
+  )
+  await waitFor(() => view.lastFrame().includes('∙ dead work'))
+  return { ...view, wt, repo }
+}
+
+test.each([['its repository recorded', {}], ['no repository recorded', { repo: undefined }]])('^x on a gone claude member with %s takes its clean worktree with it', async (_, member) => {
+  const { stdin, lastFrame, wt, repo } = await ghostIn({ member })
+  stdin.write('\x18')
+  await waitFor(() => !lastFrame().includes('∙ dead work'))
+  await waitFor(() => !existsSync(wt))
+  expect(gitOut(repo, 'branch', '--list', 'fleetview/*')).toBe('')
+})
+
+test('^x on a gone claude member keeps a worktree holding work, and says why', async () => {
+  const { stdin, lastFrame, wt } = await ghostIn()
+  writeFileSync(join(wt, 'a.txt'), 'edited by the agent\n')
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept the worktree — uncommitted changes'))
+  expect(lastFrame()).not.toContain('∙ dead work')
+  expect(existsSync(join(wt, 'a.txt'))).toBe(true)
+})
+
+// "gone" only means its CLI does not list it.
+test('^x on a gone claude member whose run is still alive keeps the row and the worktree', async () => {
+  const { stdin, lastFrame, wt } = await ghostIn({ attach: () => { throw new Error(STILL_WORKING) } })
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('and its worktree: its run is still going'))
+  expect(lastFrame()).toContain('∙ dead work')
+  expect(existsSync(wt)).toBe(true)
+})
+
+test('^x on a member of a backend fleetview lacks drops the row and keeps its worktree', async () => {
+  const { stdin, lastFrame, wt } = await ghostIn({ member: { backend: 'nosuch' } })
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('kept the worktree — no nosuch backend'))
+  expect(lastFrame()).not.toContain('∙ dead work')
+  expect(existsSync(wt)).toBe(true)
+})
+
+test('^x^x on a group of gone members sharing a worktree takes the worktree with the last one', async () => {
+  const { deps, repo, root } = localRepoDeps()
+  const { wt, claude } = await localMember(repo, root, [])
+  const sessions = ['d1', 'd2'].map((id) => ({ worktree: wt, id, addedAt: 1, backend: 'claude', repo, prompt: `dead ${id}` }))
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), roster: { groupBy: 'state', sessions, collapsed: [] }, backends: { opencode: opencodeStub(deps), claude } as any }),
+  )
+  await waitFor(() => lastFrame().includes('∙ dead d1') && lastFrame().includes('∙ dead d2'))
+  await pressUntil(stdin, '\x1B[A', () => lastFrame().includes('▾ expanded')) // the group header
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete 2 sessions'))
+  stdin.write('\x18')
+  await waitFor(() => !existsSync(wt))
+  expect(lastFrame()).not.toContain('kept the worktree')
 })
 
 // #340: `fleetview add`, or a dispatch that wasn't isolated, from another process. Nothing in this
