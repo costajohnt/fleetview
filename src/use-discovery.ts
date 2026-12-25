@@ -40,9 +40,10 @@ export const mergeProjects = (prev: Project[], fresh: Project[]) => {
 export const RESYNC_MS = 30_000
 // How many `gh` or `git` processes a pull-request refresh runs at a time.
 const PR_PROCESSES = 8
-const inBatches = async <T>(dirs: string[], run: (dir: string) => Promise<T>): Promise<T[]> => {
+// `stopped` ends it between batches, with whatever has answered.
+const inBatches = async <T>(dirs: string[], run: (dir: string) => Promise<T>, stopped: () => boolean): Promise<T[]> => {
   const out: T[] = []
-  for (let i = 0; i < dirs.length; i += PR_PROCESSES) out.push(...(await Promise.all(dirs.slice(i, i + PR_PROCESSES).map(run))))
+  for (let i = 0; i < dirs.length && !stopped(); i += PR_PROCESSES) out.push(...(await Promise.all(dirs.slice(i, i + PR_PROCESSES).map(run))))
   return out
 }
 // How long recovery may run before the server-down banner goes up without waiting for its answer.
@@ -459,7 +460,7 @@ export function createDiscovery({
     // asking it the same question again would double the subprocesses for identical answers.
     const parentsNow = rememberSandboxes(new Map(), fresh, members)
     const repoDirs = [...new Set(dirs.map((dir) => displayProject(parentsNow, dir)))]
-    const results = await inBatches(repoDirs, fetchPullRequestsImpl)
+    const results = await inBatches(repoDirs, fetchPullRequestsImpl, () => cancelled)
     if (cancelled) return
     // Keyed by repository dir + branch, not bare branch: branch names are not unique across
     // repositories (every repo dependabot touches has a `dependabot/github_actions/...` branch),
@@ -483,7 +484,7 @@ export function createDiscovery({
     await inBatches(dirs, async (dir) => {
       const branch = await branchOfImpl(dir)
       if (branch) branches.set(dir, branch)
-    })
+    }, () => cancelled)
     if (cancelled) return
     // A new object even when nothing changed: without opencode this re-render is what moves the row
     // ages and `waiting Ns` along on an idle roster (#354).

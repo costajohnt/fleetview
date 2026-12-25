@@ -230,6 +230,22 @@ test('a pull-request refresh runs gh and git a few at a time', async () => {
   expect([gh.peak, git.peak]).toEqual([8, 8])
 })
 
+test('a stopped discovery starts no further gh calls', async () => {
+  const dirs = Array.from({ length: 30 }, (_, i) => `/x/p${i}`)
+  let release = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  const fetchPullRequestsImpl = vi.fn(async () => (await gate, { prs: [], reason: null }))
+  const { opts } = options({ serverReady: true, projectPollMs: 60_000, fetchPullRequestsImpl })
+  opts.client.listProjects.mockImplementation(async () => dirs.map((worktree) => ({ id: worktree, worktree })))
+  const d = createDiscovery(opts)
+  d.start()
+  await waitFor(() => fetchPullRequestsImpl.mock.calls.length === 8)
+  d.stop()
+  release()
+  await tick()
+  expect(fetchPullRequestsImpl).toHaveBeenCalledTimes(8)
+})
+
 test('activateBackend lists the new backend in the directory the dispatch just made', async () => {
   const backend = fakeClaude()
   const d = createDiscovery(options({ backendRegistry: { claude: backend }, initialBackend: 'claude' }).opts)
