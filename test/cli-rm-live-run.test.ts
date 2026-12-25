@@ -1,4 +1,5 @@
-import { test, expect, afterEach } from 'vitest'
+import React from 'react'
+import { test, expect, vi, afterEach } from 'vitest'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,8 +8,11 @@ import { runRm, runStop } from '../src/commands.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { createCopilotBackend } from '../src/backends/copilot/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
+import { createOpencodeBackend } from '../src/backends/opencode/index.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { createLocalWorktree } from '../src/worktree.ts'
+import { App } from '../src/app.ts'
+import { makeDeps, render } from './app-helpers.ts'
 import { waitFor } from './helpers.ts'
 
 // #337: `fleetview rm` on a session whose run is alive, with a real process, a real git worktree and
@@ -84,7 +88,7 @@ async function liveRun(onTerm: string, { backend = 'claude', first = '', argv = 
       return false
     }
   }
-  return { dir, session, child, out, errs, codes, deps, alive, members: () => JSON.parse(readFileSync(rosterFile, 'utf8')).sessions.length }
+  return { repo, dir, session, child, out, errs, codes, deps, alive, members: () => JSON.parse(readFileSync(rosterFile, 'utf8')).sessions.length }
 }
 
 test('rm stops a live run before it removes the row and the worktree', async () => {
@@ -126,9 +130,9 @@ test('rm keeps the row and the worktree of a run it could not stop, and stop sti
 
 // Claude Code gives its tools a process group of their own. This one also ignores SIGTERM: the leader
 // exits at once and it writes on.
-const TOOL = `perl -MPOSIX -e '$SIG{TERM} = "IGNORE"; POSIX::setsid(); open F, ">$ENV{SESSION}/tool"; close F; sleep 1; open F, ">late.txt"; close F' & while [ ! -e $SESSION/tool ]; do sleep 0.02; done;`
+const tool = (seconds: number, last: string) => `perl -MPOSIX -e '$SIG{TERM} = "IGNORE"; POSIX::setsid(); open F, ">$ENV{SESSION}/tool"; close F; sleep ${seconds}; open F, ">${last}"; close F' & while [ ! -e $SESSION/tool ]; do sleep 0.02; done;`
 test.each(['claude', 'copilot'] as const)('rm waits for a tool in its own session that outlives a %s run', async (backend) => {
-  const h = await liveRun(':', { backend, first: TOOL })
+  const h = await liveRun(':', { backend, first: tool(1, 'late.txt') })
   await runRm({ command: 'rm', id: ID }, h.deps())
   expect(existsSync(join(h.dir, 'late.txt'))).toBe(true)
   expect(h.out[1]).toContain('kept its worktree (uncommitted changes)')
@@ -189,4 +193,35 @@ test('rm keeps the worktree a hand-started copilot runs in, until that copilot i
   await waitFor(() => !h.alive())
   await runRm({ command: 'rm', id: ID }, h.deps())
   expect(h.out).toEqual([`removed ${ID} and its worktree`])
+})
+
+// The roster's two presses: the first stops the run, and by the second its leader is gone, so only the
+// first one's list still knows the tool.
+const pressTwice = async (seconds: number) => {
+  const h = await liveRun(':', { first: tool(seconds, '$ENV{SESSION}/tool-done') })
+  const deps = makeDeps()
+  deps.client.listProjects = vi.fn(() => Promise.resolve([{ id: 'r', worktree: h.repo, vcs: 'git', time: { created: 1, updated: 1 } }]))
+  deps.client.listSessions = vi.fn(() => Promise.resolve([]))
+  deps.roster = { groupBy: 'state', sessions: [{ worktree: h.dir, id: ID, addedAt: 1, backend: 'claude', repo: h.repo }], collapsed: [] }
+  const backends = { opencode: createOpencodeBackend({ server: deps.server, client: deps.client }), ...h.deps().backends }
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, backends, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('1 completed') || lastFrame().includes('1 working'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete'))
+  await waitFor(() => !h.alive())
+  stdin.write('\x18')
+  return { h, lastFrame }
+}
+
+test('^x^x keeps the worktree of a tool that outlives the run by more than the wait', async () => {
+  const { h, lastFrame } = await pressTwice(8)
+  await waitFor(() => /its worktree: pid \d+ still running/.test(lastFrame()))
+  expect(existsSync(join(h.session, 'tool-done'))).toBe(false)
+  expect(existsSync(h.dir)).toBe(true)
+})
+
+test('^x^x removes the worktree once a tool that outlived the run has exited', async () => {
+  const { h } = await pressTwice(1)
+  await waitFor(() => !existsSync(h.dir))
+  expect(existsSync(join(h.session, 'tool-done'))).toBe(true)
 })

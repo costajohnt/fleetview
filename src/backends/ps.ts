@@ -96,10 +96,11 @@ const psParents = () => {
   return new Map([...out.matchAll(/^\s*(\d+)\s+(\d+)\s+[^Z\s]/gm)].map(([, pid, ppid]) => [Number(pid), Number(ppid)]))
 }
 
-// Asked before a run is signalled, for abort()'s `left`: its leader and everything under it, by pid,
-// because Claude Code gives its tools process groups of their own. Once the leader is gone that link
-// is lost, so what an earlier stop left behind is not found again. A pid reused during the wait is
-// only waited for, never signalled. Without ps, the leader is all there is to watch.
+// Asked before a run is signalled, for abort()'s `left`: its leader and everything under it, by
+// pid, because Claude Code gives its tools process groups of their own. Once the leader is gone
+// that link is lost: what the run left behind is known only through the `left` of the stop that
+// ended it. A pid reused during the wait is only waited for, never signalled. Without ps, the
+// leader is all there is to watch.
 export function runProcesses(leader: number): () => number[] {
   const pids = new Set([leader])
   const parents = psParents()
@@ -117,17 +118,19 @@ export async function endRun(
   backend: Pick<ProcessBackend, 'abort'>,
   id: string,
   directory: string,
-  { onWait, waitMs = 5000 }: { onWait?: () => void; waitMs?: number } = {},
+  // `left`: from a stop the caller already made, waited for like this one's own.
+  { left, onWait, waitMs = 5000 }: { left?: () => number[]; onWait?: () => void; waitMs?: number } = {},
 ): Promise<boolean> {
   const deadline = Date.now() + waitMs
-  for (let stopped = false; ; stopped = true) {
-    // Asked again once a stopped run is gone: another process may hold the session too.
-    const { aborted, left } = await backend.abort(id, directory)
-    if (!aborted) return stopped
+  for (let stopped = left !== undefined; ; stopped = true) {
     for (let pids = left?.() ?? []; pids.length; pids = left?.() ?? []) {
       if (Date.now() >= deadline) throw new Error(`pid ${pids.slice(0, 2).join(', ')}${pids.length > 2 ? ` +${pids.length - 2}` : ''} still running`)
       onWait?.()
       await sleep(200)
     }
+    // Asked again once a stopped run is gone: another process may hold the session too.
+    const run = await backend.abort(id, directory)
+    if (!run.aborted) return stopped
+    left = run.left
   }
 }

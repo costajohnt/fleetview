@@ -13,8 +13,9 @@ import type { RosterClient } from './backends/opencode/client.ts'
 import type { RosterSession } from './ui/view-types.ts'
 
 // `settled: false` while a stop's abort is still out: the second press must not delete a row whose
-// run may not have stopped (#281).
-export type StopArm = { key: string; at: number; held?: { group: string | undefined; updatedAt: number }; settled?: boolean }
+// run may not have stopped (#281). `left`: what still exists of the run that stop signalled, which the
+// second press waits for too.
+export type StopArm = { key: string; at: number; held?: { group: string | undefined; updatedAt: number }; settled?: boolean; left?: () => number[] }
 
 // ^x on a row (stop, then delete) and on a group header (delete the group), lifted out of App the
 // same way useDispatch was. Re-invoked per render, so both callbacks close over that render's
@@ -67,9 +68,6 @@ export function useStopDelete({
   // start a second.
   const rowKey = (row: AttachTarget) => `${row.projectKey}:${row.id}`
 
-  // The two verbs ^x drives, through the row's adapter — the only thing that knows whether stopping
-  // means an HTTP abort or signalling a detached CLI's process group.
-  const abortRow = (row: AttachTarget) => backendFor(row).abort(row.id, row.projectKey)
   // A claude/copilot row in a worktree fleetview made for it (use-dispatch) can't be deleted, but
   // the worktree can: ^x^x forgets the row and removes the worktree under removeWorktreeFor's
   // rules. The CLI's own transcript is left alone, as it is everywhere else.
@@ -84,7 +82,7 @@ export function useStopDelete({
   }
   // Forgetting a row leaves its process alone, so its run has to be over first. Returns why the row
   // and its worktree must stay, or null once nothing is running.
-  const whyKept = async (row: RosterSession) => {
+  const whyKept = async (row: RosterSession, left?: () => number[]) => {
     const backend = backendFor(row)
     if (!forgetOnly(row) || !isProcessBackend(backend)) return null
     let waited = false
@@ -93,7 +91,7 @@ export function useStopDelete({
       flash(`stopping "${row.title}"`) // again on every check, so it stays up for the whole wait
     }
     try {
-      await endRun(backend, row.id, row.projectKey, { onWait })
+      await endRun(backend, row.id, row.projectKey, { left, onWait })
       if (waited) setNotice(null)
       return null
     } catch (e) {
@@ -211,6 +209,7 @@ export function useStopDelete({
     if (deleting.has(armKey)) return
     const armed = stopArm.current && stopArm.current.key === armKey && stopArm.current.settled !== false && Date.now() - stopArm.current.at < stopArmMs
     if (armed) {
+      const left = stopArm.current?.left
       stopArm.current = null
       setNotice(null)
       // A backend that can't delete (claude/copilot) must not reach deleteRow: it would throw, read
@@ -218,7 +217,7 @@ export function useStopDelete({
       // opencode rows sharing the directory. The first ^x already stopped the run; that stays.
       if (!capabilitiesOf(row).delete && !forgetOnly(row)) return flash(`${backendNameOf(row)} can't delete a session`, 4000)
       deleting.add(armKey)
-      const why = await whyKept(row)
+      const why = await whyKept(row, left)
       if (why) {
         deleting.delete(armKey)
         return flash(`kept "${row.title}" and its worktree: ${why}`, 5000)
@@ -268,13 +267,16 @@ export function useStopDelete({
     }
     const wasRunning = store.isRunning(row.projectKey, row.id)
     try {
-      const result = await abortRow(row)
+      const backend = backendFor(row)
+      const run = isProcessBackend(backend) ? await backend.abort(row.id, row.projectKey) : null
+      if (stopArm.current?.key === armKey) stopArm.current.left = run?.left
+      const result = run ?? (await backend.abort(row.id, row.projectKey))
       // M14: a process backend answers {aborted:false} when there was nothing of this run left to
       // signal (no pid, a recycled one, already exited). Marking that "stopped" would label a row
       // whose run may still be going — or that finished on its own — with a stop that never happened.
       // A process backend throws when it can't tell, so its answer stands even if the row still reads
       // as running: refusing would leave a row nothing can remove.
-      if (isRecord(result) && result.aborted === false) return wasRunning && !isProcessBackend(backendFor(row)) ? refuse(`couldn't stop "${row.title}": no live run found, it may have just finished`) : report('nothing running to stop')
+      if (isRecord(result) && result.aborted === false) return wasRunning && !run ? refuse(`couldn't stop "${row.title}": no live run found, it may have just finished`) : report('nothing running to stop')
       // M4: a session whose "waiting" came only from the ?-heuristic (idle underneath, no real
       // pending permission/question) won't get a session.status SSE event from this abort —
       // nothing else would ever clear the heuristic, so the row would stay stuck showing waiting.

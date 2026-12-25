@@ -1701,13 +1701,12 @@ test('^x^x that waits for a run to exit says so, ignores more ^x, and sees a ses
   stdin.write('\x18')
   await waitFor(() => lastFrame().includes('again to delete'))
   stdin.write('\x18')
-  await waitFor(() => claude.abort.mock.calls.length === 2)
   await waitFor(() => lastFrame().includes('stopping "claude work"'))
   stdin.write('\x18')
   await tick()
   stdin.write('\x18')
   await tick()
-  expect(claude.abort).toHaveBeenCalledTimes(2)
+  expect(claude.abort).toHaveBeenCalledTimes(1) // still waiting for what the first press signalled
   claude.captured.handlers.onEvent(wt, { type: 'system', subtype: 'init', session_id: 'c2' })
   await tick()
   left = []

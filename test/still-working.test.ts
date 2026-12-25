@@ -235,6 +235,18 @@ test('endRun waits until nothing of the run is left, then asks once more', async
   expect(onWait).toHaveBeenCalled()
 })
 
+test('endRun waits for what an earlier stop left before it asks for itself', async () => {
+  let left = [42]
+  const abort = vi.fn(async () => ({ aborted: false }))
+  const onWait = () => {
+    expect(abort).not.toHaveBeenCalled()
+    left = []
+  }
+  expect(await endRun({ abort }, 'x', '/repo', { left: () => left, onWait })).toBe(true)
+  expect(abort).toHaveBeenCalledTimes(1)
+  await expect(endRun({ abort }, 'x', '/repo', { left: () => [42], waitMs: 0 })).rejects.toThrow('pid 42 still running')
+})
+
 test('endRun gives up on a run that ignores the stop, naming what is left', async () => {
   const ignoring = (pids: number[]) => endRun({ abort: async () => ({ aborted: true, left: () => pids }) }, 'x', '/repo', { waitMs: 0 })
   await expect(ignoring([42])).rejects.toThrow(/^pid 42 still running$/)

@@ -310,8 +310,9 @@ those rows in its own worktree `^x^x` drops the row from the roster and removes 
 under the same rules, plus a sibling check: another session still running there keeps it. The
 run has to be over first: a group delete stops each running session, and a row whose run can't
 be stopped, or has not exited within about 5 seconds, stays with its worktree and a message says
-why. Processes an earlier stop left behind, after the run itself ended, are not looked for. The
-removal is `git worktree remove` without `--force`, then `git branch -d` on the `fleetview/`
-branch only, so git refuses on its own as well. `fleetview rm <id>` does the same for such a
-session from the shell. On a claude or copilot session outside a fleetview worktree it refuses,
-since there is nothing for it to delete.
+why. A tool that outlives the run is waited for by the delete that stopped it, the second `^x`
+included; a later `^x^x` or `rm` does not look for one. The removal is `git worktree remove`
+without `--force`, then `git branch -d` on the `fleetview/` branch only, so git refuses on its
+own as well. `fleetview rm <id>` does the same for such a session from the shell. On a claude or
+copilot session outside a fleetview worktree it refuses, since there is nothing for it to
+delete.
