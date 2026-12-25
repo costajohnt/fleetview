@@ -8,7 +8,7 @@ import { createCopilotBackend } from '../src/backends/copilot/index.ts'
 import { STILL_WORKING } from '../src/backends/ps.ts'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'fleetview-still-working-'))
-const child = (pid: number) => ({ pid, on: vi.fn(), unref: vi.fn(), stdin: { on: vi.fn(), end: vi.fn() } })
+const child = (pid: number) => ({ pid, on: vi.fn(), unref: vi.fn() })
 
 // M15: a follow-up while the recorded run is alive used to spawn a second concurrent --resume,
 // overwriting the pid abort needs. It is refused now, and allowed once the run is gone.
@@ -100,7 +100,6 @@ test('claude writes synthetic result when child is killed by a signal (exit code
       if (event === 'exit') exitCallback = cb as (code: number | null) => void
     }),
     unref: vi.fn(),
-    stdin: { on: vi.fn(), end: vi.fn() },
   }
   const spawnImpl = vi.fn(() => mockChild) as any
   const b = createClaudeBackend({ runDir, home: tmp(), spawnImpl, psImpl: () => null })

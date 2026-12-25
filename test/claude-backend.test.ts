@@ -14,13 +14,10 @@ const tmp = (prefix: string) => mkdtempSync(join(tmpdir(), `fleetview-claude-${p
 const fakeSpawn = () => {
   const calls: any[] = []
   const impl: any = (command: string, argv: string[], options: any) => {
-    // Capture stdin writes so tests can verify the prompt arrived there, not in argv.
-    let stdinWritten = ''
-    const stdin = { end: (data?: string) => { if (data) stdinWritten += data }, write: (data: string) => { stdinWritten += data }, on: vi.fn() }
-    Object.defineProperty(stdin, 'written', { get: () => stdinWritten })
-    const child = { pid: 4242, on: vi.fn(), unref: vi.fn(), stdin }
-    calls.push({ command, argv, options, child })
-    return child
+    // Read at spawn, as claude would: the descriptor is closed right after.
+    const stdin = readFileSync(options.stdio[0], 'utf8')
+    calls.push({ command, argv, options, stdin })
+    return { pid: 4242, on: vi.fn(), unref: vi.fn() }
   }
   impl.calls = calls
   return impl
@@ -82,14 +79,14 @@ test('dispatch passes the prompt via stdin, not argv, so it does not appear in p
   await b.dispatch({ prompt: 'secret prompt text', directory: '/repo/alpha' })
   const [call] = spawnImpl.calls
   expect(call.argv.join(' ')).not.toContain('secret prompt text')
-  expect(call.child.stdin.written).toBe('secret prompt text')
+  expect(call.stdin).toBe('secret prompt text')
 })
 
 test('a follow-up prompt also passes text via stdin, not argv', async () => {
   const { b, spawnImpl } = backend()
   await b.prompt('aaaa-1111', 'secret follow-up', '/repo/alpha')
   expect(spawnImpl.calls[0].argv.join(' ')).not.toContain('secret follow-up')
-  expect(spawnImpl.calls[0].child.stdin.written).toBe('secret follow-up')
+  expect(spawnImpl.calls[0].stdin).toBe('secret follow-up')
 })
 
 // M1: a dispatched agent runs attacker-influenced prompts, and the opencode server password is
@@ -124,8 +121,7 @@ test('stdout and stderr both go to the session log, appended', async () => {
   const { b, spawnImpl, runDir } = backend()
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   const [, out, err] = spawnImpl.calls[0].options.stdio
-  // stdin is 'pipe' so the prompt can be written there rather than in argv (#359).
-  expect(spawnImpl.calls[0].options.stdio[0]).toBe('pipe')
+  expect(spawnImpl.calls[0].options.stdio[0]).not.toBe(out)
   expect(out).toBe(err)
   expect(typeof out).toBe('number')
   expect(readdirSync(runDir)).toContain(`${ref.id}.jsonl`)
@@ -141,7 +137,6 @@ test('a spawn failure writes a failed result to the log, so the row can leave wo
       if (event === 'error') cb()
     },
     unref: vi.fn(),
-    stdin: { on: vi.fn(), end: vi.fn() },
   })
   const runDir = join(tmp('runs'), 'claude-runs')
   const b = createClaudeBackend({ runDir, spawnImpl, home: tmp('home') })
@@ -162,7 +157,6 @@ test('a run that exits non-zero writes a failed result, and a clean exit writes 
       if (event === 'exit') cb(code)
     },
     unref: vi.fn(),
-    stdin: { on: vi.fn(), end: vi.fn() },
   })
   const failedDir = join(tmp('runs'), 'claude-runs')
   const failed = await createClaudeBackend({ runDir: failedDir, spawnImpl: spawnFor(1), home: tmp('home') }).dispatch({ prompt: 'go', directory: '/repo/alpha' })
@@ -187,7 +181,6 @@ test('error and exit together write exactly one synthetic result', async () => {
       if (event === 'exit') cb(127)
     },
     unref: vi.fn(),
-    stdin: { on: vi.fn(), end: vi.fn() },
   })
   const runDir = join(tmp('runs'), 'claude-runs')
   const ref = await createClaudeBackend({ runDir, spawnImpl, home: tmp('home') }).dispatch({ prompt: 'go', directory: '/repo/alpha' })
@@ -263,7 +256,7 @@ test('a stop from the spawning fleetview ends the row stopped, not failed', asyn
   const listeners: Record<string, (code: number | null) => void> = {}
   const spawnImpl: any = (command: string, argv: string[], options: any) => {
     spawnImpl.calls.push({ command, argv, options })
-    return { pid: 4242, on: (name: string, fn: any) => (listeners[name] = fn), unref: vi.fn(), stdin: { on: vi.fn(), end: vi.fn() } }
+    return { pid: 4242, on: (name: string, fn: any) => (listeners[name] = fn), unref: vi.fn() }
   }
   spawnImpl.calls = []
   const { b, runDir } = backend({ spawnImpl, killImpl: vi.fn() })
@@ -292,7 +285,7 @@ test('abort after a follow-up prompt signals the new run, not the first one', as
   const spawnImpl: any = (command: string, argv: string[], options: any) => {
     spawnImpl.calls.push({ command, argv, options })
     live.add(pids[spawnImpl.calls.length - 1])
-    return { pid: pids[spawnImpl.calls.length - 1], on: vi.fn(), unref: vi.fn(), stdin: { on: vi.fn(), end: vi.fn() } }
+    return { pid: pids[spawnImpl.calls.length - 1], on: vi.fn(), unref: vi.fn() }
   }
   spawnImpl.calls = []
   const psImpl = (pid: number) => (live.has(pid) ? { startedAt: Date.now(), command: `claude ${spawnImpl.calls.at(-1).argv.join(' ')}` } : null)

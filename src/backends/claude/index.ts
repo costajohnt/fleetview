@@ -5,7 +5,7 @@
 // verified against claude 2.1.220.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ProcessBackend, BackendEventHandlers, EventSubscription, SessionRef } from '../../types.ts'
@@ -100,13 +100,24 @@ export function createClaudeBackend({
     }
   }
 
+  // A read descriptor on a private file holding `text`, already unlinked. A file rather than a pipe:
+  // a prompt larger than the pipe's buffer would be cut off if fleetview quit before claude read it.
+  function openPrompt(id: string, text: string) {
+    const file = join(runDir, `${id}.${randomUUID()}.prompt`)
+    try {
+      writeFileSync(file, text, { mode: 0o600, flag: 'wx' })
+      return openSync(file, 'r')
+    } finally {
+      rmSync(file, { force: true })
+    }
+  }
+
   // Both dispatch and prompt spawn the same way: detached, stdout and stderr onto one appended log,
   // and no handle kept. `claude` is not a daemon — it runs, writes and exits — so nothing waits on
   // it, and the log is the only record that it happened.
   //
-  // stdinText is delivered via stdin, not argv (#359): argv is visible in `ps aux` to all local
-  // users, while stdin is not. The child reads it as the positional prompt (`claude -p` with no
-  // positional reads stdin when it is a pipe).
+  // The prompt goes in on stdin, not argv (#359): `ps` shows argv to every local user. `claude -p`
+  // with no positional reads it from there, and a leading `-` is plain text (verified on 2.1.358).
   function run(argv: string[], id: string, directory: string, stdinText: string) {
     // 0o700/0o600 like every other file fleetview writes: the log holds the prompt, the paths and
     // whatever the session printed, so it must not be world-readable (openPrivateAppend re-tightens
@@ -116,14 +127,9 @@ export function createClaudeBackend({
     // markers: a dispatched agent runs attacker-influenced prompts, and that credential would hand
     // it ungated shell on the server; the markers make the child think it is a nested run of
     // fleetview's own session (see childEnv).
-    // stdin is 'pipe' (not 'ignore') so we can write the prompt there (#359).
-    const child = spawnImpl('claude', argv, { cwd: directory, detached: true, stdio: ['pipe', fd, fd], env: childEnv() })
-    // Write the prompt and close stdin immediately — claude reads it as its positional prompt.
-    // Use non-optional access: stdio:'pipe' guarantees child.stdin is non-null, and swallowing a null
-    // here would block claude waiting for stdin EOF forever with no prompt written.
-    // Suppress EPIPE in case the subprocess exits before reading (e.g. ENOENT handled below).
-    child.stdin!.on('error', () => {})
-    child.stdin!.end(stdinText)
+    const promptFd = openPrompt(id, stdinText)
+    const child = spawnImpl('claude', argv, { cwd: directory, detached: true, stdio: [promptFd, fd, fd], env: childEnv() })
+    closeSync(promptFd)
     // An async spawn failure (ENOENT for a missing claude) would otherwise be an unhandled error
     // event that crashes out-of-band. Writing a synthetic failed `result` into the log instead means
     // events() tails it like any other terminal line and the row goes `failed` through the normal
