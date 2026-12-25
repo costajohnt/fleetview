@@ -16,7 +16,7 @@ const fakeSpawn = () => {
   const impl: any = (command: string, argv: string[], options: any) => {
     // Capture stdin writes so tests can verify the prompt arrived there, not in argv.
     let stdinWritten = ''
-    const stdin = { end: (data?: string) => { if (data) stdinWritten += data }, write: (data: string) => { stdinWritten += data } }
+    const stdin = { end: (data?: string) => { if (data) stdinWritten += data }, write: (data: string) => { stdinWritten += data }, on: vi.fn() }
     Object.defineProperty(stdin, 'written', { get: () => stdinWritten })
     const child = { pid: 4242, on: vi.fn(), unref: vi.fn(), stdin }
     calls.push({ command, argv, options, child })
@@ -141,6 +141,7 @@ test('a spawn failure writes a failed result to the log, so the row can leave wo
       if (event === 'error') cb()
     },
     unref: vi.fn(),
+    stdin: { on: vi.fn(), end: vi.fn() },
   })
   const runDir = join(tmp('runs'), 'claude-runs')
   const b = createClaudeBackend({ runDir, spawnImpl, home: tmp('home') })
@@ -161,6 +162,7 @@ test('a run that exits non-zero writes a failed result, and a clean exit writes 
       if (event === 'exit') cb(code)
     },
     unref: vi.fn(),
+    stdin: { on: vi.fn(), end: vi.fn() },
   })
   const failedDir = join(tmp('runs'), 'claude-runs')
   const failed = await createClaudeBackend({ runDir: failedDir, spawnImpl: spawnFor(1), home: tmp('home') }).dispatch({ prompt: 'go', directory: '/repo/alpha' })
@@ -185,6 +187,7 @@ test('error and exit together write exactly one synthetic result', async () => {
       if (event === 'exit') cb(127)
     },
     unref: vi.fn(),
+    stdin: { on: vi.fn(), end: vi.fn() },
   })
   const runDir = join(tmp('runs'), 'claude-runs')
   const ref = await createClaudeBackend({ runDir, spawnImpl, home: tmp('home') }).dispatch({ prompt: 'go', directory: '/repo/alpha' })
@@ -260,7 +263,7 @@ test('a stop from the spawning fleetview ends the row stopped, not failed', asyn
   const listeners: Record<string, (code: number | null) => void> = {}
   const spawnImpl: any = (command: string, argv: string[], options: any) => {
     spawnImpl.calls.push({ command, argv, options })
-    return { pid: 4242, on: (name: string, fn: any) => (listeners[name] = fn), unref: vi.fn() }
+    return { pid: 4242, on: (name: string, fn: any) => (listeners[name] = fn), unref: vi.fn(), stdin: { on: vi.fn(), end: vi.fn() } }
   }
   spawnImpl.calls = []
   const { b, runDir } = backend({ spawnImpl, killImpl: vi.fn() })
@@ -289,7 +292,7 @@ test('abort after a follow-up prompt signals the new run, not the first one', as
   const spawnImpl: any = (command: string, argv: string[], options: any) => {
     spawnImpl.calls.push({ command, argv, options })
     live.add(pids[spawnImpl.calls.length - 1])
-    return { pid: pids[spawnImpl.calls.length - 1], on: vi.fn(), unref: vi.fn() }
+    return { pid: pids[spawnImpl.calls.length - 1], on: vi.fn(), unref: vi.fn(), stdin: { on: vi.fn(), end: vi.fn() } }
   }
   spawnImpl.calls = []
   const psImpl = (pid: number) => (live.has(pid) ? { startedAt: Date.now(), command: `claude ${spawnImpl.calls.at(-1).argv.join(' ')}` } : null)

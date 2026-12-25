@@ -119,7 +119,11 @@ export function createClaudeBackend({
     // stdin is 'pipe' (not 'ignore') so we can write the prompt there (#359).
     const child = spawnImpl('claude', argv, { cwd: directory, detached: true, stdio: ['pipe', fd, fd], env: childEnv() })
     // Write the prompt and close stdin immediately — claude reads it as its positional prompt.
-    child.stdin?.end(stdinText)
+    // Use non-optional access: stdio:'pipe' guarantees child.stdin is non-null, and swallowing a null
+    // here would block claude waiting for stdin EOF forever with no prompt written.
+    // Suppress EPIPE in case the subprocess exits before reading (e.g. ENOENT handled below).
+    child.stdin!.on('error', () => {})
+    child.stdin!.end(stdinText)
     // An async spawn failure (ENOENT for a missing claude) would otherwise be an unhandled error
     // event that crashes out-of-band. Writing a synthetic failed `result` into the log instead means
     // events() tails it like any other terminal line and the row goes `failed` through the normal
