@@ -52,6 +52,26 @@ test('renameSession PATCHes title; deleteSession DELETEs', async () => {
   expect(fetchImpl).toHaveBeenCalledWith('http://127.0.0.1:4801/session/s1', expect.objectContaining({ method: 'DELETE' }))
 })
 
+// #337: 1.x's DELETE leaves a running turn going, so the turn is stopped first.
+test('deleteSession stops the session before it deletes it, and deletes nothing it could not stop', async () => {
+  const calls: string[] = []
+  const answering = (abortStatus: number) =>
+    vi.fn((url: string, init: any) => {
+      if (init.method) calls.push(`${init.method} ${new URL(url).pathname}`) // not the version probe
+      return url.includes('/abort') && abortStatus !== 200 ? Promise.resolve({ ok: false, status: abortStatus, text: () => Promise.resolve('no') }) : ok(true)
+    })
+  const run = async (abortStatus: number) => {
+    calls.length = 0
+    await new OpencodeClient('http://127.0.0.1:4801', answering(abortStatus) as any).deleteSession('s1')
+  }
+  await run(200)
+  expect(calls).toEqual(['POST /session/s1/abort', 'DELETE /session/s1'])
+  await run(404) // gone already, or a server without the route: the DELETE has the answer
+  expect(calls).toEqual(['POST /session/s1/abort', 'DELETE /session/s1'])
+  await expect(run(500)).rejects.toThrow(/500/)
+  expect(calls).toEqual(['POST /session/s1/abort'])
+})
+
 test('a session id is percent-encoded into the path so it cannot redirect the request', async () => {
   const fetchImpl = vi.fn(() => ok({}))
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
