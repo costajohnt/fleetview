@@ -14,7 +14,7 @@ import type { RosterLine, RosterSession } from './ui/view-types.ts'
 // this needs is passed in explicitly — there are no globals and no reaching back into App.
 //
 // `navRows`/`selectedKey`/`setSelectedKey` are what ↑/↓ walk (selection-follow), `attach` is what
-// ⏎/→ do, `reconcileRef` is the shared per-worktree seed chain the failure paths reconcile through,
+// ⏎/→ do, `reconcile` is the shared per-worktree seed chain the failure paths reconcile through,
 // and `rerender` is how the savedReplies ref (deliberately not state) reaches the screen.
 // #355: y/a wait this long after a different request comes up, counted from the last press, so a key
 // held or pressed twice for one request never approves the next. Longer than the usual delay before a
@@ -43,7 +43,7 @@ export function usePeek({
   mode,
   setMode,
   rerender,
-  reconcileRef,
+  reconcile,
   serverReady,
   attached,
   // Per-row backend wiring from App. `backendFor` resolves a row's adapter — opencode's included
@@ -64,7 +64,7 @@ export function usePeek({
   mode: string
   setMode: (mode: string) => void
   rerender: () => void
-  reconcileRef: { current?: SeedChain | null }
+  reconcile: SeedChain
   serverReady: boolean
   attached: boolean
   backendFor: (row: RosterSession) => Backend
@@ -234,7 +234,7 @@ export function usePeek({
   // request in it, and the unanswered request would vanish (#322). Those resolve as unreconciled,
   // so the caller re-applies the request it cleared.
   const reconcileFor = (backend: Backend, projectKey: string) =>
-    (backend.name === DEFAULT_BACKEND && reconcileRef.current?.(projectKey)) || Promise.resolve({ permissions: false, questions: false })
+    backend.name === DEFAULT_BACKEND ? reconcile(projectKey) : Promise.resolve({ permissions: false, questions: false })
 
   const answerQuestion = async (index: number, row: RosterSession) => {
     // No respondQuestion: there is no channel to deliver the answer on, so clearing the banner

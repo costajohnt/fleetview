@@ -244,9 +244,6 @@ export class OpencodeV2Client implements RosterClient {
   // for every worktree at once, and the map is the same for all of them (#186). The map is fetched
   // on the first ask, so a caller that takes a seed watermark first still has it ahead of the GET.
   // `listed` is a listing of the directory the caller already holds, saving one per directory.
-  // Renamed from statusSnapshot to snapshotFn so the class can implement RosterClient, whose
-  // statusSnapshot() signature is async (Promise<StatusSnapshot | null>) rather than a synchronous
-  // function factory.
   snapshotFn() {
     let active: Promise<unknown> | undefined
     return async (directory?: string, listed?: ListedSession[]): Promise<Record<string, OpencodeSessionStatus> | null> => {

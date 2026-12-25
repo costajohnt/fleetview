@@ -493,6 +493,67 @@ export function createStore() {
     }
   }
 
+  // Pending permissions or questions from one GET. Authoritative by default: what the list lacks was
+  // answered or expired while fleetview wasn't watching, so it is dropped, unless it was stamped at or
+  // after `mark`, which means it arrived live after the GET went out.
+  // `additive` only inserts what the store lacks. The periodic pass uses it, because there one
+  // incomplete answer would otherwise delete a request that is still pending; the authoritative form
+  // is for mount and reconnect, when answers may really have been missed.
+  type SeedOpts = { additive?: boolean; owner: string }
+  const seedPending = <T extends { id: string; sessionID: string }>(
+    mapOf: (r: SessionRecord) => Map<string, Pending<T>>,
+    projectKey: string,
+    list: Array<T & PendingMeta>,
+    mark: number,
+    { additive = false, owner }: SeedOpts,
+  ) => {
+    const fresh = list ?? []
+    const freshIds = new Set(fresh.map((entry) => entry.id))
+    if (!additive) {
+      for (const r of sessions.values()) {
+        // `ownedBy`: opencode's GET /permission never carries the synthetic `<id>:denied` entry a
+        // process backend's "needs input" row rests on, so an authoritative delete here would drop
+        // the one thing saying a human still has to unblock that run.
+        if (r.projectKey !== projectKey || !ownedBy(r, owner)) continue
+        for (const [id, held] of mapOf(r)) {
+          if (!freshIds.has(id) && held.__seq < mark) mapOf(r).delete(id)
+        }
+      }
+    }
+    fresh.forEach((entry, i) => {
+      if (!entry.sessionID) return
+      const r = upsert(projectKey, entry.sessionID)
+      if (!r) return
+      // Additive adds only what is missing, and only where it has the right to. `ownedBy`: the
+      // same rule the sweep above follows — a claude/copilot row is not opencode's to write.
+      // `pendingClearedSeq >= mark`: see the field's comment — the snapshot in hand predates an
+      // answer, so anything it still lists may already be answered. Skipping the record entirely
+      // for one interval is the honest response; the next poll re-reads the server.
+      // Not touching an entry already present is the third rule: it carries live `__seq`/
+      // `__askedAt` stamps that order the queue and drive the "waiting Nm" clock, and a seed
+      // overwrite would reset them to the moment fleetview happened to re-read the list.
+      if (additive && (!ownedBy(r, owner) || r.pendingClearedSeq >= mark || mapOf(r).has(entry.id))) return
+      // #178: the answered-race is not additive-only. A mount/onOnline/reconcile seed whose GET was
+      // in flight when a reply landed lists the answered request too, and re-adding it left a
+      // phantom `waiting` (bell, tab count, needs-input hook) the additive pass never deletes.
+      // Entries still present are refreshed as before; only a re-insert is refused. Per-record like
+      // the additive rule, so a different request the store missed on the same session waits one
+      // poll for the next additive pass (its fresh mark is above this clear) instead of now.
+      if (r.pendingClearedSeq >= mark && !mapOf(r).has(entry.id)) return
+      const existing = mapOf(r).get(entry.id)
+      // #55: strictly inside (mark-1, mark): above every stamp already issued, below anything applied
+      // live during the seed's flight, and in the server's oldest-first order among themselves.
+      const seedSeq = mark - 1 + (i + 1) / (fresh.length + 1)
+      mapOf(r).set(entry.id, {
+        ...entry,
+        __seq: existing?.__seq ?? entry.__seq ?? seedSeq,
+        // An entry fleetview already knew keeps the time it first saw it; a new one starts now.
+        __askedAt: existing?.__askedAt ?? entry.__askedAt ?? Date.now(),
+      })
+    })
+    notify()
+  }
+
   // Upserts one backend listing into the store; shared by setSessions and reconcileListing, which
   // differ only in whether the listing is authoritative (`retire`: it marks records `listed`).
   // `seen` is the persisted seen.json watermark map (seen-store owns that shape); `list` is a
@@ -1028,103 +1089,11 @@ export function createStore() {
       notify()
     },
 
-    // I2: authoritative — a fresh seed is the full truth for this project, so any pending entry
-    // for a projectKey session that ISN'T in the fresh list must be dropped (it was answered or
-    // expired while fleetview wasn't watching) UNLESS it was stamped __seq >= mark, meaning it was
-    // applied live (e.g. via SSE) after this seed's GET was issued — that entry is event-fresh and
-    // must survive even though the (now-stale) snapshot doesn't know about it yet.
-    //
-    // `additive` turns the replace off and leaves only the add half: entries the server reports and
-    // the store doesn't have are inserted, and nothing is ever deleted. That is what makes the
-    // method safe to run on a timer. The periodic pass could not use the authoritative form — an
-    // omission from one GET /permission would delete a genuinely pending request, turning a rare
-    // reconnect-only drop into a recurring one — so before this it ran statuses only, and a lost
-    // `permission.asked`/`question.asked` frame had no recovery path at all short of a reconnect or
-    // a restart. A dropped `session.status` self-healed within a poll; a dropped permission sat
-    // there rendering "working" with the run blocked behind it. The additive pass closes that,
-    // while the authoritative replace stays exclusively on the mount/reconnect path, which is the
-    // only place fleetview has actually missed the answers as well as the asks.
-    seedPermissions(projectKey: string, permissionList: Array<PermissionAsked & PendingMeta>, mark = Infinity, { additive = false, owner }: { additive?: boolean; owner: string }) {
-      const fresh = permissionList ?? []
-      const freshIds = new Set(fresh.map((perm) => perm.id))
-      if (!additive) {
-        for (const r of sessions.values()) {
-          // `ownedBy`: opencode's GET /permission never carries the synthetic `<id>:denied` entry a
-          // process backend's "needs input" row rests on, so an authoritative delete here would drop
-          // the one thing saying a human still has to unblock that run.
-          if (r.projectKey !== projectKey || !ownedBy(r, owner)) continue
-          for (const [id, entry] of r.pendingPermissions) {
-            if (!freshIds.has(id) && entry.__seq < mark) r.pendingPermissions.delete(id)
-          }
-        }
-      }
-      fresh.forEach((perm, i) => {
-        if (!perm.sessionID) return
-        const r = upsert(projectKey, perm.sessionID)
-        if (!r) return
-        // Additive adds only what is missing, and only where it has the right to. `ownedBy`: the
-        // same rule the sweep above follows — a claude/copilot row is not opencode's to write.
-        // `pendingClearedSeq >= mark`: see the field's comment — the snapshot in hand predates an
-        // answer, so anything it still lists may already be answered. Skipping the record entirely
-        // for one interval is the honest response; the next poll re-reads the server.
-        // Not touching an entry already present is the third rule: it carries live `__seq`/
-        // `__askedAt` stamps that order the queue and drive the "waiting Nm" clock, and a seed
-        // overwrite would reset them to the moment fleetview happened to re-read the list.
-        if (additive && (!ownedBy(r, owner) || r.pendingClearedSeq >= mark || r.pendingPermissions.has(perm.id))) return
-        // #178: the answered-race is not additive-only. A mount/onOnline/reconcile seed whose GET was
-        // in flight when a reply landed lists the answered request too, and re-adding it left a
-        // phantom `waiting` (bell, tab count, needs-input hook) the additive pass never deletes.
-        // Entries still present are refreshed as before; only a re-insert is refused. Per-record like
-        // the additive rule, so a different request the store missed on the same session waits one
-        // poll for the next additive pass (its fresh mark is above this clear) instead of now.
-        if (r.pendingClearedSeq >= mark && !r.pendingPermissions.has(perm.id)) return
-        const existing = r.pendingPermissions.get(perm.id)
-        // #55: strictly inside (mark-1, mark) — above every already-issued integer stamp (all
-        // <= mark-1), below anything applied live during the seed's flight (>= mark), and preserving
-        // the server's oldest-first order among the seeded entries. `mark - fresh.length + i` claimed
-        // the same property and delivered the opposite: it landed in [mark-N, mark-1], the band
-        // already handed out to real events, so a request the store MISSED sorted BELOW entries it
-        // already held (and went negative once N exceeded the events seen), making peek and the row
-        // preview offer the newer request ahead of the genuinely oldest one.
-        const seedSeq = mark - 1 + (i + 1) / (fresh.length + 1)
-        r.pendingPermissions.set(perm.id, {
-          ...perm,
-          __seq: existing?.__seq ?? perm.__seq ?? seedSeq,
-          // An entry fleetview already knew keeps the time it first saw it; a new one starts now.
-          __askedAt: existing?.__askedAt ?? perm.__askedAt ?? Date.now(),
-        })
-      })
-      notify()
+    seedPermissions(projectKey: string, list: Array<PermissionAsked & PendingMeta>, mark = Infinity, opts: SeedOpts) {
+      seedPending((r) => r.pendingPermissions, projectKey, list, mark, opts)
     },
-
-    // I1/I2: same authoritative-replace + watermark contract as seedPermissions, and the same
-    // `additive` mode for the periodic pass — see there for both, including the answered-race.
-    seedQuestions(projectKey: string, questionList: Array<QuestionAsked & PendingMeta>, mark = Infinity, { additive = false, owner }: { additive?: boolean; owner: string }) {
-      const fresh = questionList ?? []
-      const freshIds = new Set(fresh.map((q) => q.id))
-      if (!additive) {
-        for (const r of sessions.values()) {
-          if (r.projectKey !== projectKey || !ownedBy(r, owner)) continue // same as seedPermissions: not this owner's to sweep
-          for (const [id, entry] of r.pendingQuestions) {
-            if (!freshIds.has(id) && entry.__seq < mark) r.pendingQuestions.delete(id)
-          }
-        }
-      }
-      fresh.forEach((q, i) => {
-        if (!q.sessionID) return
-        const r = upsert(projectKey, q.sessionID)
-        if (!r) return
-        if (additive && (!ownedBy(r, owner) || r.pendingClearedSeq >= mark || r.pendingQuestions.has(q.id))) return
-        if (r.pendingClearedSeq >= mark && !r.pendingQuestions.has(q.id)) return // #178: see seedPermissions
-        const existing = r.pendingQuestions.get(q.id)
-        const seedSeq = mark - 1 + (i + 1) / (fresh.length + 1) // #55: see seedPermissions
-        r.pendingQuestions.set(q.id, {
-          ...q,
-          __seq: existing?.__seq ?? q.__seq ?? seedSeq,
-          __askedAt: existing?.__askedAt ?? q.__askedAt ?? Date.now(),
-        })
-      })
-      notify()
+    seedQuestions(projectKey: string, list: Array<QuestionAsked & PendingMeta>, mark = Infinity, opts: SeedOpts) {
+      seedPending((r) => r.pendingQuestions, projectKey, list, mark, opts)
     },
   }
 }

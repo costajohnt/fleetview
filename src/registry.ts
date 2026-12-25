@@ -60,9 +60,6 @@ export const childEnv = (env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
   return rest
 }
 
-// Moved to paths.ts so paths.ts's own logs can use it without an import cycle; re-exported for its callers.
-export { openPrivateAppend } from './paths.ts'
-
 export const loadServer = (file: string): ServerRef | null => readJsonState(file, validServer)
 
 function validServer(value: unknown): ServerRef | null {

@@ -62,6 +62,9 @@ type RunBgDeps = {
 export type Backends = Record<string, ProcessBackend>
 
 const newClient = (url: string) => new OpencodeClient(url)
+const setProcessExitCode = (code: number) => {
+  process.exitCode = code
+}
 
 type ListSessionsDeps = {
   createClient?(url: string): RosterClient
@@ -140,9 +143,7 @@ export async function runBg(
     now = Date.now,
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: RunBgDeps,
 ) {
   // Dispatch without opening the roster — agent view's `claude --bg`. Runs in the current
@@ -264,9 +265,7 @@ export async function runRm(
     backends = {},
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: RunRmDeps,
 ) {
   const found = await findSession(args.id, { ensureServer, serverFile, createClient, backends, rosterFile, error, setExitCode })
@@ -771,12 +770,50 @@ async function seedProcessBackends(store: SessionStore, backends: Backends, dirs
   )
 }
 
+// Every session `ls`, `--json` and `status` report on: connect, seed a store the way the roster does,
+// and keep what is under --cwd. Null when connectOpencode has already said why not.
+async function loadFleet({
+  members,
+  cwd: rawCwd,
+  backends,
+  loadSeenImpl,
+  seenFile,
+  ...conn
+}: {
+  ensureServer: EnsureServer
+  serverFile: string
+  createClient(url: string): Pick<RosterClient, 'listProjects' | 'listSessions' | 'sessionStatus' | 'statusSnapshot' | 'listPermissions' | 'listQuestions'>
+  backends: Backends
+  members: RosterMember[]
+  cwd: string | undefined
+  loadSeenImpl(file: string): SeenMap
+  seenFile(): string
+  error(message: string): void
+  setExitCode(code: number): void
+}) {
+  const connected = await connectOpencode({ ...conn, backends, members })
+  if (!connected) return null
+  // #107: resolved like the roster and `bg` do, so --cwd is matched against absolute project paths.
+  const cwd = rawCwd === undefined ? undefined : resolve(rawCwd)
+  const projects = connected.opencode?.projects ?? []
+  const parents = sandboxParents(projects)
+  const store = createStore()
+  const seen = loadSeenImpl(seenFile())
+  if (connected.opencode) await seedOpencode(store, connected.opencode.client, projects, seen)
+  await seedProcessBackends(store, backends, processDirs(projects, members.map((m) => m.worktree), cwd), seen)
+  const groups = store
+    .byProject()
+    .map((group) => ({ ...group, repo: displayProject(parents, group.projectKey) }))
+    .filter(({ repo, projectKey }) => underCwd(repo, cwd) || underCwd(projectKey, cwd))
+  return { store, groups }
+}
+
 // `fleetview --json` / `fleetview ls`: what is running, without opening anything.
 // Takes its collaborators the same way `runBg` does, so the listing can be driven end to end in a
 // test without a server — the seeding rounds are where `ls` decides a session's state, and
 // asserting on the printed rows is the only way to know they all ran.
 export async function listSessions(
-  { all, json, cwd: rawCwd }: ParsedArgs,
+  { all, json, cwd }: ParsedArgs,
   ensureServer: EnsureServer,
   serverFile: string,
   {
@@ -788,52 +825,29 @@ export async function listSessions(
     backends = {},
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: ListSessionsDeps = {},
 ) {
-  // #32: read-only, and once — the roster is what remembers the dispatch
-  // prompt behind a session the server never named (a `! cmd` job never takes a model turn, so
-  // opencode's rename never fires and the row reads "New session - <timestamp>"). Keyed the same
-  // `worktree:id` way the roster store keys members. A corrupt roster is not a reason to fail a
-  // listing — `ls` only wants nicer titles out of it. Read before connecting: its worktrees are also
-  // directories to list (#225).
-  let members = new Map<string, RosterMember>()
-  try {
-    members = new Map(loadRosterImpl(rosterFile()).sessions.map((m) => [`${m.worktree}:${m.id}`, m]))
-  } catch {}
-  const conn = await connectOpencode({ ensureServer, serverFile, createClient, backends, members: [...members.values()], error, setExitCode })
-  if (!conn) return
-  // #107: resolve `--cwd` the same way the roster (resolve at cli.ts) and `bg` (realpathSync) do,
-  // so `ls`/`--json` scope against the absolute project paths the roster stores rather than a raw
-  // relative string that matches nothing. Resolved once, here, rather than at each underCwd call.
-  const cwd = rawCwd === undefined ? undefined : resolve(rawCwd)
-  const projects = conn.opencode?.projects ?? []
-  const parents = sandboxParents(projects)
-  const store = createStore()
-  // Read once, not once per project: the file is the same on every iteration, so re-reading and
-  // re-parsing it per project bought nothing and cost a stat + parse per project.
-  const seen = loadSeenImpl(seenFile())
-  if (conn.opencode) await seedOpencode(store, conn.opencode.client, projects, seen)
-  await seedProcessBackends(store, backends, processDirs(projects, [...members.values()].map((m) => m.worktree), cwd), seen)
-  const rows = []
-  for (const group of store.byProject()) {
-    const repo = displayProject(parents, group.projectKey)
-    if (!underCwd(repo, cwd) && !underCwd(group.projectKey, cwd)) continue
-    for (const session of group.sessions)
-      rows.push(
-        sessionJson(
-          {
-            ...session,
-            title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)),
-            // #253: the request `answer --request` names, so a script can tie its reply to it.
-            permission: store.pendingFor(group.projectKey, session.id)[0],
-          },
-          { repo, worktree: group.projectKey },
-        ),
-      )
-  }
+  // #32: the roster is what remembers the dispatch prompt behind a session the server never named (a
+  // `! cmd` job never takes a model turn, so opencode's rename never fires and the row reads "New
+  // session - <timestamp>"). Read before connecting: its worktrees are also directories to list (#225).
+  const members = rosterMembers(() => loadRosterImpl(rosterFile()))
+  const fleet = await loadFleet({ ensureServer, serverFile, createClient, backends, members, cwd, loadSeenImpl, seenFile, error, setExitCode })
+  if (!fleet) return
+  const byKey = new Map(members.map((m) => [`${m.worktree}:${m.id}`, m]))
+  const rows = fleet.groups.flatMap(({ repo, projectKey, sessions }) =>
+    sessions.map((session) =>
+      sessionJson(
+        {
+          ...session,
+          title: memberTitle(session.title, byKey.get(`${projectKey}:${session.id}`)),
+          // #253: the request `answer --request` names, so a script can tie its reply to it.
+          permission: fleet.store.pendingFor(projectKey, session.id)[0],
+        },
+        { repo, worktree: projectKey },
+      ),
+    ),
+  )
   rows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
   const visible = filterForList(rows, { all })
   // JSON.stringify leaves DEL and C1 bytes raw, and some terminals act on those.
@@ -857,28 +871,13 @@ export async function runStatus(
     rosterFile = defaultRosterFile(),
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: RunStatusDeps,
 ) {
   const members = rosterMembers(() => loadRoster(rosterFile))
-  const conn = await connectOpencode({ ensureServer, serverFile, createClient, backends, members, error, setExitCode })
-  if (!conn) return
-  const projects = conn.opencode?.projects ?? []
-  const parents = sandboxParents(projects)
-  const store = createStore()
-  const seen = loadSeenImpl(seenFile())
-  // The same seeding `ls` runs, and for the same reason: sessions alone have no status, and
-  // statuses alone have no pending permission/question — summarise counts both.
-  if (conn.opencode) await seedOpencode(store, conn.opencode.client, projects, seen)
-  if (Object.keys(backends).length) await seedProcessBackends(store, backends, processDirs(projects, members.map((m) => m.worktree), args.cwd), seen)
-  const sessions = []
-  for (const group of store.byProject()) {
-    const repo = displayProject(parents, group.projectKey)
-    if (!underCwd(repo, args.cwd) && !underCwd(group.projectKey, args.cwd)) continue
-    sessions.push(...group.sessions)
-  }
+  const fleet = await loadFleet({ ensureServer, serverFile, createClient, backends, members, cwd: args.cwd, loadSeenImpl, seenFile, error, setExitCode })
+  if (!fleet) return
+  const sessions = fleet.groups.flatMap((group) => group.sessions)
   log(summarise(sessions))
   setExitCode(sessions.some((s) => s.status === 'waiting' && Boolean(s.pendingRequest)) ? 0 : 1)
 }
@@ -971,9 +970,7 @@ const withDefaults = <C extends Pick<RosterClient, 'listProjects' | 'listSession
   saveSeenImpl = saveSeen,
   log = console.log,
   error = console.error,
-  setExitCode = (code: number) => {
-    process.exitCode = code
-  },
+  setExitCode = setProcessExitCode,
   ...rest
 }: SessionCommandDeps<C>) => ({ ...rest, createClient,backends, rosterFile, spawnSyncImpl, seenFile, loadSeenImpl, saveSeenImpl, log, error, setExitCode })
 
