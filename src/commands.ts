@@ -22,7 +22,7 @@ import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdP
 import { CONTROL, stripControl, oneLine } from './text-utils.ts'
 import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
-import { isListedSession, isRecord } from './types.ts'
+import { httpStatus, isListedSession, isRecord } from './types.ts'
 import { endRun } from './backends/ps.ts'
 import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
 import type { AttachSpec, Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
@@ -309,7 +309,9 @@ export async function runRm(
     return
   }
   const { client } = found.opencode
-  await client.deleteSession(found.id, found.worktree)
+  await client.deleteSession(found.id, found.worktree).catch((e: unknown) => {
+    if (httpStatus(e) !== 404) throw e // 404: already gone, which is what was asked for
+  })
   prune()
   // "`claude rm <id>` keeps the worktree if it has uncommitted changes" — and fleetview keeps it for
   // commits that exist nowhere else too (worktreeSafety). Reported either way, because a worktree
