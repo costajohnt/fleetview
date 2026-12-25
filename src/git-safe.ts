@@ -25,6 +25,7 @@ const OVERRIDES = [
   // be cleared, because the danger is not only a hostile `core.hooksPath` — the repository's own
   // `.git/hooks` is reached with no config entry at all, and only redirecting the path escapes it.
   ['core.hooksPath', '/dev/null'],
+  ['status.showUntrackedFiles', 'normal'], // `no` hides new files from `status` and `worktree remove`, which then delete them (#338)
   ['core.pager', 'cat'], // only reachable when stdout is a tty, which ours never is, but free to close
 ]
 
@@ -67,8 +68,13 @@ export function gitFilterOverrides(dir: string, run = execFileSync) {
   return [...drivers].flatMap((d) => ['clean', 'smudge', 'process', 'required'].flatMap((v) => ['-c', `filter.${d}.${v}=${v === 'required' ? 'false' : ''}`]))
 }
 
+// In a partial clone, `status` and `reset` fetch a missing object, through a command or URL the
+// repository's config names. Nothing fleetview runs needs a transport, so none is allowed (`none` is
+// no protocol's name): git fails instead, and the caller falls back.
+const NO_TRANSPORT = { GIT_ALLOW_PROTOCOL: 'none' }
+
 // Belt to the braces above for git-lfs, should anything still reach it: no download on checkout.
-export const gitFilterSafeEnv = (env = process.env) => ({ ...env, GIT_LFS_SKIP_SMUDGE: '1' })
+export const gitFilterSafeEnv = (env = process.env) => ({ ...env, ...NO_TRANSPORT, GIT_LFS_SKIP_SMUDGE: '1' })
 
 // gh-path-only additions to the list above. The denylist's safety argument ("neither key fires on
 // status/rev-parse/rev-list") was proven for fleetview's own commands, but gh's internal git
@@ -92,6 +98,7 @@ const GIT_CONFIG_PARAMETERS = [...OVERRIDES, ...GH_ONLY_OVERRIDES].map(([key, va
 // else is in it, and git resolves duplicate keys last-one-wins, so ours still outrank theirs.
 export const gitSafeEnv = (env = process.env) => ({
   ...env,
+  ...NO_TRANSPORT,
   GIT_CONFIG_PARAMETERS: env.GIT_CONFIG_PARAMETERS
     ? `${env.GIT_CONFIG_PARAMETERS} ${GIT_CONFIG_PARAMETERS}`
     : GIT_CONFIG_PARAMETERS,

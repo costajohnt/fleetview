@@ -350,7 +350,7 @@ export function worktreeSafety(dir: string, parentDir: string | null | undefined
     // `HEAD..HEAD` = 0 commits ahead — a confident "safe to delete" for a branch whose commits exist
     // nowhere else. It is a sentinel, not a branch, and branchOf (pull-requests.ts) refuses it too.
     if (!base || base === 'HEAD') return { removable: false, dirty, unpushed: true, reason: 'no branch to compare against' }
-    const ahead = Number(git(dir, ['rev-list', '--count', `${base}..HEAD`], run))
+    const ahead = Number(git(dir, ['rev-list', '--count', '--end-of-options', `${base}..HEAD`], run))
     const unpushed = Number.isNaN(ahead) ? true : ahead > 0
     // Non-numeric output means the count is unknown, so say that rather than "NaN unpushed commits".
     const commits = !unpushed ? null : Number.isNaN(ahead) ? 'could not count unpushed commits' : `${ahead} unpushed commit${ahead === 1 ? '' : 's'}`

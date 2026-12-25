@@ -32,14 +32,16 @@ test('GIT_SAFE_ARGS carries each override as its own -c pair', () => {
   expect(GIT_SAFE_ARGS).toEqual([
     '-c', 'core.fsmonitor=',
     '-c', 'core.hooksPath=/dev/null',
+    '-c', 'status.showUntrackedFiles=normal',
     '-c', 'core.pager=cat',
   ])
 })
 
 test('gitSafeEnv encodes the overrides single-quoted and space-separated', () => {
   const env = gitSafeEnv({})
+  expect(env.GIT_ALLOW_PROTOCOL).toBe('none')
   expect(env.GIT_CONFIG_PARAMETERS).toBe(
-    "'core.fsmonitor=' 'core.hooksPath=/dev/null' 'core.pager=cat' 'credential.helper=' 'core.sshCommand='",
+    "'core.fsmonitor=' 'core.hooksPath=/dev/null' 'status.showUntrackedFiles=normal' 'core.pager=cat' 'credential.helper=' 'core.sshCommand='",
   )
 })
 
@@ -48,7 +50,7 @@ test('gitSafeEnv encodes the overrides single-quoted and space-separated', () =>
 test('gitSafeEnv appends after an existing value, preserving a space-containing override', () => {
   const env: Record<string, string | undefined> = gitSafeEnv({ GIT_CONFIG_PARAMETERS: "'user.name=John Costa'", PATH: '/usr/bin' })
   expect(env.GIT_CONFIG_PARAMETERS).toBe(
-    "'user.name=John Costa' 'core.fsmonitor=' 'core.hooksPath=/dev/null' 'core.pager=cat' 'credential.helper=' 'core.sshCommand='",
+    "'user.name=John Costa' 'core.fsmonitor=' 'core.hooksPath=/dev/null' 'status.showUntrackedFiles=normal' 'core.pager=cat' 'credential.helper=' 'core.sshCommand='",
   )
   expect(env.PATH).toBe('/usr/bin') // the rest of the env passes through
 })

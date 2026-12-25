@@ -474,6 +474,41 @@ test('a worktree with an embedded repo staged as a gitlink (no .gitmodules) is k
   expect(existsSync(wt)).toBe(true)
 })
 
+// #338: the setting hides new files from `status` and from `worktree remove`'s own check alike.
+test('new files keep a worktree when config hides untracked files', () => {
+  const repo = makeRepo()
+  const wt = makeWorktree(repo, 'untracked')
+  writeFileSync(join(wt, 'new.txt'), 'work')
+  repo.g('config', 'status.showUntrackedFiles', 'no')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, dirty: true })
+  expect(() => removeLocalWorktree(wt, repo.dir)).toThrow()
+  expect(existsSync(join(wt, 'new.txt'))).toBe(true)
+})
+
+test('an upstream named like an option does not hide unpushed commits', () => {
+  const repo = makeRepo()
+  const wt = makeWorktree(repo, 'upstream')
+  execFileSync('git', ['-C', wt, 'commit', '-qm', 'work', '--allow-empty'])
+  repo.g('update-ref', 'refs/heads/--branches=zzz', 'main')
+  repo.g('config', 'branch.opencode/upstream.remote', '.')
+  repo.g('config', 'branch.opencode/upstream.merge', 'refs/heads/--branches=zzz')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, unpushed: true })
+})
+
+test('making a worktree in a partial clone never starts a fetch', () => {
+  const source = makeRepo()
+  source.g('config', 'uploadpack.allowFilter', 'true')
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-partial-'))
+  repos.push(base)
+  const clone = join(base, 'clone')
+  execFileSync('git', ['clone', '-q', '--no-checkout', '--filter=blob:none', `file://${source.dir}`, clone])
+  const script = join(base, 'transport.sh')
+  writeFileSync(script, `#!/bin/sh\ntouch '${join(base, 'ran')}'\nexit 1\n`, { mode: 0o755 })
+  execFileSync('git', ['-C', clone, 'config', 'remote.origin.uploadpack', script])
+  expect(() => createLocalWorktree(clone, 'partial', join(base, 'worktrees'))).toThrow()
+  expect(existsSync(join(base, 'ran'))).toBe(false)
+})
+
 test('a worktree whose index listing is over 1MB can still be removed', () => {
   const repo = makeRepo()
   const git = (args: string[], input?: string) => execFileSync('git', ['-C', repo.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', input }).trim()
