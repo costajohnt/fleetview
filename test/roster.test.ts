@@ -220,14 +220,14 @@ test('M5: row snippet truncation at the cap keeps a boundary emoji whole, not sp
           title: 'fix tests',
           status: 'idle',
           updatedAt: Date.now(),
-          snippet: 'a'.repeat(17) + '\u{1F600}' + 'b'.repeat(10), // 😀 is a surrogate pair
+          snippet: 'a'.repeat(16) + '\u{1F600}' + 'b'.repeat(10), // 😀 is a surrogate pair
         },
       ],
     },
   ]
   const frame = render(React.createElement(Roster, { groups: g, selected: 0, offlineProjects: new Set(), columns: 60 })).lastFrame()
   const row = frame.split('\n').find((l: string) => l.includes('fix tests'))
-  expect(row).toContain(`— ${'a'.repeat(17)}\u{1F600}`) // whole emoji, not a corrupted lone surrogate half
+  expect(row).toContain(`— ${'a'.repeat(16)}\u{1F600}`) // whole emoji, not a corrupted lone surrogate half
 })
 
 // M3: a row must never exceed `columns`, however long the title/snippet — the snippet absorbs the

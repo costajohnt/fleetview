@@ -1,3 +1,5 @@
+import stringWidth from 'string-width'
+
 // M5: shared grapheme-safe string helpers. A code-unit slice/truncate can chop a surrogate pair
 // or emoji+modifier/ZWJ sequence in half, corrupting it into replacement-char garbage at the cut
 // boundary. Intl.Segmenter splits by user-perceived character instead, so truncation always lands
@@ -19,6 +21,24 @@ export const truncateGraphemes = (text: string, max: number): string => {
     if (count >= max) break
     result += segment
     count++
+  }
+  return result
+}
+
+// Terminal cells, not characters: CJK and most emoji take two. Measured with string-width, which
+// is what Ink lays out with. It counts a tab as 0, so a tab is taken as the most it can advance.
+export const cellWidth = (text: string): number => stringWidth(text) + (text.split('\t').length - 1) * 8
+
+// The longest run of whole graphemes from the start of `text` that fits in `cells`. Lazy, like
+// truncateGraphemes, so a long reply costs only what is kept.
+export const truncateCells = (text: string, cells: number): string => {
+  if (!text) return ''
+  let result = ''
+  let used = 0
+  for (const { segment } of segmenter.segment(text)) {
+    used += cellWidth(segment)
+    if (used > cells) break
+    result += segment
   }
   return result
 }

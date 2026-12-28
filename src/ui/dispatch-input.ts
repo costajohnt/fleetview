@@ -1,6 +1,6 @@
 import React from 'react'
 import { Box, Text } from 'ink'
-import { graphemes, truncateGraphemes } from '../text-utils.ts'
+import { graphemes, truncateCells, cellWidth } from '../text-utils.ts'
 import { CARET, type CaretParts } from '../text-cursor.ts'
 import { caretChildren } from './caret.ts'
 import { theme } from './theme.ts'
@@ -62,7 +62,7 @@ export function DispatchInput({ value, view, notice, kind, attachable, suggestio
   const empty = value.length === 0
   // A solid block caret, no blink (John's polish pass — the animation earned nothing).
   const caret = focused ? CARET : ''
-  const fit = (text: string) => truncateGraphemes(text, Math.max(8, columns))
+  const fit = (text: string) => truncateCells(text, Math.max(8, columns))
   // MAX_INPUT_ROWS lines around the caret: a long pasted or hand-written prompt scrolls, exactly
   // as the single-line version scrolls horizontally, and the caret stays visible either way.
   const lines = value.split('\n')
@@ -129,7 +129,17 @@ export function DispatchInput({ value, view, notice, kind, attachable, suggestio
   )
 }
 
-// `width` graphemes of `line` with a block caret at code-unit offset `col` (text-cursor.ts
+// The first index from which `cells[start..end)` fits in `width` terminal cells.
+function startFitting(cells: string[], end: number, width: number) {
+  let start = end
+  for (let used = 0; start > 0; start--) {
+    used += cellWidth(cells[start - 1])
+    if (used > width) break
+  }
+  return start
+}
+
+// `width` cells of `line` with a block caret at code-unit offset `col` (text-cursor.ts
 // caretParts), scrolled so the caret is always on screen: the head while the caret fits, otherwise
 // the window ending at the caret plus whatever follows it fits. Mid-line the caret sits on the
 // grapheme at `col` and takes no cell of its own; only at the end of the line does it take the
@@ -140,13 +150,14 @@ function aroundCaret(line: string, col: number, caret: string, width: number): C
   const after = graphemes(line.slice(col))
   if (!caret) {
     const all = [...before, ...after]
-    const start = Math.max(0, before.length - width)
-    return { before: all.slice(start, start + width).join(''), at: '', after: '', onText: false }
+    const start = startFitting(all, before.length, width)
+    return { before: truncateCells(all.slice(start).join(''), width), at: '', after: '', onText: false }
   }
   const onText = after.length > 0
   const cells = onText ? [...before, ...after] : [...before, caret]
-  const start = Math.max(0, before.length + 1 - width)
-  const shown = cells.slice(start, start + width)
-  const at = before.length - start
-  return { before: shown.slice(0, at).join(''), at: shown[at], after: shown.slice(at + 1).join(''), onText }
+  const start = startFitting(cells, before.length + 1, width)
+  const head = cells.slice(start, before.length).join('')
+  const at = cells[before.length]
+  const room = width - cellWidth(head) - cellWidth(at)
+  return { before: head, at, after: truncateCells(cells.slice(before.length + 1).join(''), room), onText }
 }

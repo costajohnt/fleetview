@@ -2,7 +2,7 @@ import React from 'react'
 import { createRequire } from 'node:module'
 import { basename } from 'node:path'
 import { Box, Text } from 'ink'
-import { truncateGraphemes } from '../text-utils.ts'
+import { truncateCells, cellWidth } from '../text-utils.ts'
 import { FINISHED_STATUSES } from '../session-store.ts'
 import { theme } from './theme.ts'
 import type { ModelRef, StatusCountable } from './view-types.ts'
@@ -62,7 +62,7 @@ export type HeaderProps = {
 
 export function Header({ sessions = [], model, cwd, columns = 80, note }: HeaderProps) {
   const width = Math.max(20, columns)
-  const fit = (text: string) => truncateGraphemes(text, width)
+  const fit = (text: string) => truncateCells(text, width)
   const modelText = note ?? (model ? `${model.providerID}/${model.id}` : 'default model')
   const place = cwd ? basename(cwd) || cwd : null
   const big = headerRows(columns) > 3
@@ -91,9 +91,9 @@ export function Header({ sessions = [], model, cwd, columns = 80, note }: Header
             React.createElement(
               Text,
               { dimColor: true },
-              truncateGraphemes(place ? `${truncateGraphemes(modelText, Math.max(4, width - MASCOT_WIDTH - place.length - 3))} · ${place}` : modelText, Math.max(8, width - MASCOT_WIDTH)),
+              truncateCells(place ? `${truncateCells(modelText, Math.max(4, width - MASCOT_WIDTH - cellWidth(place) - 3))} · ${place}` : modelText, Math.max(8, width - MASCOT_WIDTH)),
             ),
-            React.createElement(Text, { dimColor: true }, truncateGraphemes(summarise(sessions), Math.max(8, width - MASCOT_WIDTH))),
+            React.createElement(Text, { dimColor: true }, truncateCells(summarise(sessions), Math.max(8, width - MASCOT_WIDTH))),
           ),
         )
       : React.createElement(
@@ -107,7 +107,7 @@ export function Header({ sessions = [], model, cwd, columns = 80, note }: Header
       : React.createElement(
           Text,
           { dimColor: true },
-          fit(place ? `${truncateGraphemes(modelText, Math.max(4, width - place.length - 3))} · ${place}` : modelText),
+          fit(place ? `${truncateCells(modelText, Math.max(4, width - cellWidth(place) - 3))} · ${place}` : modelText),
         ),
     big ? null : React.createElement(Text, { dimColor: true }, fit(summarise(sessions))),
     big ? React.createElement(Text, null, ' ') : null, // and below, before the first group header
