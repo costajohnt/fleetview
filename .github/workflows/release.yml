@@ -1,34 +1,63 @@
 name: Release
+# Tags only. A manual dispatch could publish from any ref, with no tag and no version check.
 on:
   push:
     tags: ['v*']
-  workflow_dispatch: {}
 
 jobs:
   # The full CI workflow (both OSes, previews, pack-and-install smokes) has to pass on the exact
-  # commit being published. Without it a tag on an unchecked commit, or a workflow_dispatch from any
-  # branch, published after an ubuntu-only typecheck and test.
+  # commit being published. Without it a tag on an unchecked commit published after an ubuntu-only
+  # typecheck and test.
   ci:
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
 
-  publish:
+  # Install, build and pack happen here, in a job that cannot mint the publish token. `npm ci` runs
+  # every dependency's install script (node-pty's included) and `prepare`'s build; none of that may
+  # share a job with `id-token: write`.
+  pack:
     needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
-      # Pinned to commit SHAs like ci.yml: `v4` is a moving pointer its owner can repoint, and this
-      # job holds an OIDC token that can publish the package.
+      # Pinned to commit SHAs like ci.yml: `v4` is a moving pointer its owner can repoint.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # No npm cache: a restored cache would feed the tarball we publish.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          cache: npm
+      - name: Tag matches package.json
+        run: |
+          want="v$(node -p "require('./package.json').version")"
+          test "$GITHUB_REF_NAME" = "$want" || { echo "tag $GITHUB_REF_NAME does not match package.json $want"; exit 1; }
+      - run: npm ci
+      - run: npm pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: fleetview-*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  # Holds the OIDC token, so it checks out nothing and installs nothing: it publishes the tarball
+  # the pack job built.
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
           registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
       # No npm upgrade: node 24 bundles npm >= 11.5.1, which is all trusted publishing needs, and
       # `npm@latest` is both unpinned supply chain and what broke the node-pty gyp build here.
-      - run: npm ci
-      - run: npm publish --provenance --access public
+      - run: npm publish ./fleetview-*.tgz --provenance --access public

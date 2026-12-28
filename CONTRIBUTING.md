@@ -44,11 +44,13 @@ diff. The previews are byte-deterministic (fixed clock, `FORCE_COLOR`,
   `claude agents`; a deliberate difference gets a one-line rationale in the code
   and, if user-facing, the README.
 - **Types come from opencode's OpenAPI, not guesses.** Wire shapes live in
-  `src/types.ts`, grounded in `curl http://127.0.0.1:4900/doc`. Prefer a real
-  type over `any`; where a shape is genuinely dynamic or a dependency is
-  untyped, use `any`/`unknown` with a `// TODO(types)` note saying why.
-- **Small PRs, one concern each.** Branch, open a PR, squash-merge. A hook
-  blocks committing to `main` directly.
+  `src/types.ts`, grounded in an opencode 1.x server's `curl http://127.0.0.1:4900/doc`;
+  2.x shapes are translated in `src/backends/opencode/client-v2.ts`, from opencode
+  2.3.2's source (packages/schema, packages/protocol). Where a
+  shape is genuinely dynamic, use `unknown` and narrow it. `any` fails
+  `test/no-any.test.ts` unless the file is listed there with a reason.
+- **Small PRs, one concern each.** Branch, open a PR, squash-merge. `main` is
+  protected: both CI checks have to pass.
 - **Leave a runnable check behind.** Non-trivial logic gets a vitest test. Test
   frames are ANSI-stripped before matching; two stdin writes in one chunk read
   as a single keypress, so tick between them.
@@ -56,12 +58,14 @@ diff. The previews are byte-deterministic (fixed clock, `FORCE_COLOR`,
 ## Adding a backend
 
 fleetview drives more than opencode through a `Backend` adapter
-(`src/backends/`). A backend implements `prompt` / `attach` (returns argv) /
-`abort` / `rename` / `delete`, a `capabilities` object so the UI degrades
-honestly where a backend can't do something (rename, questions, delete), and
-optionally `fork` / `listMessages` / `shell`, whose absence the UI reports. A
+(`src/backends/`). A backend implements `prompt` / `attach` (returns
+`{argv, env, survivesDetach}`) / `abort` / `rename` / `delete`, a
+`capabilities` object so the UI degrades honestly where a backend can't do
+something (`rename`, `delete`, `savedReplies`, `serverDispatch`; the last one also
+needs `serverClient`), and optionally `fork` / `listMessages` / `shell` /
+`respondPermission` / `respondQuestion`, whose absence the UI reports. A
 process-backed one (claude/copilot: headless CLI runs whose state is inferred
-from a parsed stream) also implements `listSessions` / `dispatch` / `events` and
+from a parsed stream) also implements `listSessionsIn` / `dispatch` / `events` and
 its normalisers; opencode, the server-backed one, does those over its own client
 and SSE stream instead. Copy the closest existing adapter under `src/backends/`
 and wire it into `src/backends/index.ts`.

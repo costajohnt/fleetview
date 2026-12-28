@@ -23,7 +23,7 @@ export function hints({ empty, view, kind, attachable = true }: { empty: boolean
   if (kind === 'filter') return 'filtering · esc clears'
   const verb = kind === 'shell' ? '⏎ run shell job' : attachable ? '⏎ dispatch · ⌥⏎ +attach' : '⏎ dispatch'
   const primary = empty ? '⏎ attach · space peek' : verb
-  const fleetviewOnly = view === 'browse' ? '^a add/remove · ^b back' : '^b browse'
+  const fleetviewOnly = view === 'browse' ? '^o add/remove · ^b back' : '^b browse'
   return `${primary} · ↑↓ move · ${fleetviewOnly} · ^x stop · ? help`
 }
 

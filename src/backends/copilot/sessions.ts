@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { SESSION_ID_RE } from '../session-id.ts'
 
 // One directory per session: workspace.yaml (metadata), events.jsonl (transcript), and an
 // inuse.<pid>.lock that exists only while a copilot process holds the session.
@@ -39,41 +40,35 @@ export function parseWorkspace(text: string): CopilotWorkspace | null {
   // crafted `id: ../../foo` in a planted workspace.yaml would read outside stateDir. Copilot's own
   // ids are opaque tokens with no separators, so reject anything with a slash or `..`.
   if (fields.id.includes('/') || fields.id.includes('\\') || fields.id.includes('..')) return null
+  // And the shape every backend's ids share (session-id.ts): no control bytes, no leading dash.
+  if (!SESSION_ID_RE.test(fields.id)) return null
   return { id: fields.id, cwd: fields.cwd, name: fields.name, created_at: fields.created_at, updated_at: fields.updated_at }
 }
 
-// The pid holding the session, or null when nothing is running it. The lock's name carries the pid
+// The locks on a session: who holds it, and when each was written. The lock's name carries the pid
 // and its content repeats it; the name is used because it survives the file being mid-write, and it
 // is the only running/finished signal copilot exposes — there is no status field anywhere on disk.
-export function runningPid(dir: string): number | null {
-  return lockInfo(dir)?.pid ?? null
-}
-
-// The lock plus when it was written. The mtime is the only birth certificate a foreign session's
-// pid has (there is no run meta for a session fleetview never started), and abort compares it
-// against the process's actual start time before trusting the pid — a lock left by a crash can name
-// a pid the OS has since handed to something unrelated.
-export function lockInfo(dir: string): { pid: number; mtimeMs: number } | null {
+// All of them, because a crash leaves its lock behind for the next run's to sit beside. The mtime is
+// the only birth certificate a foreign session's pid has (there is no run meta for a session
+// fleetview never started): a process that started after it is not the one that wrote the lock.
+export function locks(dir: string): { pid: number; mtimeMs: number }[] {
   let entries: string[]
   try {
     entries = readdirSync(dir)
   } catch {
-    return null
+    return []
   }
-  for (const entry of entries) {
-    const match = /^inuse\.(\d+)\.lock$/.exec(entry)
-    if (!match) continue
-    const pid = Number(match[1])
+  return entries.flatMap((entry) => {
+    const pid = Number(/^inuse\.(\d+)\.lock$/.exec(entry)?.[1])
     // pid 0 addresses the caller's own process group to kill(2) — a corrupt or planted
     // `inuse.0.lock` must not turn abort into fleetview signalling itself.
-    if (pid <= 0 || !Number.isSafeInteger(pid)) continue
+    if (!Number.isSafeInteger(pid) || pid <= 0) return []
     try {
-      return { pid, mtimeMs: statSync(join(dir, entry)).mtimeMs }
+      return [{ pid, mtimeMs: statSync(join(dir, entry)).mtimeMs }]
     } catch {
-      return null // removed between the readdir and the stat: an orderly exit just happened
+      return [] // removed between the readdir and the stat: an orderly exit just happened
     }
-  }
-  return null
+  })
 }
 
 export type CopilotSession = {
@@ -101,17 +96,19 @@ const resolved = (path: string) => {
   }
 }
 
-// Newest first. The roster sorts for itself, but an unsorted listing makes "which of these is the
-// one I just started" a guess in every test and every log line.
-export function listSessions(directory: string, stateDir = sessionStateDir()): CopilotSession[] {
+// Every session on the machine: `dir` is its state directory, `real` its resolved cwd once asked for.
+export type CopilotScan = { dir: string; workspace: CopilotWorkspace; real?: string }[]
+
+// One pass over the state directory, reading each session's workspace.yaml once. Whoever needs
+// several directories cuts one scan with sessionsIn rather than scanning per directory (#343).
+export function scanSessions(stateDir = sessionStateDir()): CopilotScan {
+  const out: CopilotScan = []
   let entries: string[]
   try {
     entries = readdirSync(stateDir)
   } catch {
-    return [] // copilot has never run on this machine; that is an empty roster, not an error
+    return out // copilot has never run on this machine; that is an empty roster, not an error
   }
-  const want = resolved(directory)
-  const sessions: CopilotSession[] = []
   for (const entry of entries) {
     const dir = join(stateDir, entry)
     let workspace: CopilotWorkspace | null
@@ -121,17 +118,36 @@ export function listSessions(directory: string, stateDir = sessionStateDir()): C
     } catch {
       continue // a session mid-creation, or a directory copilot left behind without metadata
     }
-    if (!workspace) continue
-    if (workspace.cwd !== want && workspace.cwd !== directory && resolved(workspace.cwd) !== want) continue
-    sessions.push({
-      id: workspace.id,
-      directory,
-      // Copilot names an unnamed session after its first prompt, which is what the roster wants to
-      // show; the id is the fallback because a titleless row is unidentifiable.
-      title: workspace.name || workspace.id,
-      running: runningPid(dir) !== null,
-      time: { created: ms(workspace.created_at), updated: ms(workspace.updated_at) },
-    })
+    if (workspace) out.push({ dir, workspace })
   }
-  return sessions.sort((a, b) => b.time.updated - a.time.updated)
+  return out
+}
+
+// The scan's sessions in each of `directories`, keyed by the directory as passed. Newest first: the
+// roster sorts for itself, but an unsorted listing makes "which of these is the one I just started"
+// a guess in every test and every log line.
+export function sessionsIn(scan: CopilotScan, directories: string[]): Map<string, CopilotSession[]> {
+  const out = new Map(directories.map((d) => [d, [] as CopilotSession[]]))
+  const wants = [...out.keys()].map((directory) => ({ directory, want: resolved(directory) }))
+  for (const s of scan) {
+    const { dir, workspace } = s
+    const cwd = workspace.cwd
+    // Resolved lazily: only a cwd no directory matches raw pays the realpath.
+    const matches = wants.filter(({ directory, want }) => cwd === want || cwd === directory || (s.real ??= resolved(cwd)) === want)
+    if (!matches.length) continue
+    const running = locks(dir).length > 0
+    for (const { directory } of matches) {
+      out.get(directory)!.push({
+        id: workspace.id,
+        directory,
+        // Copilot names an unnamed session after its first prompt, which is what the roster wants to
+        // show; the id is the fallback because a titleless row is unidentifiable.
+        title: workspace.name || workspace.id,
+        running,
+        time: { created: ms(workspace.created_at), updated: ms(workspace.updated_at) },
+      })
+    }
+  }
+  for (const sessions of out.values()) sessions.sort((a, b) => b.time.updated - a.time.updated)
+  return out
 }

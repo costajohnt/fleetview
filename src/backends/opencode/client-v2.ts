@@ -5,16 +5,15 @@
 //
 // Shapes are from opencode v2.3.2's source (packages/schema, packages/protocol); see #166. Only
 // what fleetview reads is mapped, and reads stay defensive, as in types.ts.
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
-import type { ListedSession, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, Project, QuestionAsked, Worktree } from '../../types.ts'
+import { basename, isAbsolute, join } from 'node:path'
+import type { ListedSession, OpencodeMessage, OpencodeSessionStatus, Part, PermissionAsked, Project, QuestionAsked, ShellRun, StatusSnapshot, Worktree } from '../../types.ts'
+import type { RosterClient } from './client.ts'
 import { asString, isRecord } from '../../types.ts'
 import { opencodeRequest } from './request.ts'
 import { stateDir } from '../../paths.ts'
-import { GIT_SAFE_ARGS } from '../../git-safe.ts'
-import { deleteMergedBranch } from '../../worktree.ts'
+import { deleteMergedBranch, isNewWorktreeOf, opencodeWorktreeBranch, putOnOpencodeBranch } from '../../worktree.ts'
 import type { AgentInfo, CommandInfo, ModelSelection, ProvidersResponse } from './client.ts'
 
 type Auth = () => string | undefined
@@ -50,6 +49,9 @@ export function v1Permission(p: Record<string, unknown>): PermissionAsked {
     permission: asString(p.action) ?? '',
     patterns: Array.isArray(p.resources) ? p.resources.map(String) : [],
     metadata: isRecord(p.metadata) ? p.metadata : undefined,
+    // #253: `save` is what an `always` reply persists as allow rules, 1.x's `always`. Kept so peek
+    // can show that scope next to the `a` key instead of approving it unseen.
+    ...(Array.isArray(p.save) ? { always: p.save.map(String) } : {}),
     ...(source ? { tool: { messageID: String(source.messageID), callID: String(source.id) } } : {}),
   }
 }
@@ -160,34 +162,7 @@ export const serverHome = () => {
   return dir
 }
 
-// The directory is one the server named, so its repository config is untrusted: see git-safe.ts.
-// stderr is kept so a failure says why.
-const git = (dir: string, args: string[]) =>
-  execFileSync('git', [...GIT_SAFE_ARGS, '-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 }).trim()
-
-// #224: the `opencode/` branch a worktree of `repo` is on, read from the repository's own worktree
-// list so a branch is only ever named for a worktree that belongs to it. None on any failure.
-const real = (p: string) => {
-  try {
-    return realpathSync(p)
-  } catch {
-    return p
-  }
-}
-function worktreeBranch(repo: string, dir: string) {
-  try {
-    const block = git(repo, ['worktree', 'list', '--porcelain'])
-      .split('\n\n')
-      .map((b) => b.split('\n'))
-      .find((lines) => lines[0]?.startsWith('worktree ') && real(lines[0].slice('worktree '.length)) === real(dir))
-    const ref = block?.find((l) => l.startsWith('branch refs/heads/opencode/'))
-    return ref?.slice('branch refs/heads/'.length)
-  } catch {
-    return undefined
-  }
-}
-
-export class OpencodeV2Client {
+export class OpencodeV2Client implements RosterClient {
   baseUrl: string
   fetch: typeof fetch
   auth: Auth
@@ -212,7 +187,9 @@ export class OpencodeV2Client {
     // 2.x names the repository root `canonical`; 1.x called it `worktree`. 1.x also listed a
     // project's worktrees in `sandboxes`, which is how the roster finds worktree sessions after a
     // restart; 2.3.2 leaves it empty (verified live), so it is filled from the worktree list.
-    const projects = records(unwrap(await this.req('GET', '/api/project')))
+    const answer = unwrap(await this.req('GET', '/api/project'))
+    if (!Array.isArray(answer)) return answer as Project[] // OpencodeClient refuses it
+    const projects = records(answer)
     // Drop the pinned directory, and the ~ an earlier fleetview registered (#172): a ~ with no
     // opencode sessions of its own was never a project anyone chose. Even when it is a repository,
     // since a dotfiles ~/.git makes 2.x resolve the pinned directory itself up to ~.
@@ -253,31 +230,40 @@ export class OpencodeV2Client {
       cursor = next
     }
     // Pages left unread: older sessions are missing, not gone, so the listing must not be taken as
-    // authoritative about what no longer exists (#186; session-store's retire sweep reads this).
+    // authoritative about what no longer exists (#186; session-store's reconcileListing reads this).
     return Object.assign(out, { truncated: true as const })
   }
 
   // 2.x's active map is server-wide and says only "running"; the status seed upserts every id it
   // is given, so it is cut down to this directory's sessions. Absent means idle, as in 1.x.
-  sessionStatus(directory?: string): Promise<Record<string, OpencodeSessionStatus>> {
-    return this.statusSnapshot()(directory)
+  sessionStatus(directory?: string): Promise<Record<string, OpencodeSessionStatus> | null> {
+    return this.snapshotFn()(directory)
   }
 
   // Statuses for any number of directories off one fetch of the active map: the roster's poll asks
   // for every worktree at once, and the map is the same for all of them (#186). The map is fetched
   // on the first ask, so a caller that takes a seed watermark first still has it ahead of the GET.
   // `listed` is a listing of the directory the caller already holds, saving one per directory.
-  statusSnapshot() {
+  snapshotFn() {
     let active: Promise<unknown> | undefined
-    return async (directory?: string, listed?: ListedSession[]): Promise<Record<string, OpencodeSessionStatus>> => {
+    return async (directory?: string, listed?: ListedSession[]): Promise<Record<string, OpencodeSessionStatus> | null> => {
       active ??= this.req('GET', '/api/session/active').then(unwrap)
       const map = await active
-      if (!isRecord(map)) return {}
+      // A body that is not a map (an empty 2xx answer, an array) is no information, not "nobody is
+      // running": `{}` here made the next seed mark every session idle and close its run. null is
+      // what every caller already reads as "skip this one".
+      if (!isRecord(map) || Array.isArray(map)) return null // isRecord is true for an array
       const mine = directory ? new Set((listed ?? (await this.listSessions(directory))).map((s) => s.id)) : null
       const out: Record<string, OpencodeSessionStatus> = {}
       for (const id of Object.keys(map)) if (!mine || mine.has(id)) out[id] = { type: 'busy' }
       return out
     }
+  }
+
+  // RosterClient interface: returns the snapshot function wrapped in a promise so the return type
+  // matches the interface's `statusSnapshot?(): Promise<StatusSnapshot | null>`.
+  async statusSnapshot(): Promise<StatusSnapshot | null> {
+    return this.snapshotFn()
   }
 
   async listPermissions(directory?: string) {
@@ -319,9 +305,17 @@ export class OpencodeV2Client {
   abortSession(id: string, directory?: string) {
     return this.req('POST', `/api/session/${encodeURIComponent(id)}/interrupt`, undefined, directory)
   }
-  // 2.x has no agent on the shell call.
-  runShell(id: string, command: string, directory?: string, _agent?: string) {
-    return this.req('POST', `/api/session/${encodeURIComponent(id)}/shell`, { command }, directory)
+  // 2.x has no agent on the shell call. #339: it too answers when the command exits, but the server
+  // owns the command (opencode v2.6.7 session/session.ts forks it outside the request), so on a
+  // timeout the connection can go.
+  async runShell(id: string, command: string, directory?: string, _agent?: string): Promise<ShellRun> {
+    return this.req('POST', `/api/session/${encodeURIComponent(id)}/shell`, { command }, directory).then(
+      () => ({}),
+      (e: unknown) => {
+        if ((e as Error)?.name !== 'TimeoutError') throw e
+        return { unanswered: true }
+      },
+    )
   }
 
   // Replies are routed by session in 2.x, and fleetview only holds the request id, so the pending
@@ -360,9 +354,8 @@ export class OpencodeV2Client {
   // 2.x leaves the new worktree on a detached HEAD, and its `branch` field only checks out a ref that
   // already exists (verified against 2.3.2), so the `opencode/<name>` branch 1.x made is made here:
   // merge-back and PR badges key off it. A branch of that name left by an earlier worktree is stepped
-  // around, never reset. The branch is made with plumbing that touches neither the working tree nor
-  // the index, so no repository-controlled filter or submodule recursion runs. Errors propagate, so
-  // the dispatch reports it is not isolated instead of running in a tree nothing can follow.
+  // around, never reset (putOnOpencodeBranch in worktree.ts). Errors propagate, so the dispatch
+  // reports it is not isolated instead of running in a tree nothing can follow.
   async createWorktree(name: string, directory?: string) {
     const projectID = await this.#projectID(directory)
     const created = unwrap(await this.req('POST', '/api/worktree', { projectID, name }, directory))
@@ -372,46 +365,9 @@ export class OpencodeV2Client {
     // of the repository fleetview asked about, not that repository's own checkout. A refusal leaves
     // the server's worktree alone, because removing a path that failed this check is the same risk.
     if (!isAbsolute(dir) || !directory) throw new Error(`refusing worktree, no repository to check it against: ${dir}`)
-    const top = (d: string) => realpathSync(git(d, ['rev-parse', '--show-toplevel']))
-    // Resolved here rather than with --path-format=absolute, which needs git 2.31.
-    const common = (d: string) => realpathSync(resolve(d, git(d, ['rev-parse', '--git-common-dir'])))
-    let linked: boolean
-    try {
-      linked = top(dir) === realpathSync(dir) && top(dir) !== top(directory) && common(dir) === common(directory)
-    } catch (e) {
-      throw new Error(`cannot validate worktree (${e instanceof Error ? e.message : String(e)}): ${dir}`, { cause: e })
-    }
     // #192: the verdict leads and the server-named path trails, so the dispatch line's short form keeps it.
-    if (!linked) throw new Error(`refusing worktree, not a new worktree of ${directory}: ${dir}`)
-    // Already on a branch (a server that makes it, as 1.x did): leave it there. Exit 1 is detached.
-    try {
-      git(dir, ['symbolic-ref', '-q', 'HEAD'])
-      return { name: basename(dir), directory: dir }
-    } catch {}
-    const base = `opencode/${basename(dir)}`
-    let branch = base
-    let made = false
-    try {
-      const taken = new Set(git(dir, ['branch', '--list', `${base}*`, '--format=%(refname:short)']).split('\n'))
-      for (let n = 2; taken.has(branch); n++) branch = `${base}-${n}`
-      // The empty old value makes update-ref fail rather than move a branch that appeared meanwhile.
-      git(dir, ['update-ref', `refs/heads/${branch}`, 'HEAD', ''])
-      made = true
-      git(dir, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`])
-    } catch (e) {
-      // Undo both halves; whatever can't be undone is named in the error rather than dropped.
-      const left: string[] = []
-      if (made) {
-        try {
-          git(dir, ['update-ref', '-d', `refs/heads/${branch}`])
-        } catch {
-          left.push(`branch ${branch}`)
-        }
-      }
-      await this.removeWorktree(dir, directory).catch(() => left.push(`worktree ${dir}`))
-      if (left.length && e instanceof Error) e.message += `; left behind: ${left.join(', ')}`
-      throw e
-    }
+    if (!isNewWorktreeOf(dir, directory)) throw new Error(`refusing worktree, not a new worktree of ${directory}: ${dir}`)
+    await putOnOpencodeBranch(dir, () => this.removeWorktree(dir, directory))
     return { name: basename(dir), directory: dir }
   }
 
@@ -420,7 +376,7 @@ export class OpencodeV2Client {
   // branch is read before and deleted after a removal that succeeded, with `-d` only.
   async removeWorktree(worktreeDirectory: string, directory?: string) {
     const projectID = await this.#projectID(directory)
-    const branch = directory ? worktreeBranch(directory, worktreeDirectory) : undefined
+    const branch = directory ? opencodeWorktreeBranch(directory, worktreeDirectory) : undefined
     const removed = await this.req('DELETE', '/api/worktree', { projectID, directory: worktreeDirectory, force: true }, directory)
     if (directory && branch) deleteMergedBranch(directory, branch)
     return removed

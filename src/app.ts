@@ -8,16 +8,17 @@ import { connectEvents } from './backends/opencode/event-mux.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND, NO_AGENT_CLI, resolveBackend } from './backends/index.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
-import { withMember, withoutMember, type Roster as RosterType } from './roster-store.ts'
+import { stripControl, truncateGraphemes } from './text-utils.ts'
+import { diffRoster, withMember, withoutMember, type Roster as RosterType, type RosterOp } from './roster-store.ts'
 import { Roster, flattenGroups, navigableRows } from './ui/roster.ts'
 import { DispatchInput, inputRows, INPUT_BOX_ROWS } from './ui/dispatch-input.ts'
 import { Header, headerRows } from './ui/header.ts'
 import { useTerminalSignals } from './use-terminal-signals.ts'
 import { Help, helpLines, helpPage } from './ui/help.ts'
-import { Peek } from './ui/peek.ts'
+import { Peek, type PermissionFit } from './ui/peek.ts'
 import { RenameInput } from './ui/rename-input.ts'
 import { usePeek } from './use-peek.ts'
-import { useDiscovery } from './use-discovery.ts'
+import { createDiscovery, RESYNC_MS } from './use-discovery.ts'
 import { useDispatch } from './use-dispatch.ts'
 import { useRosterKeys, RESUME_QUIET_MS } from './use-roster-keys.ts'
 import { useSlashCommands } from './use-slash-commands.ts'
@@ -28,11 +29,13 @@ import { fleetRows } from './fleet-rows.ts'
 import { useStopDelete, type StopArm } from './use-stop-delete.ts'
 import { pickTarget, repoChoices, defaultProjectFromEnv } from './dispatch-target.ts'
 import { parseInput, suggestFor, applyFilter } from './dispatch-parse.ts'
-import { isSandbox, worktreeSafety, mergeBackCommand } from './worktree.ts'
+import { isSandbox, localWorktreeRepo, worktreeSafety, mergeBackCommand } from './worktree.ts'
 import { fetchPullRequests, branchOf } from './pull-requests.ts'
+import { PR_POLL_MS } from './pr-cache.ts'
 import { theme } from './ui/theme.ts'
-import { asString, isRecord, isThenable } from './types.ts'
-import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, Project, PullRequest, SeedChain, ServerRef, StreamProject } from './types.ts'
+import { StatusBadge, usePulse } from './ui/status-badge.ts'
+import { asString, httpStatus, isRecord, isThenable } from './types.ts'
+import type { AppAction, AttachSibling, AttachTarget, Backend, BackendCapabilities, ModelPair, PullRequest, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient, AgentInfo, CommandInfo, ProviderInfo } from './backends/opencode/client.ts'
@@ -41,6 +44,13 @@ import type { RosterSession } from './ui/view-types.ts'
 type RosterState = RosterType
 
 const VISIBLE_PER_PROJECT = 10
+
+// A server-manager line for the one-row notice: its first sentence, without the CLI's prefix.
+export const firstSentence = (message: string) => {
+  const text = message.replace(/^fleetview: /, '')
+  const cut = /^(.+?[.;])\s/.exec(text)
+  return cut ? `${cut[1]} (more in exit.log)` : text
+}
 
 // opencode's own machinery, not things a user dispatches: `title` names sessions, `summary` and
 // `compaction` handle context. Offering them as @targets would just be noise.
@@ -53,27 +63,40 @@ type AppProps = {
   server: ServerRef
   client: RosterClient
   connectEventsImpl?: typeof connectEvents
-  ensureServerImpl?: (server: ServerRef) => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
+  // Recovery after a failed poll. Takes no server: the one App holds can be opencode's own service
+  // record, and handing that back made ensureServer spawn a private server on the service's port
+  // with the service's password and write both to server.json. The caller reads fleetview's own
+  // record instead, as every other caller does.
+  ensureServerImpl?: () => Promise<{ ok: boolean; server: ServerRef; reason?: string }>
   serverReady?: boolean
   serverFailReason?: string
+  // The server manager's warnings and notices, which would otherwise print to stderr under the
+  // alternate screen. Shown in the notice line; ones from before this App mounted wait in `queued`.
+  notices?: { show: ((message: string) => void) | null; queued: string[] }
   onAction: (action: AppAction) => unknown
   seen?: SeenMap
-  persistSeen?: (snapshot: SeenMap, liveProjectKeys: string[]) => void
+  // Required, like persistRoster below: a roster mounted without them runs and never saves.
+  // false: the save was skipped (another instance held the lock) and must be retried.
+  persistSeen: (snapshot: SeenMap, liveProjectKeys: string[]) => boolean | void
   roster?: RosterState
-  // `reload`/`adopt` are optional so any caller can pass a bare callback; only makePersistRoster's
-  // carries them, and without them the #44 external-member sync is simply off.
-  persistRoster?: ((roster: RosterState) => void) & { reload?: () => RosterState | null; adopt?: (members: RosterState['sessions']) => void }
+  // Called with the roster App now holds and the ops that one change made (diffRoster) — the ops
+  // are what reaches disk. `reload` is optional so any caller can pass a bare callback; only
+  // makePersistRoster's carries it, and without it the cross-instance roster sync is simply off.
+  persistRoster: ((roster: RosterState, ops: RosterOp[]) => void) & { reload?: () => RosterState | null }
   initialModel?: ModelPair | null
   initialAgent?: string | null
   backends?: Record<string, Backend>
   initialBackend?: string
   isolate?: boolean
   projectPollMs?: number
+  prPollMs?: number
+  resyncMs?: number
   stopArmMs?: number
   resumeQuietMs?: number
   fetchPullRequestsImpl?: (dir: string) => Promise<{ prs: PullRequest[]; reason: string | null }>
-  branchOfImpl?: (dir: string) => string | null
+  branchOfImpl?: (dir: string) => Promise<string | null>
   cwd?: string
+  launchDir?: string
   defaultProject?: string
   worktreeSafetyImpl?: (dir: string, parentDir: string | null | undefined) => { removable: boolean; reason?: string | null }
   dirExistsImpl?: (dir: string) => boolean
@@ -85,6 +108,7 @@ export function App({
   ensureServerImpl,
   serverReady = true,
   serverFailReason,
+  notices,
   onAction,
   seen,
   persistSeen,
@@ -104,7 +128,17 @@ export function App({
   initialBackend = DEFAULT_BACKEND,
   // false (FLEETVIEW_NO_ISOLATE=1) dispatches into the checkout instead of a per-session worktree.
   isolate = true,
-  projectPollMs = 30000,
+  // The local tick: projects, live-state reconcile, claude/copilot discovery, the roster re-read.
+  // All local (the opencode server, files on disk), so it runs often enough that anything the
+  // stream doesn't report — a project made outside fleetview, a session started in another
+  // terminal — shows up within a couple of seconds. The costly part, re-listing every opencode
+  // worktree already streaming, runs on resyncMs instead.
+  projectPollMs = 2000,
+  // GitHub, not local: `gh pr list` per repository, against the user's API rate limit.
+  prPollMs = PR_POLL_MS,
+  // How often the projects already streaming are re-listed and re-reconciled: the part of the
+  // tick that costs a listing and three reads per worktree, so it runs at the old 30s cadence.
+  resyncMs = RESYNC_MS,
   // The two-press ^x window (stop, then delete). A prop so a test can let it lapse without racing
   // real time (M4).
   stopArmMs = 2000,
@@ -113,6 +147,10 @@ export function App({
   fetchPullRequestsImpl = fetchPullRequests,
   branchOfImpl = branchOf,
   cwd = process.cwd(),
+  // The launch directory as a dispatch target even before opencode lists it — launchDirectory()'s
+  // answer, computed by cli.ts. Undefined (the default) keeps the old known-projects-only rule, which
+  // is what every test that doesn't pass it relies on: process.cwd() there is this repository.
+  launchDir,
   // #119: FLEETVIEW_DEFAULT_PROJECT, read here rather than deep in pickTarget so the environment is
   // touched once per mount and a test can pin a target without setting a variable on the process.
   defaultProject = defaultProjectFromEnv(),
@@ -151,7 +189,8 @@ export function App({
   // to be manually kept in step with store.noteOrigin — a desync (the map satisfied its dedup
   // guard, the store never learned) already happened once. Absent means opencode, which is what
   // makes an opencode-only roster carry no extra state at all.
-  const backendNameOf = (row: AttachTarget) => store.get(row.projectKey, row.id)?.origin ?? DEFAULT_BACKEND
+  // A ghost has no record; its row carries the member's.
+  const backendNameOf = (row: AttachTarget) => store.get(row.projectKey, row.id)?.origin ?? row.backend ?? DEFAULT_BACKEND
   // The adapter a row's keys and actions go through — opencode's included (H2). Its adapter verbs
   // are byte-for-byte the client calls the roster always made (backends/opencode/index.ts is a
   // mapping onto OpencodeClient and nothing more), so routing opencode rows through it changes no
@@ -169,6 +208,13 @@ export function App({
   // key that session has now (#18).
   const selectedSessionRef = useRef<{ projectKey: string; id: string } | null>(null)
   const [view, setView] = useState('main') // main | browse
+  // How many rows each browse project shows once its `… N more` line has been opened, in steps of
+  // VISIBLE_PER_PROJECT (a project can hold thousands). Kept for as long as browse is open, so
+  // toggling ^b away and back starts capped again.
+  const [expandedCaps, setExpandedCaps] = useState<ReadonlyMap<string, number>>(new Map())
+  useEffect(() => {
+    if (view !== 'browse') setExpandedCaps((prev) => (prev.size ? new Map() : prev))
+  }, [view])
   const [rosterState, setRosterState] = useState<RosterState>(roster)
   const [mode, setMode] = useState('roster') // roster | rename | peek | help
   // The dispatch input is always mounted in roster mode and owns every printable key. Enter,
@@ -191,6 +237,7 @@ export function App({
   // `held` is where the row sat when it was armed (section key + sort time), so the stop the first
   // press performs doesn't reshuffle the row out from under the second one — see stateGroups.
   const stopArm = useRef<StopArm | null>(null) // the row/group a first ^x armed, and when — a second ^x within 2s of `at` deletes
+  const deleting = useRef(new Set<string>()).current // rows (`worktree:id`) whose delete is under way
   // "Pasted text over 800 characters or more than two lines collapses to a [Pasted text #N]
   // placeholder." A wall of pasted text otherwise fills the prompt and pushes the roster off
   // screen; the placeholder keeps the input readable and the real text is restored on dispatch.
@@ -221,7 +268,7 @@ export function App({
   // during an attach/detach cycle, which re-renders via `attached` anyway. Not persisted across
   // restarts — a stale bold weeks later is worse than none.
   const lastAttached = useRef<{ id: string; projectKey: string } | null>(null)
-  // #204: notices held for the return to the roster, drained by the attach's `back()`. A list, so a
+  // #204: notices held for the return to the roster, drained by the effect below `tell`. A list, so a
   // dispatch-then-attach that arrives while another session is attached still gets its say.
   const returnNotices = useRef<string[]>([])
   // #222: the attach waiting for Ink to let go of the terminal. See `attach`.
@@ -229,14 +276,6 @@ export function App({
   // A selection request by identity, resolved against the live rows by the effect below.
   const [pendingSelect, setPendingSelect] = useState<{ id: string; projectKey: string } | null>(null)
   const [helpPageIndex, setHelpPageIndex] = useState(0)
-  const [offlineProjects, setOfflineProjects] = useState<Set<string>>(new Set())
-  const [serverDown, setServerDown] = useState(false)
-  const [projects, setProjects] = useState<Project[]>([])
-  // Pull requests, keyed the way they are looked up: branch to pull requests, plus the branch each
-  // project directory is on. `reasons` maps repository directory to why THAT repository has no
-  // data, shown in peek rather than as a notice — scoped per repo so one repo's failure (e.g. no
-  // GitHub remote) never gets attributed to an unrelated repo that simply has no PRs.
-  const [pullRequests, setPullRequests] = useState<{ byBranch: Map<string, PullRequest[]>; branches: Map<string, string>; reasons: Map<string, string> }>({ byBranch: new Map(), branches: new Map(), reasons: new Map() })
   const [agents, setAgents] = useState<AgentInfo[]>([])
   const [commands, setCommands] = useState<CommandInfo[]>([])
   // null = whatever the server would pick. `/model <name>` overrides it for this run only, which
@@ -245,25 +284,48 @@ export function App({
   const [dispatchModel, setDispatchModel] = useState<ModelPair | null>(initialModel)
   const [providers, setProviders] = useState<ProviderInfo[]>([])
   const rerender = useCallback(() => force((n) => n + 1), [])
-  const seededProjectKeys = useRef(new Set<string>()) // worktrees that successfully listSessions'd this process lifetime
-  const knownWorktrees = useRef(new Set<string>()) // worktrees already handed to seedAndStream (new-vs-repeat gate for repoll)
-  // #43: set once a `client.listProjects()` round has completed successfully. It is the evidence
-  // the second ghost arm below needs — an unreachable server never completes one, so F1's offline
-  // protection survives untouched.
-  const projectsListed = useRef(false)
   const knownSandboxes = useRef(new Map<string, string>()) // every worktree ever listed in a project's `sandboxes` -> its repo (#22)
-  // onEvent below is captured once by the mount-only discovery effect, so it can't read fresh
+  // onEvent below is captured once by the discovery controller, so it can't read fresh
   // rosterState from a render closure — this ref is the escape hatch (F1).
-  const reconcileRef = useRef<SeedChain | null>(null) // set by the discovery effect; serializes seeds per worktree
-  // Also set by the discovery effect. A worktree created during a dispatch is a brand-new project
-  // that nothing is streaming yet, and waiting for the next poll would leave the row static for up
-  // to the poll interval right when the user is watching it start.
-  const streamProjectRef = useRef<StreamProject | null>(null)
-  // Also set by the discovery effect: starts streaming a backend that wasn't active at launch, which
-  // is what an `@backend` dispatch needs before its new row can update.
-  const activateBackendRef = useRef<((name: string) => Promise<void>) | null>(null)
   const rosterRef = useRef(rosterState)
   useEffect(() => { rosterRef.current = rosterState }, [rosterState])
+  // Discovery, streaming and the project poll: a controller created once, started on mount (below,
+  // after usePeek) and stopped on unmount — see use-discovery.ts. App reads its snapshot the way it
+  // reads the session store, and dispatch and peek call its entry points directly.
+  // Its callbacks are created on the first render and only ever called after it, so the later
+  // declarations they name (`flushSavedReplies`, `updateRoster`) exist by then.
+  const [discovery] = useState(() =>
+    createDiscovery({
+      serverReady,
+      cwd,
+      client,
+      store,
+      seen,
+      server,
+      connectEventsImpl,
+      ensureServerImpl,
+      onAction,
+      exit,
+      projectPollMs,
+      prPollMs,
+      resyncMs,
+      initialBackend,
+      backendRegistry,
+      fetchPullRequestsImpl,
+      branchOfImpl,
+      persistRoster,
+      roster: () => rosterRef.current,
+      replaceRoster: (next) => {
+        rosterRef.current = next
+        setRosterState(next)
+      },
+      flushSavedReplies: () => flushSavedReplies.current(),
+      onSessionDeleted: (directory, id) => updateRoster((prev) => withoutMember(prev, directory, id)),
+      attachedRef,
+    }),
+  )
+  useEffect(() => discovery.subscribe(rerender), [discovery, rerender])
+  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, processListed, knownWorktrees, projectsListed, listed } = discovery.snapshot()
 
   useEffect(() => {
     if (!serverReady || !hasOpencode) return
@@ -292,22 +354,48 @@ export function App({
   // stream stalled behind them. Coalesce to at most one write per second, and flush on the way out
   // so nothing in the last second is lost.
   useEffect(() => {
-    if (!persistSeen) return
     let timer: ReturnType<typeof setTimeout> | null = null
-    const flush = () => {
+    // A failed save must not escape the timer or the unmount cleanup that runs this: an uncaught
+    // throw there exits the TUI over a full or read-only disk. Same rule as the roster save in
+    // updateRoster. The watermarks stay in memory and the next change tries again; on the way out
+    // there is no screen left to say so on.
+    // Said once per run of failures, not once per flush: a disk that stays full would otherwise
+    // put this line up every second while a session streams, over whatever notice or confirm
+    // prompt was showing.
+    let failing = false
+    // What the last successful save wrote. A listing notifies on every tick even when nothing moved
+    // (#252), and each save is an fsync and a rename: an identical payload is skipped.
+    let written = ''
+    // The last flush was skipped on a busy lock: the exit flush must try again even with no timer due.
+    let skipped = false
+    const flush = (leaving = false) => {
       timer = null
-      persistSeen(store.snapshot(), [...seededProjectKeys.current])
+      try {
+        const snapshot = store.snapshot()
+        // Without opencode a seeded project is one a dispatch listed, which says nothing about
+        // opencode's own sessions there.
+        const { seededProjectKeys, processListed } = discovery.snapshot()
+        const keys = [...(hasOpencode ? seededProjectKeys : []), ...processListed]
+        const payload = JSON.stringify([snapshot, keys])
+        if (payload === written) return
+        skipped = persistSeen(snapshot, keys) === false
+        if (skipped) return
+        written = payload
+        failing = false
+      } catch (err) {
+        const why = (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.message : String(err))
+        if (!leaving && !failing) flash(`couldn't save seen state (${why}) — will retry on next change`)
+        failing = true
+      }
     }
     const unsubscribe = store.subscribe(() => {
       if (timer) return
-      timer = setTimeout(flush, 1000)
+      timer = setTimeout(() => flush(), 1000)
     })
     return () => {
       unsubscribe()
-      if (timer) {
-        clearTimeout(timer)
-        flush()
-      }
+      if (timer) clearTimeout(timer)
+      if (timer || skipped) flush(true)
     }
   }, [store, persistSeen])
 
@@ -321,9 +409,11 @@ export function App({
     offlineProjects,
     hasOpencode,
     knownSandboxes: knownSandboxes.current,
-    seededProjectKeys: seededProjectKeys.current,
-    knownWorktrees: knownWorktrees.current,
-    projectsListed: projectsListed.current,
+    seededProjectKeys,
+    processListed,
+    knownWorktrees,
+    projectsListed,
+    hasBackend: (name) => Object.hasOwn(backendRegistry, name),
   })
 
   const browseGroupsWith = (cap: number) =>
@@ -331,11 +421,13 @@ export function App({
       // Filters apply here too. The footer switched to "filtering" in browse while the list stayed
       // exactly as it was, which states something the view is not doing.
       const sessions = applyFilter(byRepoSessions.get(p.worktree) ?? [], activeFilter, agentOf, promptOf)
+      const groupCap = cap === Infinity ? cap : (expandedCaps.get(p.worktree) ?? cap)
       return {
         projectKey: p.worktree,
         repoName: basename(p.worktree) || p.worktree,
-        hidden: Math.max(0, sessions.length - cap),
-        sessions: sessions.slice(0, cap),
+        hidden: Math.max(0, sessions.length - groupCap),
+        sessions: sessions.slice(0, groupCap),
+        expandable: true,
       }
     })
   const browseGroups = () => browseGroupsWith(VISIBLE_PER_PROJECT)
@@ -509,7 +601,8 @@ export function App({
   // Only fires when a session was actually re-found, so the plain fallback can't loop.
   const rekeyed = keyedIndex < 0 && navIndex >= 0 ? navRows[navIndex].key : null
   useEffect(() => {
-    if (rekeyed) setSelectedKey(rekeyed)
+    // Only over the key it was resolved from: a keypress since that render has moved the selection.
+    if (rekeyed) setSelectedKey((key) => (key === selectedKey ? rekeyed : key))
   }, [rekeyed])
 
   // Resolve a by-identity selection request against whatever rows actually exist this render. The
@@ -532,17 +625,23 @@ export function App({
     setPendingSelect(null)
   }, [pendingSelect, navRows])
   const selectedHeader = navRow?.type === 'header' ? navRow.projectKey : null
+  const selectedHidden = navRow?.type === 'hidden' ? navRow.projectKey : null
   const found = flat.findIndex((row) => keyOf(row) === selectedKey)
   // Falls back to the top row when the selected session is gone (deleted, filtered out by a view
   // switch, or never set), which is also what makes the first ↑/↓ after startup work.
   const sel = found >= 0 ? found : 0
-  const current = selectedHeader ? undefined : navRow?.type === 'session' ? navRow.session : flat[sel]
+  const current = navRow?.type === 'session' ? navRow.session : navRow ? undefined : flat[sel]
   const memberKeySet = new Set(rosterState.sessions.map((s) => `${s.worktree}:${s.id}`))
   // Keyed on rendered rows, not roster.sessions.length: a ghost-only roster (members whose
   // sessions no longer exist) must still show the hint rather than an inert blank screen (F1).
   // State grouping always draws its three-category skeleton (each with a "no items" placeholder),
   // so it is never "empty" — the single-line hint is only for project grouping and browse.
   const isMainEmpty = view === 'main' && flat.length === 0 && rosterState.groupBy !== 'state'
+  // Before discovery's first round lands, no rows means "not looked yet". Drawn in place of both the
+  // empty hint and the state skeleton, whose "no items" placeholders would otherwise read as a final
+  // answer for the seconds a cold server takes to list. Any row that arrives early wins.
+  const isLoading = !listed && flat.length === 0
+  const loadingFrame = usePulse(isLoading)
 
   // Plain (non-updater) setState so the persist call runs synchronously in program order —
   // React's setState-updater form defers execution to reconciliation, which reordered
@@ -550,13 +649,18 @@ export function App({
   // Reads rosterRef.current, not the render-closure `rosterState` — a call site resuming after
   // an await (dispatch auto-add, browse-x prune, d-failure restore) otherwise mutates a stale
   // snapshot and clobbers any roster change that landed during the in-flight window (I1).
+  // Only what this change made is persisted: the ops are diffed from the two states here, so a pin
+  // of one member writes that member's `pinned` and nothing else — never this instance's possibly
+  // stale copy of members another instance has since edited or removed.
   const updateRoster = (updater: (prev: RosterState) => RosterState) => {
-    const updated = updater(rosterRef.current)
+    const before = rosterRef.current
+    const updated = updater(before)
     rosterRef.current = updated
     // A failed save must not throw through the Ink input handlers that call this (it would crash
-    // the TUI over a disk hiccup). The in-memory update stands; persist retries on the next change.
+    // the TUI over a disk hiccup). The in-memory update stands; persist keeps the ops and retries
+    // them on the next change.
     try {
-      persistRoster?.(updated)
+      persistRoster(updated, diffRoster(before, updated))
     } catch {
       flash("couldn't save roster — will retry on next change")
     }
@@ -577,6 +681,60 @@ export function App({
     }, ms)
   }, [])
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
+  // For a line that must be seen: the notice line is only drawn on the roster, so a flash made behind
+  // peek, help or an attached session would expire unseen. Those wait for the return.
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const tell = (line: string) => {
+    if (attachedRef.current || modeRef.current !== 'roster') returnNotices.current.push(line)
+    else flash(line, 6000)
+  }
+  useEffect(() => {
+    if (mode === 'roster' && !attached && returnNotices.current.length) flash(returnNotices.current.splice(0).join('; '), 5000)
+  }, [mode, attached])
+  // A `!` command that opencode 1.x runs on our connection (ShellRun.running) and that then failed.
+  // Not said for one the user stopped or deleted: deleting its session fails the call.
+  const watchShell = (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string, failed?: () => void) => {
+    const onRoster = () => rosterRef.current.sessions.some((m) => m.worktree === projectKey && m.id === id)
+    const wasOnRoster = onRoster()
+    running?.catch(() => {
+      const row = store.get(projectKey, id)
+      if (!row || row.status === 'stopped' || deleting.has(`${projectKey}:${id}`) || (wasOnRoster && !onRoster())) return
+      failed?.()
+      tell(`shell job failed after it started: ! ${truncateGraphemes(stripControl(command).replace(/\s+/g, ' '), 40)}`)
+    })
+  }
+  // Lines that land in one pass are buffered and shown together, or the second flash would replace
+  // the first. Each is cut to its first sentence: the notice line is one row, and the host keeps the
+  // whole text in exit.log.
+  useEffect(() => {
+    if (!notices) return
+    const pending: string[] = []
+    let timer: ReturnType<typeof setImmediate> | null = null
+    const flush = () => {
+      timer = null
+      tell(pending.splice(0).map(firstSentence).join('; '))
+    }
+    const show = (message: string) => {
+      pending.push(message)
+      timer ??= setImmediate(flush)
+    }
+    notices.show = show
+    notices.queued.splice(0).forEach(show)
+    return () => {
+      if (timer) clearImmediate(timer)
+      notices.queued.push(...pending, ...returnNotices.current.splice(0)) // unshown: the next roster or the exit path gets them
+      if (notices.show === show) notices.show = null
+    }
+  }, [])
+  // The same line without a timeout, for work in flight: a dispatch says what it is doing until
+  // its own confirmation or failure flash replaces it (or null clears it). A timer would blank it
+  // mid-step on a slow worktree, which is exactly the silence it exists to fill.
+  const progress = useCallback((message: string | null) => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current)
+    noticeTimer.current = null
+    setNotice(message)
+  }, [])
 
   // Attaching no longer ends fleetview. The host runs `opencode attach` in a child PTY and hands back
   // a promise that settles on detach, so this component stays mounted — streams included — and
@@ -634,6 +792,9 @@ export function App({
         resumedAt.current = Date.now()
         attachedRef.current = false
         setAttached(false)
+        // Whatever happened in the attached session, the roster is about to be looked at: re-sync
+        // on the next tick rather than whenever the 30s pass comes round.
+        discovery.resyncNow()
         // A detach (not an exit) leaves a conversation running in the background: remember it,
         // select its row, and show the one-line notice above the list. The host reports which
         // session was current on detach — Alt+N may have switched away from `row`.
@@ -655,9 +816,7 @@ export function App({
         // launch failure, an instant silent death), so the row was never attached to.
         if (message && !result?.detached) lastAttached.current = previous
         // Joined, not either-or: an attach that failed still leaves the dispatched session running.
-        const queued = returnNotices.current.splice(0).join('; ')
-        const said = [message, queued].filter(Boolean).join('; ')
-        if (said) flash(said, queued ? 5000 : 4000)
+        if (message) returnNotices.current.unshift(message)
       }
       done.then(back, () => back())
       return
@@ -674,6 +833,9 @@ export function App({
 
   // Peek owns its own state, message fetch, reply/answer paths and key handling — see use-peek.ts.
   // Everything it needs from App is handed over explicitly; nothing reaches back the other way.
+  // #253: Peek records which permission is oldest and whether it fit on screen; use-peek reads it
+  // on y/a. Starts as not fitting, so nothing is approvable before Peek has drawn it.
+  const permissionFit = useRef<PermissionFit>({ fits: false, always: false })
   const {
     peekTarget,
     peekMessages,
@@ -686,13 +848,12 @@ export function App({
     openPeek,
     flushSavedReplies,
   } = usePeek({
-    client,
     store,
-    // Peek answers permissions and questions and sends replies, so it needs both the row's adapter
-    // (to send a reply to the right CLI) and its flags (to stop offering an answer that can't be
-    // delivered). Handed over as functions of a row, because peek's target changes under ↑/↓.
+    // Peek answers permissions and questions and sends replies through the row's own adapter, which
+    // also says (by lacking respondPermission/respondQuestion) when an answer can't be delivered.
+    // Handed over as a function of a row, because peek's target changes under ↑/↓.
     backendFor,
-    capabilitiesOf,
+    backendRegistry,
     navRows,
     selectedKey,
     setSelectedKey,
@@ -700,62 +861,39 @@ export function App({
     mode,
     setMode,
     rerender,
-    reconcileRef,
+    reconcile: discovery.reconcile,
     serverReady,
     attached,
+    permissionFit,
+    watchShell,
   })
 
   // #113.4: only for a finished session in its own worktree — a session still working has commits
   // coming, and an unisolated one has nothing to merge back from. #188: mergeBackCommand now asks
-  // git whether there is anything to merge, so it is memoised on what can change the answer rather
-  // than run on every animation frame.
+  // git whether there is anything to merge, so it runs only when what can change the answer does,
+  // and the line joins the panel when git has answered.
   const peekStatus = peekTarget ? store.get(peekTarget.projectKey, peekTarget.id)?.status ?? '' : ''
   const peekParent = peekTarget && isSandbox(parents, peekTarget.projectKey) ? parents.get(peekTarget.projectKey) : undefined
-  const peekMergeBack = useMemo(
-    () => (peekTarget && peekParent && FINISHED_STATUSES.has(peekStatus)
-      ? mergeBackCommand(peekTarget.projectKey, peekParent, branchOfImpl(peekTarget.projectKey))
-      : null),
-    [peekTarget?.projectKey, peekParent, peekStatus],
-  )
+  // With its directory, so a panel that has moved on never draws the last one's command.
+  const [peekMergeBack, setPeekMergeBack] = useState<{ dir: string; line: string | null } | null>(null)
+  useEffect(() => {
+    const dir = peekTarget?.projectKey
+    if (!dir || !peekParent || !FINISHED_STATUSES.has(peekStatus)) return
+    let stale = false
+    void branchOfImpl(dir).then((branch) => {
+      if (!stale) setPeekMergeBack({ dir, line: mergeBackCommand(dir, peekParent, branch) })
+    })
+    return () => {
+      stale = true
+      setPeekMergeBack(null)
+    }
+  }, [peekTarget?.projectKey, peekParent, peekStatus])
 
-  // Discovery, streaming and the project poll live in use-discovery.ts — see the header there.
-  // The refs declared above (`reconcileRef`, `streamProjectRef`, `activateBackendRef`) are the
-  // seam: the hook publishes its entry points through them, and the dispatch/peek paths call
-  // through the refs exactly as they always did. Called after usePeek because the poll flushes
-  // peek's saved-reply queue each tick.
-  useDiscovery({
-    serverReady,
-    cwd,
-    client,
-    store,
-    seen,
-    server,
-    connectEventsImpl,
-    ensureServerImpl,
-    onAction,
-    exit,
-    projectPollMs,
-    initialBackend,
-    backendRegistry,
-    fetchPullRequestsImpl,
-    branchOfImpl,
-    persistRoster,
-    rosterRef,
-    setRosterState,
-    seededProjectKeys,
-    knownWorktrees,
-    projectsListed,
-    reconcileRef,
-    streamProjectRef,
-    activateBackendRef,
-    flushSavedReplies,
-    setOfflineProjects,
-    setServerDown,
-    setProjects,
-    setPullRequests,
-    onSessionDeleted: (directory, id) => updateRoster((prev) => withoutMember(prev, directory, id)),
-    attachedRef,
-  })
+  // After usePeek, as the discovery effect always was: the first tick flushes peek's saved replies.
+  useEffect(() => {
+    discovery.start()
+    return () => discovery.stop()
+  }, [discovery])
 
   // Extracted from the deleted two-stage Launcher. The prompt is the whole interaction now:
   // "Type a prompt in the input at the bottom of agent view and press Enter to start a new
@@ -777,6 +915,9 @@ export function App({
       named ??
       pickTarget({
         cwd,
+        // repoOf: launched from inside a session's worktree, a bare dispatch goes to its repository,
+        // never into that session's working copy.
+        launchDir: launchDir && repoOf(launchDir),
         projects: repoProjects,
         current: current && { ...current, projectKey: repoOf(current.projectKey) },
         groupBy: rosterState.groupBy,
@@ -790,7 +931,6 @@ export function App({
   // hook runs per render, so `dispatch` closes over this render's input/model/projects exactly as
   // the inline functions did.
   const { dispatch } = useDispatch({
-    client,
     store,
     seen,
     backendRegistry,
@@ -803,14 +943,13 @@ export function App({
     input,
     setInput,
     flash,
+    progress,
+    watchShell,
     attach,
     expandPastes,
     dispatchTarget,
     addMember: (worktree, id, extra) => updateRoster((prev) => withMember(prev, worktree, id, extra)),
-    seededProjectKeys,
-    setOfflineProjects,
-    streamProjectRef,
-    activateBackendRef,
+    discovery,
     dirExistsImpl,
     // Post-dispatch auto-select: the hook lands the selection on the row it just created (so
     // Enter attaches to it), by identity because the row may render a poll later.
@@ -820,7 +959,6 @@ export function App({
 
   // /exit, /quit, /fork and /model live in use-slash-commands.ts.
   const runSlashCommand = useSlashCommands({
-    client,
     store,
     seen,
     hasOpencode,
@@ -864,21 +1002,31 @@ export function App({
       }
     })
 
+  // Enter/space/click on a browse `… N more` line: reveal VISIBLE_PER_PROJECT more rows of that
+  // project and select the first one revealed, so repeated Enter walks down the list and the marker
+  // keeps counting what is still hidden.
+  const expandHidden = (projectKey: string) => {
+    const shown = expandedCaps.get(projectKey) ?? VISIBLE_PER_PROJECT
+    const revealed = unfoldedGroups.find((g) => g.projectKey === projectKey)?.sessions[shown]
+    setExpandedCaps((prev) => new Map(prev).set(projectKey, shown + VISIBLE_PER_PROJECT))
+    if (revealed) setSelectedKey(`${projectKey}:${revealed.id}`)
+  }
+
   // ^x — stop, then delete on a second press — lives in use-stop-delete.ts.
   const { deleteGroup, stopOrDelete } = useStopDelete({
     client,
     store,
     parents,
-    byProjectSessions,
     unfoldedGroups,
     rosterRef,
     updateRoster,
-    setOfflineProjects,
+    setOffline: discovery.setOffline,
     backendFor,
     capabilitiesOf,
     backendNameOf,
     worktreeSafetyImpl,
     stopArm,
+    deleting,
     stopArmMs,
     rerender,
     flash,
@@ -905,6 +1053,7 @@ export function App({
     pastes,
     current,
     selectedHeader,
+    selectedHidden,
     navRows,
     navSel,
     unfoldedGroups,
@@ -913,6 +1062,8 @@ export function App({
     view,
     setView,
     allMembers,
+    // A worktree whose membership is gone names its own repository.
+    repoOf: (dir) => (repoOf(dir) === dir ? localWorktreeRepo(dir) ?? dir : repoOf(dir)),
     setSelectedKey,
     updateRoster,
     capabilitiesOf,
@@ -922,6 +1073,7 @@ export function App({
     deleteGroup,
     stopOrDelete,
     toggleCollapsed,
+    expandHidden,
     submit,
     attach,
     openPeek,
@@ -944,6 +1096,7 @@ export function App({
     backgroundedNoticeRows,
     setSelectedKey,
     toggleCollapsed,
+    expandHidden,
     attach,
   })
 
@@ -1016,15 +1169,11 @@ export function App({
           // only a backend whose adapter can rename ever reaches this call.
           await backendFor(target).rename(target.id, title, target.projectKey)
           store.apply(target.projectKey, { type: 'session.updated', properties: { info: { id: target.id, title } } })
-          setOfflineProjects((s) => {
-            const next = new Set(s)
-            next.delete(target.projectKey)
-            return next
-          })
+          discovery.setOffline(target.projectKey, false)
         } catch (e) {
           // Only an unreachable server makes the project "(offline)"; a server that answered with
           // an HTTP refusal is plainly online, and the rename just didn't happen.
-          if (!(isRecord(e) && typeof e.status === 'number')) setOfflineProjects((s) => new Set(s).add(target.projectKey))
+          if (httpStatus(e) === undefined) discovery.setOffline(target.projectKey, true)
           flash("couldn't rename")
         } finally {
           setTarget(null)
@@ -1069,12 +1218,20 @@ export function App({
           // Scoped to the peek target's own repository: `reasons` is per-repo, and a session must
           // only ever see why ITS repo has no PR data, never why some other repo failed.
           prReason: pullRequests.reasons.get(repoOf(peekTarget.projectKey)) ?? null,
-          mergeBack: peekMergeBack,
+          mergeBack: peekMergeBack?.dir === peekTarget.projectKey ? peekMergeBack.line : null,
           // Drives the answer hints only — the banners still render, because "this session is
           // blocked on a permission" is true whether or not fleetview can answer it from here.
-          canAnswer: capabilitiesOf(peekTarget).questions,
+          canAnswer: Boolean(backendFor(peekTarget).respondPermission),
           backend: peekTarget.backend ?? backendNameOf(peekTarget),
+          permissionFit,
         })
+      : isLoading
+        ? React.createElement(
+            Box,
+            null,
+            React.createElement(StatusBadge, { status: 'running', frame: loadingFrame }),
+            React.createElement(Text, { dimColor: true }, ' loading sessions…'),
+          )
       : isMainEmpty
         ? React.createElement(Text, { dimColor: true }, 'no sessions yet — type a task below and press ⏎')
         : React.createElement(Roster, {
@@ -1109,8 +1266,11 @@ export function App({
     serverDown
       ? React.createElement(
           Text,
-          { color: theme.danger },
-          'opencode server unreachable — will keep retrying; restart fleetview if this persists',
+          { color: theme.danger, wrap: 'truncate' },
+          // A missing CLI is not something retrying fixes, so it is said on its own.
+          serverDown.reason === OPENCODE_MISSING
+            ? OPENCODE_MISSING
+            : `opencode server unreachable${serverDown.reason ? ` (${stripControl(serverDown.reason).replace(/\s+/g, ' ')})` : ''} — will keep retrying; restart fleetview if this persists`,
         )
       : null,
   )

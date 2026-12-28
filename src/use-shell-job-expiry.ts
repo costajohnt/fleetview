@@ -53,7 +53,15 @@ export function useShellJobExpiry({
   updateRoster: (updater: (prev: Roster) => Roster) => void
 }) {
   const cleaningJobs = useRef(new Map<string, number>())
+  // Run on every render (a status change) and on the project poll's interval: an idle roster no
+  // longer re-renders every tick (#252), and a job ages out with nothing else happening.
+  const sweep = useRef(() => {})
+  useEffect(() => sweep.current())
   useEffect(() => {
+    const t = setInterval(() => sweep.current(), projectPollMs)
+    return () => clearInterval(t)
+  }, [projectPollMs])
+  sweep.current = () => {
     const sessionsById = new Map([...byProjectSessions.values()].flat().map((s) => [`${s.projectKey}:${s.id}`, s]))
     for (const m of expiredShellJobs(rosterState, sessionsById)) {
       const key = `${m.worktree}:${m.id}`
@@ -74,5 +82,5 @@ export function useShellJobExpiry({
         }
       })()
     }
-  })
+  }
 }

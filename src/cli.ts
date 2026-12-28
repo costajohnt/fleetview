@@ -22,19 +22,24 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { App } from './app.ts'
+import { launchDirectory } from './dispatch-target.ts'
 import { OpencodeClient } from './backends/opencode/client.ts'
 import { BACKEND_NAMES, DEFAULT_BACKEND, createBackends, createProcessBackends, defaultBackendName, fallbackBackend, isBackendName, resolveBackend } from './backends/index.ts'
-import { loadServer, saveServer, defaultServerFile, childEnv } from './registry.ts'
+import { loadServer, saveServer, defaultServerFile } from './registry.ts'
 import { spawnServer, isServerHealthy, isAuthEnforced, probeServer, OPENCODE_MISSING, adoptServerCredential, makeEnsureServer, looksLikeOpencodeServer, readOpencodeService, startOpencodeService } from './backends/opencode/server-manager.ts'
 import type { EnsureServer, ProbeState } from './backends/opencode/server-manager.ts'
-import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
-import { noteExit } from './paths.ts'
+import { loadSeen, saveSeen, defaultSeenFile, listedKey } from './seen-store.ts'
+import { fetchPullRequests } from './pull-requests.ts'
+import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cache.ts'
+import { noteExit, withFileLockIfFree } from './paths.ts'
 import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
 import { offerBackArrow, runSetup } from './setup-offer.ts'
+import { stripControl } from './text-utils.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
-import type { AppAction, AttachOutcome, AttachSibling, Backend, ServerRef } from './types.ts'
+import { isRecord } from './types.ts'
+import type { AppAction, AttachOutcome, AttachSibling, AttachSpec, Backend, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { AttachEnd } from './pty-host.ts'
 
@@ -77,33 +82,49 @@ const VERSION = createRequire(import.meta.url)('../package.json').version
 import { gatedStdout } from './gated-stdout.ts'
 import { MOUSE_OFF } from './ui/mouse.ts'
 import { DEFAULT_SERVER, runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, runAttach, runLogs, runStop, runRm } from './commands.ts'
-// Re-exported so existing importers (tests, scripts) keep resolving the shell commands from here.
-export { runBg, runAdd, runAnswer, runWatch, runStatus, listSessions, matchSessions, runRm } from './commands.ts'
 
 export function makePersistSeen({
-  seen,
   saveSeen,
   seenFile,
+  loadSeen: readSeen = loadSeen,
 }: {
-  seen: SeenMap
   saveSeen(file: string, data: SeenMap): unknown
   seenFile: string
+  // A seam for tests; the real one reads seen.json.
+  loadSeen?(file: string): SeenMap
 }) {
-  // merge onto the loop-iteration's read, never overwrite wholesale — a wholesale write
-  // would drop done-flags/watermarks for projects whose listSessions failed this run (offline).
-  // liveProjectKeys: projects that successfully listSessions'd this run — only their keys are
-  // eligible for pruning, so an offline project's watermarks survive untouched.
-  return (snap: SeenMap, liveProjectKeys: string[] = []) => {
+  // merge onto a fresh read of the file, never overwrite wholesale — a wholesale write would drop
+  // done-flags/watermarks for projects whose listSessions failed this run (offline).
+  // Fresh, under the lock, not the map this loop iteration read at mount: another running fleetview
+  // writes the same file, and merging onto the mount-time read wrote this instance's stale entries
+  // over that one's newer ones and dropped the keys only it had. Per key the newer `updated` wins,
+  // so a stale snapshot entry can't regress a watermark; a tie goes to this snapshot, as before.
+  // liveProjectKeys: listedKey of every project a backend successfully listed this run. Only that
+  // backend's keys there are eligible for pruning, so an offline project's watermarks survive
+  // untouched, and so do those of a backend this instance never asked (#354).
+  // Skipped, not waited for, when another instance holds the lock: seen.json is disposable (watermarks
+  // fleetview rebuilds by watching) and this runs on the render thread, where waiting out a crashed
+  // holder's lock would freeze the UI for seconds. Returns whether it wrote, so App retries a skip.
+  return (snap: SeenMap, liveProjectKeys: string[] = []) => withFileLockIfFree(seenFile, () => {
     const live = new Set(liveProjectKeys)
-    const base: SeenMap = {}
-    for (const [key, value] of Object.entries(seen)) {
+    const disk = readSeen(seenFile)
+    const out: SeenMap = {}
+    for (const [key, value] of Object.entries(disk)) {
       if (!key.startsWith('/')) continue // v1 repoId key (e.g. 'sandbox-...') — v2 keys are always abs worktree paths, drop unconditionally
       const projectKey = key.slice(0, key.lastIndexOf(':')) // session ids never contain ':'; worktrees may, so split on the last one
-      if (live.has(projectKey) && !(key in snap)) continue // project listed fresh; key vanished → session gone, prune it
-      base[key] = value
+      if (!isRecord(value)) continue // damaged: dropped, or every later save would throw on it
+      if (live.has(listedKey(projectKey, value.origin)) && !(key in snap)) continue // project listed fresh; key vanished → session gone, prune it
+      out[key] = value
     }
-    return saveSeen(seenFile, { ...base, ...snap })
-  }
+    for (const [key, value] of Object.entries(snap)) {
+      const onDisk = out[key]
+      const newer = onDisk && onDisk.updated > value.updated ? onDisk : value
+      // Whichever wins: a fleetview from before `origin` drops it from entries it rewrites.
+      const origin = value.origin ?? onDisk?.origin
+      out[key] = origin === newer.origin ? newer : { ...newer, origin }
+    }
+    return saveSeen(seenFile, out)
+  })
 }
 
 // `fleetview server status` / `server stop`. Takes no ensureServer at all, and that is the point:
@@ -227,14 +248,15 @@ export async function main() {
 
   if (args.command === 'setup') return runSetup({ undo: args.undo })
   if (args.command === 'bg') return runBg(args, { ensureServer: ensureServerForCommands, serverFile })
-  if (args.command === 'add') return runAdd(args, { ensureServer: ensureServerForCommands, serverFile })
-  if (args.command === 'answer') return runAnswer(args, { ensureServer: ensureServerForCommands, serverFile })
-  if (args.command === 'watch') return runWatch(args, { ensureServer: ensureServerForCommands, serverFile })
   // No ensureServer passed on purpose — `server` is the one command that must never spawn one.
   if (args.command === 'server') return runServer(args, { serverFile, probeServerImpl: probeServer, opencodeService: readOpencodeService })
-  // These act on every backend: opencode through the server, claude and copilot through their
-  // adapters, so they still work for those two when opencode is missing or down.
+  // These find sessions on every backend: opencode through the server, claude and copilot through
+  // their adapters, so they still work for those two when opencode is missing or down. answer and
+  // watch then refuse a non-opencode session by name rather than reporting no match.
   const all = { ensureServer: ensureServerForCommands, serverFile, backends: createProcessBackends() }
+  if (args.command === 'add') return runAdd(args, all)
+  if (args.command === 'answer') return runAnswer(args, all)
+  if (args.command === 'watch') return runWatch(args, all)
   if (args.command === 'status') return runStatus(args, all)
   if (args.command === 'ls') return listSessions(args, ensureServerForCommands, serverFile, { backends: all.backends })
   if (args.command === 'attach') return runAttach(args, all)
@@ -289,9 +311,28 @@ export const RESET_INPUT_MODES = '\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[>4;0m\x1b[<
 // reporting, DECCKM and the kitty stack on in the shell fleetview hands back.
 export const RESTORE_SCREEN = `${MOUSE_OFF}${RESET_INPUT_MODES}\x1b[?25h\x1b[?1049l`
 
+// ensureServer's warn/notice lines for the roster. Until start(), the screen is the normal one and
+// they print. After it, a line on stderr lands under the alternate screen (or in an attached
+// session) and is lost, so each goes to the roster's notice line, held in `queued` until a roster is
+// mounted, and to exit.log, which keeps the whole text through a cut notice line or a crash.
+export function makeRosterNotices({ log = noteExit }: { log?: (line: string) => void } = {}) {
+  const notices: { show: ((message: string) => void) | null; queued: string[] } = { show: null, queued: [] }
+  let toRoster = false
+  const sink = (print: (...args: unknown[]) => void) => (...args: unknown[]) => {
+    if (!toRoster) return print(...args)
+    const message = args.join(' ')
+    log(message)
+    if (notices.show) notices.show(message)
+    else notices.queued.push(message)
+  }
+  return { notices, sink, start: () => { toRoster = true }, leftovers: () => notices.queued.splice(0) }
+}
+
 async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = {}) {
   const rosterFile = defaultRosterFile()
-  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService })
+  const routed = makeRosterNotices()
+  const { notices, sink } = routed
+  const ensureServer = makeEnsureServer({ isServerHealthy, isAuthEnforced, probeServer, spawnServer, saveServer, serverFile, opencodeService: readOpencodeService, startService: startOpencodeService, warn: sink(console.warn), notice: sink(console.error) })
   // The first connect runs on the normal screen, before the alternate one goes up: a cold opencode
   // boot or a fallback-port walk can take many seconds, which used to be a blank alternate screen,
   // and any warning ensureServer prints stays readable instead of vanishing with that screen. The
@@ -327,6 +368,10 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
         // the exit status say "killed by <sig>" to a parent's wait(). That skips `exit` handlers, so
         // the screen is restored here, once. Only this handler comes off — other subsystems' stay.
         restoreScreen()
+        // Ink's own signal-exit handler still runs on the re-raise and unmounts with a final frame,
+        // which would land on the normal screen just restored, in the user's shell. Nothing written
+        // after the restore is wanted, so stdout goes quiet for the last moments of the process.
+        process.stdout.write = (() => true) as typeof process.stdout.write
         process.removeListener('exit', restoreScreen)
         process.removeListener(sig, handler)
         process.kill(process.pid, sig)
@@ -343,22 +388,27 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
         process.removeListener('exit', restoreScreen)
         const detail = thrown instanceof Error ? (thrown.stack ?? thrown.message) : String(thrown)
         noteExit(`${event}: ${detail.split('\n')[0]}`)
-        console.error(`fleetview crashed (${event}):\n${detail}`)
+        console.error(`fleetview crashed (${event}):\n${stripControl(detail)}`)
         process.exit(1)
       })
   }
 
+  routed.start()
   try {
-    await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first })
+    await rosterLoop(args, { rosterFile, ensureServer, serverFile, launch, first, notices })
   } finally {
     if (tty) {
       restoreScreen()
       process.removeListener('exit', restoreScreen)
     }
+    // Lines no roster got to show (a quit straight after a remount) still reach the user.
+    for (const message of routed.leftovers()) console.error(message)
   }
 }
 
-async function rosterLoop(
+// Exported, with `renderImpl` / `attachImpl`, so tests can pin the attach guard and the reconnect
+// loop (#251): the real UI never reaches the guard, and a reconnect needs a live server.
+export async function rosterLoop(
   args: ParsedArgs,
   {
     rosterFile,
@@ -366,7 +416,19 @@ async function rosterLoop(
     serverFile,
     launch = {},
     first,
-  }: { rosterFile: string; ensureServer: EnsureServer; serverFile: string; launch?: Launch; first?: Awaited<ReturnType<EnsureServer>> },
+    notices,
+    renderImpl = render,
+    attachImpl = attachLoop,
+  }: {
+    rosterFile: string
+    ensureServer: EnsureServer
+    serverFile: string
+    launch?: Launch
+    first?: Awaited<ReturnType<EnsureServer>>
+    notices?: { show: ((message: string) => void) | null; queued: string[] }
+    renderImpl?: typeof render
+    attachImpl?: typeof attachLoop
+  },
 ) {
   // `first` is runRoster's pre-alt-screen connect; every later iteration connects again here.
   let pending = first
@@ -390,7 +452,7 @@ async function rosterLoop(
     // Mouse mode breaks native terminal text selection (hold Shift to select), so FLEETVIEW_NO_MOUSE=1
     // opts out entirely.
     const out = gatedStdout(process.stdout, {
-      mouse: process.stdout.isTTY && (process.env.FLEETVIEW_NO_MOUSE ?? process.env.ROOST_NO_MOUSE) !== '1',
+      mouse: process.stdout.isTTY && process.env.FLEETVIEW_NO_MOUSE !== '1',
       cursor: process.stdout.isTTY,
       // Extended key reporting, so ⇧⏎ reaches the dispatch input as its own key (gated-stdout.ts).
       keys: process.stdout.isTTY,
@@ -401,15 +463,19 @@ async function rosterLoop(
     const action = await new Promise<AppAction>((settle) => {
       let attaching = false
       let inFlight: Promise<AttachOutcome | undefined> | null = null
-      const instance = render(
+      const instance = renderImpl(
         React.createElement(App, {
           server: r.server,
           client,
-          ensureServerImpl: ensureServer,
+          ensureServerImpl: () => ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER, { mounted: true }),
           serverReady: r.ok || local !== null,
           serverFailReason: r.reason,
+          notices,
           seen,
-          persistSeen: makePersistSeen({ seen, saveSeen, seenFile: defaultSeenFile() }),
+          persistSeen: makePersistSeen({ saveSeen, seenFile: defaultSeenFile() }),
+          // Shared across instances (pr-cache.ts): one gh call per repository per PR_POLL_MS, however
+          // many fleetviews are open.
+          fetchPullRequestsImpl: makeSharedPullRequests({ file: defaultPrCacheFile(), ttlMs: PR_POLL_MS, fetch: fetchPullRequests }),
           roster,
           // `--cwd` is what makes the dispatch target predictable: App's pickTarget prefers the
           // launch directory, and without this it can only ever be wherever fleetview was started.
@@ -417,6 +483,9 @@ async function rosterLoop(
           // literal ".", which matches no project directory, so the dispatch target fell back to
           // whatever the roster happened to list first.
           cwd: args.cwd ? resolve(args.cwd) : process.cwd(),
+          // The same directory as a target opencode need not know yet: its git repository, or the
+          // directory itself when --cwd named it. See launchDirectory in dispatch-target.ts.
+          launchDir: launchDirectory(args.cwd ? resolve(args.cwd) : process.cwd(), { explicit: Boolean(args.cwd) }),
           // --model / --agent from the launch command: the dispatch model and default subagent every
           // session started this run inherits, until /model or an @agent prefix overrides one.
           initialModel: launch.launchModel ?? null,
@@ -427,10 +496,10 @@ async function rosterLoop(
           initialBackend: local ?? launch.launchBackend ?? DEFAULT_BACKEND,
           // Opt out of per-session worktree isolation (agent view's bgIsolation:"none"). Isolation
           // is the safe default; this is for a single-session flow or a build that needs the checkout.
-          isolate: (process.env.FLEETVIEW_NO_ISOLATE ?? process.env.ROOST_NO_ISOLATE) !== '1',
-          // Merge-on-write, not a wholesale rewrite: App's snapshot is this iteration's read, and
-          // a `fleetview bg` append from another terminal must survive the next pin/collapse/clean.
-          persistRoster: makePersistRoster({ roster, file: rosterFile }),
+          isolate: process.env.FLEETVIEW_NO_ISOLATE !== '1',
+          // Op-based, not a wholesale rewrite: each change writes only what it changed onto a fresh
+          // read, so another fleetview or a `fleetview bg` sharing the file is never clobbered.
+          persistRoster: makePersistRoster({ file: rosterFile }),
           onAction: (a: AppAction) => {
             // "Ctrl+G opens the dispatch prompt in $VISUAL or $EDITOR." Same terminal handover as
             // attach — close the render gate, let the editor own the tty, reopen and repaint —
@@ -452,7 +521,7 @@ async function rosterLoop(
             // child is still running, so both would read the same keystrokes.
             if (attaching) return inFlight
             attaching = true
-            inFlight = attachLoop(a, out, instance, backends).finally(() => { attaching = false })
+            inFlight = attachImpl(a, out, instance, backends).finally(() => { attaching = false })
             return inFlight
           },
         }),
@@ -569,18 +638,13 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
   // The cwd the pty host uses is the session's directory either way, which is what `claude --resume`
   // needs to find the session at all — copilot names it a second time with its own `-C`.
   const backendFor = (target: AttachRequest): Backend => resolveBackend(backends, target.backend)
-  // A process-backed child gets the scoped env the dispatch path already uses: it must not inherit
-  // the opencode server password (an attached `claude --resume` runs the same attacker-influenced
-  // history with the same tool access as a dispatch) nor this process's Claude Code session
-  // markers, which silently turn transcript saving off in the child. opencode's attach is excluded:
-  // it authenticates with that password. Both the pty and the no-pty paths spawn through this.
-  const envFor = (target: AttachRequest) => ((target.backend ?? DEFAULT_BACKEND) === DEFAULT_BACKEND ? process.env : childEnv())
   // Without a working PTY there is no way to sit between the terminal and opencode, so fleetview hands
   // the terminal over wholesale and waits. Streams stop for the duration, exactly as they did
   // before the resident host existed; detaching means exiting opencode.
   // A refusal from the backend (STILL_WORKING while its headless run is alive, a malformed id) is
-  // reported on the roster rather than spawned.
-  const argvFor = (target: AttachRequest): string[] | { message: string } => {
+  // reported on the roster rather than spawned. The env comes from the backend too (#261): a
+  // process-backed child must not inherit the opencode server password, opencode's attach needs it.
+  const specFor = (target: AttachRequest): AttachSpec | { message: string } => {
     try {
       return backendFor(target).attach({ id: target.sessionId, directory: target.worktree })
     } catch (error) {
@@ -588,30 +652,30 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
     }
   }
   if (!pty) {
-    const spelled = argvFor(action)
-    if (!Array.isArray(spelled)) return spelled
+    const spelled = specFor(action)
+    if ('message' in spelled) return spelled
     out.close()
-    const [command, ...argv] = spelled
+    const [command, ...argv] = spelled.argv
     // cwd matches the pty path below: a process-backed resume is cwd-scoped, so without it
     // `claude --resume` fails "No conversation found" from fleetview's directory.
-    const result = spawnSync(command, argv, { stdio: 'inherit', cwd: action.worktree, env: envFor(action) })
+    const result = spawnSync(command, argv, { stdio: 'inherit', cwd: action.worktree, env: spelled.env })
     reclaimTerminal(out, instance)
     return result.error ? { message: `couldn't launch ${action.backend ?? DEFAULT_BACKEND}: ${result.error.message}` } : undefined
   }
   let target = action
   for (;;) {
-    const spelled = argvFor(target)
-    if (!Array.isArray(spelled)) return spelled
-    const [command, ...argv] = spelled
+    const spelled = specFor(target)
+    if ('message' in spelled) return spelled
+    const [command, ...argv] = spelled.argv
     const reason: AttachEnd = await attachPty({
       command,
       args: argv,
       cwd: target.worktree,
       spawn: pty.spawn,
-      env: envFor(target),
-      // Detaching mid-turn kills a process-backed child's in-flight work, so claude/copilot get the
-      // double-press guard. opencode sessions live on the server — detach loses nothing there.
-      busyDetachGuard: (target.backend ?? DEFAULT_BACKEND) !== DEFAULT_BACKEND,
+      env: spelled.env,
+      // Detaching mid-turn kills a child's in-flight work unless the session outlives its client,
+      // so only those that don't get the double-press guard.
+      busyDetachGuard: !spelled.survivesDetach,
       onSuspend: () => out.close(),
       // Every end of an attachment lands here, including an Alt+1..9 switch on its way to the next
       // child: reclaiming and re-clearing between two children costs one wipe the next child paints
@@ -623,13 +687,13 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
     })
     // A detach is reported back to App with which session was left behind: the roster shows the
     // "moved to the background" notice on that row, and Esc can re-open it later. A CLEAN exit of
-    // an opencode attach counts too: the recommended `app_exit: left` keybind ends the attach
-    // client (fleetview sees 'exit', not a chord), yet the session keeps running on the server —
-    // exactly "moved to the background". A dirty or instant exit stays an exit, so real attach
-    // failures still surface through describeExit.
+    // a session that survives detach counts too: opencode's recommended `app_exit: left` keybind
+    // ends the attach client (fleetview sees 'exit', not a chord), yet the session keeps running
+    // on the server — exactly "moved to the background". A dirty or instant exit stays an exit, so
+    // real attach failures still surface through describeExit.
     const backgroundedCleanly =
       reason.type === 'detach' ||
-      (reason.type === 'exit' && (target.backend ?? DEFAULT_BACKEND) === DEFAULT_BACKEND && reason.exitCode === 0 && !reason.drewNothing)
+      (reason.type === 'exit' && spelled.survivesDetach && reason.exitCode === 0 && !reason.drewNothing)
     if (backgroundedCleanly)
       return { detached: true, sessionId: target.sessionId, worktree: target.worktree, ...(target.backend ? { backend: target.backend } : {}) }
     if (reason.type !== 'switch') return describeExit(reason, target)
@@ -648,7 +712,7 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
 // symlinks for import.meta.url, but argv[1] stays the symlink (e.g. npm link).
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((e) => {
-    console.error(e.message)
+    console.error(stripControl(e.message))
     process.exit(1)
   })
 }

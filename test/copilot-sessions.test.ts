@@ -2,11 +2,14 @@ import { test, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listSessions, parseWorkspace, runningPid } from '../src/backends/copilot/sessions.ts'
+import { parseWorkspace, locks, scanSessions, sessionsIn } from '../src/backends/copilot/sessions.ts'
 
 const workspaceFixture = readFileSync(join(import.meta.dirname, 'fixtures', 'copilot-workspace.yaml'), 'utf8')
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'fleetview-copilot-'))
+
+const listSessionsIn = (dirs: string[], stateDir: string) => sessionsIn(scanSessions(stateDir), dirs)
+const listSessions = (dir: string, stateDir: string) => listSessionsIn([dir], stateDir).get(dir)!
 
 // One session directory the way copilot lays it out: workspace.yaml plus, while a process holds it,
 // an inuse.<pid>.lock.
@@ -20,6 +23,22 @@ function writeSession(stateDir: string, id: string, yaml: string, pid?: number) 
 
 const yaml = ({ id, cwd, name = 'a session', created = '2026-07-25T20:00:00.000Z', updated = '2026-07-25T20:01:00.000Z' }: { id: string; cwd: string; name?: string; created?: string; updated?: string }) =>
   `id: ${id}\ncwd: ${cwd}\nclient_name: github/cli\nname: '${name}'\nuser_named: false\nsummary_count: 0\ncreated_at: ${created}\nupdated_at: ${updated}\n`
+
+test('one scan fans the sessions out to every asked directory, keyed as asked (#252)', () => {
+  const stateDir = tmp()
+  const a = tmp()
+  const b = tmp()
+  writeSession(stateDir, 's-a1', yaml({ id: 's-a1', cwd: realpathSync(a), updated: '2026-07-25T20:01:00.000Z' }))
+  writeSession(stateDir, 's-a2', yaml({ id: 's-a2', cwd: a, updated: '2026-07-25T20:02:00.000Z' }))
+  writeSession(stateDir, 's-b', yaml({ id: 's-b', cwd: b }))
+  writeSession(stateDir, 's-x', yaml({ id: 's-x', cwd: '/elsewhere' }))
+  const byDir = listSessionsIn([a, b, '/nowhere'], stateDir)
+  expect(byDir.get(a)?.map((s) => s.id)).toEqual(['s-a2', 's-a1'])
+  expect(byDir.get(a)?.every((s) => s.directory === a)).toBe(true)
+  expect(byDir.get(b)?.map((s) => s.id)).toEqual(['s-b'])
+  expect(byDir.get('/nowhere')).toEqual([])
+  expect(listSessionsIn([a], join(stateDir, 'missing')).get(a)).toEqual([])
+})
 
 test('the recorded workspace.yaml parses to the fields the roster needs', () => {
   expect(parseWorkspace(workspaceFixture)).toEqual({
@@ -42,6 +61,12 @@ test('a workspace without an id or cwd is unusable rather than half-parsed', () 
   expect(parseWorkspace('id: x\n')).toBeNull()
 })
 
+test('an id outside the shared shape is rejected: a leading dash or a control byte (#274)', () => {
+  expect(parseWorkspace('id: --fork-session\ncwd: /repo\n')).toBeNull()
+  expect(parseWorkspace('id: abc\x1b[2Jdef\ncwd: /repo\n')).toBeNull()
+  expect(parseWorkspace('id: abc-123_x\ncwd: /repo\n')?.id).toBe('abc-123_x')
+})
+
 test('an id with a path separator is rejected (it becomes a path segment)', () => {
   expect(parseWorkspace('id: ../../etc\ncwd: /repo\n')).toBeNull()
   expect(parseWorkspace('id: a/b\ncwd: /repo\n')).toBeNull()
@@ -52,8 +77,8 @@ test('an id with a path separator is rejected (it becomes a path segment)', () =
 
 test('the lock file names the pid holding the session, and its absence means nothing is running', () => {
   const stateDir = tmp()
-  expect(runningPid(writeSession(stateDir, 'idle', yaml({ id: 'idle', cwd: '/repo/alpha' })))).toBeNull()
-  expect(runningPid(writeSession(stateDir, 'busy', yaml({ id: 'busy', cwd: '/repo/alpha' }), 4242))).toBe(4242)
+  expect(locks(writeSession(stateDir, 'idle', yaml({ id: 'idle', cwd: '/repo/alpha' })))).toEqual([])
+  expect(locks(writeSession(stateDir, 'busy', yaml({ id: 'busy', cwd: '/repo/alpha' }), 4242)).map((l) => l.pid)).toEqual([4242])
 })
 
 test('a missing state directory is an empty roster, not an error', () => {

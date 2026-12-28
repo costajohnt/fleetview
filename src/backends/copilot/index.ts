@@ -7,25 +7,27 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ProcessBackend } from '../../types.ts'
-import { copilotNormaliser, normaliseCopilotSessions } from '../../backend-normalise.ts'
-import { configDir, childEnv, openPrivateAppend } from '../../registry.ts'
+import { copilotNormaliser, normaliseCopilotSessions } from './normalise.ts'
+import { configDir, childEnv } from '../../registry.ts'
+import { openPrivateAppend } from '../../paths.ts'
 import { foldEvents, initialRun, parseJsonlChunk, type CopilotStatus, type RunState } from './events.ts'
-import { listSessions, lockInfo, runningPid, sessionStateDir } from './sessions.ts'
-import { isLiveRun, psInfo, sameRun, STILL_WORKING, type PidInfo } from '../ps.ts'
+import { locks, scanSessions, sessionsIn, sessionStateDir, type CopilotScan } from './sessions.ts'
+import { isLiveRun, maybeRun, psInfo, runProcesses, sameRun, STILL_WORKING, unsureRun, type PidInfo } from '../ps.ts'
 import { reapRunLogs } from '../run-logs.ts'
 import { newTailCursor, tailFile, type TailCursor } from '../tail.ts'
 import { assertSessionId } from '../session-id.ts'
 
 // Measured, not aspirational — each `false` is a thing the CLI cannot do, not a thing left unbuilt.
-// `questions` is the load-bearing one: a headless run that lacks a permission fails the tool with
-// `code: "denied"`, tells nobody, and still exits 0. There is no request to surface and no channel
-// to answer it on, so a roster offering to approve something would be lying. No fork() (no
-// fork/branch/clone anywhere in `copilot --help`), listMessages() (the transcript is a file in
-// copilot's state dir, not a wire API peek can fetch) or shell() either.
+// No respondPermission()/respondQuestion() is the load-bearing absence: a headless run that lacks a
+// permission fails the tool with `code: "denied"`, tells nobody, and still exits 0. There is no
+// request to surface and no channel to answer it on, so a roster offering to approve something
+// would be lying. No fork() (no fork/branch/clone anywhere in `copilot --help`), listMessages() (the
+// transcript is a file in copilot's state dir, not a wire API peek can fetch) or shell() either.
 const CAPABILITIES = {
   rename: false, // -n/--name titles a session at creation; nothing renames one after
   delete: false, // the CLI has no surface for removing a stored session
-  questions: false, // headless denial is silent and unanswerable
+  savedReplies: false,
+  serverDispatch: false,
 } as const
 
 // How often events() re-reads the sessions in a directory. Every tick is a directory listing and a
@@ -33,6 +35,8 @@ const CAPABILITIES = {
 // process-backed backend, and a roster that takes five seconds to notice a session finished reads as
 // broken. Injectable so tests don't wait on a real clock.
 const POLL_MS = 1500
+// How often one live lock's holder may be looked up with ps.
+const HOLDER_MS = 10_000
 
 const logDirFor = () => join(configDir(), 'copilot')
 
@@ -74,6 +78,24 @@ export function createCopilotBackend({
   // have died messily.
   const owned = new Set<string>()
 
+  // Copilot's state is machine-wide, so everything that reads it in one synchronous turn shares one
+  // scan (#343): N directories subscribed in a loop, or every subscription on one poll. Dropped
+  // before any awaited continuation runs, so a later read never sees an old one.
+  let turnScan: CopilotScan | null = null
+  const scan = () => {
+    if (!turnScan) {
+      turnScan = scanSessions(stateDir)
+      queueMicrotask(() => {
+        turnScan = null
+      })
+    }
+    return turnScan
+  }
+
+  // Every events() subscription ticks off one timer, which is what puts them in the same turn.
+  const ticks = new Set<() => void>()
+  let pollTimer: ReturnType<typeof setInterval> | undefined
+
   const logPath = (id: string) => join(logDir, `${id}.jsonl`)
 
   // 0o700/0o600 like every other fleetview state file: the log holds the prompt, the repository
@@ -89,6 +111,10 @@ export function createCopilotBackend({
   // declares its value as optional (`-r, --resume[=value]`), and an optional-value flag only sees a
   // value attached with `=` — space-separated, the id would be parsed as a stray argument and
   // copilot would open its session picker instead of resuming.
+  //
+  // Note: unlike the claude backend, the prompt is passed as a named flag (`-p <prompt>`) because
+  // copilot has no stdin-based prompt path in its CLI. This means the prompt is visible in `ps aux`
+  // on shared machines (#359). The claude backend avoids this by piping the prompt via stdin.
   function run(id: string, sessionArgs: string[], prompt: string, directory: string, extra: string[]) {
     const fd = openLog(id)
     try {
@@ -131,12 +157,12 @@ export function createCopilotBackend({
   }
 
   // A run of this session is alive: the one this fleetview started, or whoever holds copilot's lock.
-  const busy = (id: string) => isLiveRun(started.get(id)?.pid, id, psImpl) || isLiveRun(lockInfo(join(stateDir, id))?.pid, id, psImpl)
+  const busy = (id: string) => isLiveRun(started.get(id)?.pid, id, psImpl) || locks(join(stateDir, id)).some((l) => isLiveRun(l.pid, id, psImpl))
 
   return {
     name: 'copilot',
     capabilities: CAPABILITIES,
-    listSessions: async (directory) => listSessions(directory, stateDir),
+    listSessionsIn: async (directories) => sessionsIn(scan(), directories),
 
     // fleetview mints the id rather than reading it back. In JSON mode copilot only announces the
     // session id on the run's final `result` line, so a dispatch that waited to learn it would block
@@ -184,14 +210,24 @@ export function createCopilotBackend({
         }
       }
 
-      const lockAlive = (id: string) => {
-        const pid = runningPid(join(stateDir, id))
-        if (pid === null) return false
-        return aliveImpl(pid)
-      }
+      // Existing is not enough: after a crash the pid can belong to another program, and the session
+      // would read `working` for as long as that one lives. Same identity rule as abort().
+      const holders = new Map<string, { at: number; ours: boolean }>()
+      const lockAlive = (id: string) =>
+        locks(join(stateDir, id)).some(({ pid, mtimeMs }) => {
+          if (!aliveImpl(pid)) return false
+          const key = `${pid}:${mtimeMs}`
+          let holder = holders.get(key)
+          if (!holder || now() - holder.at >= HOLDER_MS) {
+            const info = psImpl(pid)
+            holder = { at: now(), ours: sameRun(info, id) || maybeRun(info, mtimeMs) }
+            holders.set(key, holder)
+          }
+          return holder.ours
+        })
 
       const visible = (dir: string) => {
-        const disk = listSessions(dir, stateDir).map((s) => (s.running && !lockAlive(s.id) ? { ...s, running: false } : s))
+        const disk = (sessionsIn(scan(), [dir]).get(dir) ?? []).map((s) => (s.running && !lockAlive(s.id) ? { ...s, running: false } : s))
         const onDisk = new Set(disk.map((s) => s.id))
         // Probed, not assumed: a run copilot rejected on argv exits non-zero without ever writing a
         // state directory, so it never reaches `onDisk` and never leaves `started` (only abort()
@@ -279,13 +315,18 @@ export function createCopilotBackend({
       const done = new Promise<void>((resolve) => {
         resolveDone = resolve
       })
-      const timer = setInterval(tick, pollMs)
-      timer.unref?.() // a poll timer must not be the reason the process stays alive
+      ticks.add(tick)
+      pollTimer ??= setInterval(() => ticks.forEach((t) => t()), pollMs)
+      pollTimer.unref?.() // a poll timer must not be the reason the process stays alive
       tick() // first read now rather than one interval from now, so a fresh roster isn't blank
       return {
         done,
         stop: () => {
-          clearInterval(timer)
+          ticks.delete(tick)
+          if (!ticks.size) {
+            clearInterval(pollTimer)
+            pollTimer = undefined
+          }
           resolveDone()
         },
       }
@@ -301,39 +342,40 @@ export function createCopilotBackend({
     attach: ({ id, directory }) => {
       assertSessionId(id)
       if (busy(id)) throw new Error(STILL_WORKING)
-      return ['copilot', '-C', directory, `--resume=${id}`]
+      return { argv: ['copilot', '-C', directory, `--resume=${id}`], env: childEnv(), survivesDetach: false }
     },
 
     async abort(id) {
       const own = started.get(id)
-      if (own !== undefined) {
-        started.delete(id)
-        // Negative pid = the whole group, which is what reaches both the node wrapper and the native
-        // binary it execs. ESRCH means the run already finished — aborting a finished session is a
-        // no-op, not a failure, and throwing here would be the one abort in three backends that can.
-        try {
-          killImpl(-own.pid, 'SIGTERM')
-          return { aborted: true }
-        } catch {
-          return { aborted: false }
-        }
+      // Ours first, as its whole group (a negative pid), which is what reaches both the node wrapper
+      // and the native binary it execs. Then whoever holds the session's lock: another fleetview's run,
+      // one the user started, or what is left of ours. The lock names the native process, which is not
+      // a group leader — so it is signalled directly, which was verified to end the run and remove the
+      // lock.
+      const candidates = [
+        ...(own ? [{ pid: own.pid, target: -own.pid, mtimeMs: -Infinity }] : []),
+        ...locks(join(stateDir, id)).map((lock) => ({ ...lock, target: lock.pid })),
+      ]
+      let unsure: number | undefined
+      for (const { pid, target, mtimeMs } of candidates) {
+        // Both kinds of pid can outlive their run, and the OS may have handed one to something else
+        // since, so it is only signalled while its argv names this session (sameRun in ps.ts).
+        const info = psImpl(pid)
+        if (sameRun(info, id)) {
+          const left = runProcesses(pid)
+          try {
+            killImpl(target, 'SIGTERM')
+            return { aborted: true, left }
+          } catch (e) {
+            // ESRCH: it exited since the check, a no-op. Anything else (EPERM) is a real failure; the
+            // callers report it, and our pid is kept so that a retry still reaches this run.
+            if ((e as NodeJS.ErrnoException)?.code !== 'ESRCH') throw e
+          }
+        } else if (maybeRun(info, mtimeMs)) unsure = pid
+        if (target < 0) started.delete(id) // ours is gone, or its pid is another program's now
       }
-      // Started by another fleetview run, or by the user directly. The lock names the native process
-      // holding the session, and it is not a group leader — so it is signalled directly, which was
-      // verified to end the run and remove the lock. A lock left behind by a crash names a pid that
-      // is gone — or, worse, recycled — so before trusting it the pid has to still look like this
-      // session's copilot: its argv names this session (a resume always carries `--resume=<id>`,
-      // and the lock's own holder is that resume). Same guard as the claude backend's abort, and
-      // the same reasons — sameRun in ps.ts holds them.
-      const lock = lockInfo(join(stateDir, id))
-      if (lock === null) return { aborted: false } // nothing running; abort has already happened
-      if (!sameRun(psImpl(lock.pid), id)) return { aborted: false }
-      try {
-        killImpl(lock.pid, 'SIGTERM')
-        return { aborted: true }
-      } catch {
-        return { aborted: false }
-      }
+      if (unsure !== undefined) throw unsureRun(unsure)
+      return { aborted: false }
     },
 
     // The contract requires both, the CLI supports neither, and capabilities says so. Rejecting
@@ -345,8 +387,8 @@ export function createCopilotBackend({
     async delete() {
       throw new Error('copilot cannot delete a session')
     },
-    // The translation into the store's vocabulary lives in backend-normalise.ts with the rest of
-    // the vocabulary machinery; the contract is what puts it on this adapter (H3).
+    // The translation into the store's vocabulary lives in ./normalise.ts, on top of the shared
+    // vocabulary machinery in ../normalise.ts; the contract is what puts it on this adapter (H3).
     normaliseSessions: normaliseCopilotSessions,
     createNormaliser: copilotNormaliser,
   }

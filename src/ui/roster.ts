@@ -83,16 +83,17 @@ export function buildLines(groups: RosterGroup[], offlineProjects: KeySet = new 
       // section is for. Falls back to `no items` for any empty group without one (e.g. a project).
       lines.push({ type: 'placeholder', key: `empty:${g.projectKey}`, text: g.hint ? `  ${g.hint}` : '  no items' })
     }
-    if ((g.hidden ?? 0) > 0) lines.push({ type: 'hidden', key: `hidden:${g.projectKey}`, text: `  … ${g.hidden} more` })
+    if ((g.hidden ?? 0) > 0) lines.push({ type: 'hidden', key: `hidden:${g.projectKey}`, projectKey: g.projectKey, expandable: Boolean(g.expandable), text: `  … ${g.hidden} more` })
   }
   return lines
 }
 
-// The rows ↑/↓ can land on, in screen order — headers and sessions, never the `… N more` marker,
-// which is a count rather than a thing to act on. App navigates this; the roster draws from the
+// The rows ↑/↓ can land on, in screen order — headers and sessions, plus a `… N more` marker when
+// it can be opened (browse). The state view's marker is a count rather than a thing to act on, so
+// it is skipped there. App navigates this; the roster draws from the
 // same buildLines, so the two can't disagree about what is on screen.
 export const navigableRows = (groups: RosterGroup[], collapsed?: Set<string>) =>
-  buildLines(groups, new Set(), collapsed).filter((l) => l.type === 'header' || l.type === 'session')
+  buildLines(groups, new Set(), collapsed).filter((l) => l.type === 'header' || l.type === 'session' || (l.type === 'hidden' && l.expandable))
 
 // Pure: window `lines` to fit `maxRows` (reserving 2 rows for ↑/↓ edge indicators), keeping
 // `selectedIdx` in view — centered when possible, clamped at the list's edges.
@@ -213,7 +214,14 @@ export function Roster({
         )
       }
       if (line.type === 'spacer') return React.createElement(Text, { key: line.key }, ' ')
-      if (line.type === 'hidden') return React.createElement(Text, { key: line.key, dimColor: true }, line.text)
+      if (line.type === 'hidden') {
+        const hiddenSelected = line.expandable && selectedKey !== undefined && line.key === selectedKey
+        return React.createElement(
+          Text,
+          { key: line.key, dimColor: !hiddenSelected, backgroundColor: hiddenSelected ? theme.selectionBg : undefined, color: hiddenSelected ? theme.selectionFg : undefined, wrap: 'truncate' },
+          hiddenSelected ? `${line.text}  ⏎ show more` : line.text,
+        )
+      }
       if (line.type === 'placeholder') return React.createElement(Text, { key: line.key, dimColor: true }, line.text)
       const s = line.session
       const isSelected = selectedKey === undefined ? s === selectedSession : line.key === selectedKey

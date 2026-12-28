@@ -14,7 +14,9 @@ const tmp = (prefix: string) => mkdtempSync(join(tmpdir(), `fleetview-claude-${p
 const fakeSpawn = () => {
   const calls: any[] = []
   const impl: any = (command: string, argv: string[], options: any) => {
-    calls.push({ command, argv, options })
+    // Read at spawn, as claude would: the descriptor is closed right after.
+    const stdin = readFileSync(options.stdio[0], 'utf8')
+    calls.push({ command, argv, options, stdin })
     return { pid: 4242, on: vi.fn(), unref: vi.fn() }
   }
   impl.calls = calls
@@ -49,8 +51,8 @@ test('claude declares what it cannot do rather than inheriting opencode’s answ
   // fork is the interesting absence: `claude --resume --fork-session` works, but the adapter has no
   // fork() to reach it, so the absence describes fleetview, not the CLI.
   const { b } = backend()
-  expect(b.capabilities).toEqual({ rename: false, delete: false, questions: false })
-  expect([b.fork, b.shell]).toEqual([undefined, undefined])
+  expect(b.capabilities).toEqual({ rename: false, delete: false, savedReplies: false, serverDispatch: false })
+  expect([b.fork, b.shell, b.respondPermission, b.respondQuestion]).toEqual([undefined, undefined, undefined, undefined])
   expect(b.name).toBe('claude')
 })
 
@@ -59,15 +61,32 @@ test('dispatch spawns a detached headless run in the target directory, with an i
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha', model: 'haiku', agent: 'build' })
   const [call] = spawnImpl.calls
   expect(call.command).toBe('claude')
-  // The prompt is positional and rides last behind `--`: a prompt starting with `-` would otherwise
-  // be parsed as flags (`claude -p '--version'` prints the version instead of running).
-  expect(call.argv).toEqual(['-p', '--output-format=stream-json', '--verbose', '--session-id', ref.id, '--model', 'haiku', '--agent', 'build', '--', 'fix the flake'])
+  // The prompt is delivered via stdin, not argv (#359), so argv carries only flags.
+  expect(call.argv).toEqual(['-p', '--output-format=stream-json', '--verbose', '--session-id', ref.id, '--model', 'haiku', '--agent', 'build'])
   expect(call.options.cwd).toBe('/repo/alpha')
   expect(call.options.detached).toBe(true)
   expect(ref.directory).toBe('/repo/alpha')
   // The id is known before the process is: no waiting on the init event to name the session.
   expect(ref.id).toMatch(/^[0-9a-f-]{36}$/)
   expect(readdirSync(runDir).sort()).toEqual([`${ref.id}.json`, `${ref.id}.jsonl`])
+})
+
+// #359: the prompt must not appear in ps output, which shows all argv of running processes.
+// All local users can read argv via `ps aux`, so a prompt in argv leaks user intent to the machine.
+// The fix: pass the prompt via stdin, not argv; stdin is not visible in ps.
+test('dispatch passes the prompt via stdin, not argv, so it does not appear in ps output', async () => {
+  const { b, spawnImpl } = backend()
+  await b.dispatch({ prompt: 'secret prompt text', directory: '/repo/alpha' })
+  const [call] = spawnImpl.calls
+  expect(call.argv.join(' ')).not.toContain('secret prompt text')
+  expect(call.stdin).toBe('secret prompt text')
+})
+
+test('a follow-up prompt also passes text via stdin, not argv', async () => {
+  const { b, spawnImpl } = backend()
+  await b.prompt('aaaa-1111', 'secret follow-up', '/repo/alpha')
+  expect(spawnImpl.calls[0].argv.join(' ')).not.toContain('secret follow-up')
+  expect(spawnImpl.calls[0].stdin).toBe('secret follow-up')
 })
 
 // M1: a dispatched agent runs attacker-influenced prompts, and the opencode server password is
@@ -102,7 +121,7 @@ test('stdout and stderr both go to the session log, appended', async () => {
   const { b, spawnImpl, runDir } = backend()
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   const [, out, err] = spawnImpl.calls[0].options.stdio
-  expect(spawnImpl.calls[0].options.stdio[0]).toBe('ignore')
+  expect(spawnImpl.calls[0].options.stdio[0]).not.toBe(out)
   expect(out).toBe(err)
   expect(typeof out).toBe('number')
   expect(readdirSync(runDir)).toContain(`${ref.id}.jsonl`)
@@ -174,12 +193,24 @@ test('error and exit together write exactly one synthetic result', async () => {
 test('a follow-up prompt resumes the session in its own directory', async () => {
   const { b, spawnImpl } = backend()
   await b.prompt('aaaa-1111', 'now run the tests', '/repo/alpha')
-  expect(spawnImpl.calls[0].argv).toEqual(['--resume', 'aaaa-1111', '-p', '--output-format=stream-json', '--verbose', '--', 'now run the tests'])
+  // The text rides via stdin (#359), not argv.
+  expect(spawnImpl.calls[0].argv).toEqual(['--resume', 'aaaa-1111', '-p', '--output-format=stream-json', '--verbose'])
   expect(spawnImpl.calls[0].options.cwd).toBe('/repo/alpha')
 })
 
 test('attach hands back the interactive resume command', () => {
-  expect(backend().b.attach({ id: 'aaaa-1111', directory: '/repo/alpha' })).toEqual(['claude', '--resume', 'aaaa-1111'])
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', 'secret')
+  vi.stubEnv('CLAUDE_CODE_CHILD_SESSION', '1')
+  try {
+    const spec = backend().b.attach({ id: 'aaaa-1111', directory: '/repo/alpha' })
+    expect(spec.argv).toEqual(['claude', '--resume', 'aaaa-1111'])
+    // #50: no server password, and no session marker (it turns transcript saving off in the child).
+    expect(spec.env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
+    expect(spec.env.CLAUDE_CODE_CHILD_SESSION).toBeUndefined()
+    expect(spec.survivesDetach).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 // Negative pid: `detached: true` made the run a process group leader, and a session's tool
@@ -188,7 +219,7 @@ test('abort signals the run’s whole process group', async () => {
   const killImpl = vi.fn()
   const { b } = backend({ killImpl })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
-  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: true })
+  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
 })
 
@@ -214,7 +245,7 @@ test('a stop from a fleetview that did not spawn the run ends the row stopped', 
   const killImpl = vi.fn()
   const psImpl = () => ({ startedAt: Date.now(), command: `claude -p --session-id ${ref.id}` })
   const { b: other } = backend({ runDir, killImpl, psImpl })
-  expect(await other.abort(ref.id, '/repo/alpha')).toEqual({ aborted: true })
+  expect(await other.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
   expect(rowAfter(other, runDir, ref.id)?.status).toBe('stopped')
 })
@@ -231,7 +262,7 @@ test('a stop from the spawning fleetview ends the row stopped, not failed', asyn
   const { b, runDir } = backend({ spawnImpl, killImpl: vi.fn() })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   appendFileSync(join(runDir, `${ref.id}.jsonl`), initLine(ref.id))
-  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: true })
+  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: true })
   listeners.exit?.(143)
   expect(rowAfter(b, runDir, ref.id)?.status).toBe('stopped')
 })
@@ -260,10 +291,24 @@ test('abort after a follow-up prompt signals the new run, not the first one', as
   const psImpl = (pid: number) => (live.has(pid) ? { startedAt: Date.now(), command: `claude ${spawnImpl.calls.at(-1).argv.join(' ')}` } : null)
   const { b } = backend({ killImpl, spawnImpl, psImpl })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
-  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: true }) // primes the cache
+  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: true }) // primes the cache
   await b.prompt(ref.id, 'now run the tests', '/repo/alpha')
-  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: true })
+  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenLastCalledWith(-200, 'SIGTERM')
+})
+
+// #351: the same through another fleetview's resume, which only meta.json tells this one about.
+test('abort signals the run another fleetview started since, not the one this one spawned', async () => {
+  const killImpl = vi.fn()
+  let id = ''
+  const { b, runDir } = backend({ killImpl, psImpl: (pid: number) => (pid === 9999 ? { startedAt: Date.now(), command: `claude --resume ${id}` } : null) })
+  id = (await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })).id
+  writeFileSync(join(runDir, `${id}.json`), JSON.stringify({ id, directory: '/repo/alpha', pid: 9999, startedAt: Date.now() }))
+  appendFileSync(join(runDir, `${id}.jsonl`), `${initLine(id)}{"type":"assis`)
+  expect(await b.abort(id, '/repo/alpha')).toMatchObject({ aborted: true })
+  expect(killImpl).toHaveBeenCalledWith(-9999, 'SIGTERM')
+  // The run was stopped mid-write, and that line must not swallow the stop's own.
+  expect(JSON.parse(readFileSync(join(runDir, `${id}.jsonl`), 'utf8').trim().split('\n').at(-1)!)).toMatchObject({ type: 'result', subtype: 'aborted' })
 })
 
 test('aborting a run that already finished is a no-op, not a failure', async () => {
@@ -275,6 +320,18 @@ test('aborting a run that already finished is a no-op, not a failure', async () 
   expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: false })
 })
 
+// #337: a refused signal means the run is still going; reading it as "nothing to stop" let ^x^x and
+// rm take its worktree.
+test('a signal refused with EPERM rejects instead of reading as nothing to stop', async () => {
+  const killImpl = vi.fn(() => {
+    throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  })
+  const { b, runDir } = backend({ killImpl })
+  const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
+  await expect(b.abort(ref.id, '/repo/alpha')).rejects.toThrow('EPERM')
+  expect(readFileSync(join(runDir, `${ref.id}.jsonl`), 'utf8')).toBe('') // or the row would read stopped while the run goes on
+})
+
 // The old fallback accepted any claude-or-node born within a minute of the meta, which reopened the
 // recycled-pid group-kill through that window — a right-class process with no session id in its
 // argv is now unverifiable and refused, whatever the clock says.
@@ -282,7 +339,7 @@ test('abort refuses a claude born at the recorded moment when its argv does not 
   const killImpl = vi.fn()
   const { b } = backend({ killImpl, now: () => 1_700_000_000_000, psImpl: () => ({ startedAt: 1_700_000_000_000, command: 'claude' }) })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
-  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: false })
+  await expect(b.abort(ref.id, '/repo/alpha')).rejects.toThrow('pid 4242 may be its run') // not signalled, not called finished
   expect(killImpl).not.toHaveBeenCalled()
 })
 
@@ -299,7 +356,7 @@ test('abort refuses a pid that was recycled by another process', async () => {
 
 test('abort refuses a pid whose process is not a claude', async () => {
   const killImpl = vi.fn()
-  const { b } = backend({ killImpl, psImpl: () => ({ startedAt: Date.now(), command: 'Safari' }) })
+  const { b } = backend({ killImpl, psImpl: () => ({ startedAt: Date.now() + 600_000, command: 'Safari' }) })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: false })
   expect(killImpl).not.toHaveBeenCalled()
@@ -313,7 +370,7 @@ test('abort trusts a pid whose argv names the session, even with a stale meta cl
   const { b } = backend({ killImpl, psImpl: () => ({ startedAt: Date.now() + 3 * 60 * 60 * 1000, command: `claude -p --session-id ${sessionId}` }) })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
   sessionId = ref.id
-  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: true })
+  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
 })
 
@@ -323,7 +380,7 @@ test('abort still signals when ps cannot answer', async () => {
   const killImpl = vi.fn()
   const { b } = backend({ killImpl, psImpl: () => 'unavailable' })
   const ref = await b.dispatch({ prompt: 'fix the flake', directory: '/repo/alpha' })
-  expect(await b.abort(ref.id, '/repo/alpha')).toEqual({ aborted: true })
+  expect(await b.abort(ref.id, '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
 })
 
@@ -370,10 +427,10 @@ test('rename and delete refuse loudly', async () => {
   await expect(b.delete('aaaa-1111', '/repo/alpha')).rejects.toThrow(/cannot delete/)
 })
 
-test('listSessions reads Claude Code’s own transcripts, so sessions fleetview never started show up', async () => {
+test('listSessionsIn reads Claude Code’s own transcripts, so sessions fleetview never started show up', async () => {
   const { b, home } = backend()
   transcript(home, '/repo/alpha', 'aaaa-1111', [{ type: 'user', cwd: '/repo/alpha', entrypoint: 'cli' }])
-  expect(await b.listSessions('/repo/alpha')).toMatchObject([{ id: 'aaaa-1111', directory: '/repo/alpha' }])
+  expect((await b.listSessionsIn(['/repo/alpha'])).get('/repo/alpha')).toMatchObject([{ id: 'aaaa-1111', directory: '/repo/alpha' }])
 })
 
 // The subscription contract opencode's events() satisfies with a socket, satisfied here by tailing

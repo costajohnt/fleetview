@@ -82,6 +82,19 @@ describe('move', () => {
     expect(move({ text: 'ab', cursor: 0 }, 'left').cursor).toBe(0)
     expect(move(atEnd('ab'), 'right').cursor).toBe(2)
   })
+  test('line-start / line-end go to the ends of the caret\'s line, not of the whole text', () => {
+    expect(move({ text: 'fix the parser', cursor: 5 }, 'line-start').cursor).toBe(0)
+    expect(move({ text: 'fix the parser', cursor: 5 }, 'line-end').cursor).toBe(14)
+    const text = 'one\ntwo three\nfour'
+    const inTwo = text.indexOf('three')
+    expect(move({ text, cursor: inTwo }, 'line-start').cursor).toBe(text.indexOf('two'))
+    expect(move({ text, cursor: inTwo }, 'line-end').cursor).toBe(text.indexOf('\nfour'))
+    // Already at an end: stays put rather than hopping to the neighbouring line.
+    expect(move({ text, cursor: text.indexOf('two') }, 'line-start').cursor).toBe(text.indexOf('two'))
+    expect(move({ text, cursor: 3 }, 'line-end').cursor).toBe(3)
+    // ⇧⏎ on an empty prompt leaves a leading newline; its empty first line starts at 0.
+    expect(move({ text: '\nabc', cursor: 0 }, 'line-start').cursor).toBe(0)
+  })
   test('word motions use the word rules', () => {
     expect(move(atEnd('fix the parser'), 'word-left').cursor).toBe(8)
     expect(move({ text: 'fix the parser', cursor: 0 }, 'word-right').cursor).toBe(4)
@@ -97,6 +110,11 @@ describe('move', () => {
   })
   test('up on the first line goes to the start, down on the last line to the end', () => {
     expect(move({ text: 'ab\ncd', cursor: 1 }, 'up').cursor).toBe(0)
+    // A prompt that starts with a newline: the caret at 0 is already on the first line, and the
+    // line above the second one is that empty first line.
+    expect(move({ text: '\nfoo', cursor: 0 }, 'up').cursor).toBe(0)
+    expect(move({ text: '\nfoo', cursor: 3 }, 'up').cursor).toBe(0)
+    expect(move({ text: '\n\nfoo', cursor: 1 }, 'up').cursor).toBe(0) // from the empty second line to the empty first
     expect(move({ text: 'ab\ncd', cursor: 4 }, 'down').cursor).toBe(5)
     expect(move({ text: 'single', cursor: 3 }, 'down').cursor).toBe(6)
   })
@@ -152,6 +170,10 @@ describe('motionOf', () => {
   test('ESC b / ESC f are word motions', () => {
     expect(motionOf('b', key({ meta: true }))).toBe('word-left')
     expect(motionOf('f', key({ meta: true }))).toBe('word-right')
+  })
+  test('^a / ^e are start / end of line', () => {
+    expect(motionOf('a', key({ ctrl: true }))).toBe('line-start')
+    expect(motionOf('e', key({ ctrl: true }))).toBe('line-end')
   })
   test('plain arrows step by character', () => {
     expect(motionOf('', key({ leftArrow: true }))).toBe('left')

@@ -11,13 +11,14 @@
 //
 // claude and copilot have no server to ask, so for them fleetview makes the worktree itself
 // (createLocalWorktree below), laid out the same way.
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ExecFileSyncOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { statSync, readdirSync, existsSync } from 'node:fs'
-import { basename, join, sep } from 'node:path'
+import { statSync, readdirSync, existsSync, realpathSync, readFileSync } from 'node:fs'
+import { basename, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
-import { GIT_SAFE_ARGS, gitFilterOverrides, gitFilterSafeEnv } from './git-safe.ts'
+import { GIT_SAFE_ARGS, gitCommandOverrides, gitFilterSafeEnv } from './git-safe.ts'
 import { appendPrivate, stateDir } from './paths.ts'
+import { stripControl } from './text-utils.ts'
 import type { Project } from './types.ts'
 
 // A project row from GET /project carries `sandboxes`: the worktree directories opencode has made
@@ -162,10 +163,13 @@ export function logDispatchDebug(entry: Record<string, unknown>) {
 // a dubious-ownership refusal. git's last stderr line leads the message; status and the rest stay.
 const git = (dir: string, args: string[], run = execFileSync, configDirs = [dir]) => {
   try {
-    return run('git', [...GIT_SAFE_ARGS, ...configDirs.flatMap((d) => gitFilterOverrides(d, run)), '-C', dir, ...args], {
+    return run('git', [...GIT_SAFE_ARGS, ...configDirs.flatMap((d) => gitCommandOverrides(d, run)), '-C', dir, ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: gitFilterSafeEnv(),
+      // The default 1MB is about 13,000 lines of `ls-files -s`; past it every worktree of a large
+      // repository would read as unreadable and never be removed.
+      maxBuffer: 256 * 1024 * 1024,
     }).trim()
   } catch (e) {
     const said = String((e as { stderr?: unknown })?.stderr ?? '').trim().split('\n').pop()
@@ -177,7 +181,15 @@ const git = (dir: string, args: string[], run = execFileSync, configDirs = [dir]
 // A submodule is a repository of its own whose config fleetview never read, so its filters and
 // fsmonitor are not overridden. `status` is told never to enter one, and a worktree holding any is
 // never removed: neither here nor through opencode's DELETE, which forces.
-const hasSubmodules = (dir: string) => existsSync(join(dir, '.gitmodules'))
+// `.gitmodules` alone is not sufficient: `git add <dir>` where <dir> is a repository stages a
+// gitlink (mode 160000) without creating `.gitmodules`. Checking `ls-files -s` for 160000 entries
+// catches embedded repos the file-presence check misses.
+// Errors propagate: in worktreeSafety they fall into the 'could not read the worktree' catch;
+// in removeLocalWorktree they throw and keep the worktree. Both are fail-closed.
+const hasSubmodules = (dir: string, run = execFileSync) => {
+  if (existsSync(join(dir, '.gitmodules'))) return true
+  return git(dir, ['ls-files', '-s'], run).split('\n').some((line) => line.startsWith('160000 '))
+}
 
 // Worktrees for the process-backed CLIs, made locally because there is no server to ask. Same shape
 // as opencode's: <data>/fleetview/worktree/<repo>-<hash>/<name> on a branch `fleetview/<name>`, where
@@ -205,11 +217,34 @@ export function createLocalWorktree(repo: string, prompt: string, root = localWo
   // `includeIf "onbranch:fleetview/**"` or `"gitdir:**/worktrees/**"` applies only there, so a filter
   // list read from `repo` would miss a driver the checkout then runs. `--no-recurse-submodules`
   // because a hostile `submodule.recurse` would otherwise take reset into repositories never read.
-  // ponytail: a failed reset leaves the half-made worktree behind; the caller falls back, and the
-  // next dispatch steers around the taken name.
+  // A failed reset takes the half-made worktree and branch with it: both were made just above, so
+  // forcing loses nothing, and left behind they read as uncommitted deletions nobody can clean up.
   git(repo, ['worktree', 'add', '--no-checkout', '-b', `${LOCAL_BRANCH_PREFIX}${name}`, dir, 'HEAD'], run)
-  git(dir, ['reset', '--hard', '-q', '--no-recurse-submodules'], run, [repo, dir])
+  try {
+    git(dir, ['reset', '--hard', '-q', '--no-recurse-submodules'], run, [repo, dir])
+  } catch (e) {
+    try {
+      // Not `dir`'s config: a name refused there may be why the reset failed, and a forced remove
+      // runs nothing it defines.
+      git(repo, ['worktree', 'remove', '--force', dir], run)
+      git(repo, ['branch', '-D', `${LOCAL_BRANCH_PREFIX}${name}`], run)
+    } catch {} // the reset's failure is the one to report
+    throw e
+  }
   return dir
+}
+
+// The repository a local worktree was made from, for a membership that has to record it. Read off the
+// worktree's own `.git` pointer (`gitdir: <repo>/.git/worktrees/<name>`), not asked of git: ^o calls
+// this on the render thread. Undefined for anything that isn't one.
+export function localWorktreeRepo(dir: string) {
+  if (!isLocalWorktree(dir)) return undefined
+  try {
+    const pointer = /^gitdir: (.+)$/m.exec(readFileSync(join(dir, '.git'), 'utf8'))?.[1] ?? ''
+    return /^(.+)\/\.git\/worktrees\/[^/]+$/.exec(resolve(dir, pointer))?.[1]
+  } catch {
+    return undefined
+  }
 }
 
 // Callers check worktreeSafety first (or know the worktree is empty). Both steps still refuse on
@@ -218,7 +253,7 @@ export function createLocalWorktree(repo: string, prompt: string, root = localWo
 // session checked out by name is never touched. A branch -d refusal is not an error: the worktree
 // is gone and the branch, which createLocalWorktree steers around, still holds the commits.
 export function removeLocalWorktree(dir: string, repo: string, run = execFileSync) {
-  if (hasSubmodules(dir)) throw new Error(`${dir} contains submodules; fleetview leaves it for you to remove`)
+  if (hasSubmodules(dir, run)) throw new Error(`${dir} contains submodules; fleetview leaves it for you to remove`)
   const branch = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], run)
   git(repo, ['worktree', 'remove', dir], run, [repo, dir])
   if (branch.startsWith(LOCAL_BRANCH_PREFIX)) deleteMergedBranch(repo, branch, run)
@@ -230,6 +265,86 @@ export function deleteMergedBranch(repo: string, branch: string, run = execFileS
   try {
     git(repo, ['branch', '-d', branch], run)
   } catch {}
+}
+
+// opencode 2.x's server makes and removes the worktree but not its `opencode/` branch (#173, #224),
+// so fleetview does that half, on directories the server named, through git() like everything above.
+// The 10s cap is kept from when this lived in the HTTP client: a git hung on a server-named path
+// must not hang the dispatch waiting on it.
+export const cappedGit = (run: typeof execFileSync = execFileSync) =>
+  ((file: string, args: readonly string[], opts: ExecFileSyncOptions) => run(file, args, { ...opts, timeout: 10_000 })) as typeof execFileSync
+const serverGit = cappedGit()
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
+// #224: the `opencode/` branch a worktree of `repo` is on, read from the repository's own worktree
+// list so a branch is only ever named for a worktree that belongs to it. None on any failure.
+export function opencodeWorktreeBranch(repo: string, dir: string, run = serverGit) {
+  try {
+    const block = git(repo, ['worktree', 'list', '--porcelain'], run)
+      .split('\n\n')
+      .map((b) => b.split('\n'))
+      .find((lines) => lines[0]?.startsWith('worktree ') && real(lines[0].slice('worktree '.length)) === real(dir))
+    const ref = block?.find((l) => l.startsWith('branch refs/heads/opencode/'))
+    return ref?.slice('branch refs/heads/'.length)
+  } catch {
+    return undefined
+  }
+}
+
+// Whether the server-named `dir` is a linked worktree root of `repo`, not that repository's own
+// checkout. Checked before anything writes to it; throws when git cannot say.
+export function isNewWorktreeOf(dir: string, repo: string, run = serverGit) {
+  const top = (d: string) => realpathSync(git(d, ['rev-parse', '--show-toplevel'], run))
+  // Resolved here rather than with --path-format=absolute, which needs git 2.31.
+  const common = (d: string) => realpathSync(resolve(d, git(d, ['rev-parse', '--git-common-dir'], run)))
+  try {
+    return top(dir) === realpathSync(dir) && top(dir) !== top(repo) && common(dir) === common(repo)
+  } catch (e) {
+    throw new Error(`cannot validate worktree (${e instanceof Error ? e.message : String(e)}): ${dir}`, { cause: e })
+  }
+}
+
+// 2.x leaves a new worktree on a detached HEAD, so the `opencode/<name>` branch 1.x made is made here.
+// A branch of that name left by an earlier worktree is stepped around, never reset. Plumbing only,
+// touching neither the working tree nor the index, so no repository-controlled filter or submodule
+// recursion runs. On failure the branch is undone, then `removeWorktree` runs, and whatever could not
+// be undone is named in the rethrown error rather than dropped.
+export async function putOnOpencodeBranch(dir: string, removeWorktree: () => Promise<unknown>, run = serverGit) {
+  // Already on a branch (a server that makes it, as 1.x did): leave it there. Exit 1 is detached.
+  try {
+    git(dir, ['symbolic-ref', '-q', 'HEAD'], run)
+    return
+  } catch {}
+  const base = `opencode/${basename(dir)}`
+  let branch = base
+  let made = false
+  try {
+    const taken = new Set(git(dir, ['branch', '--list', `${base}*`, '--format=%(refname:short)'], run).split('\n'))
+    for (let n = 2; taken.has(branch); n++) branch = `${base}-${n}`
+    // The empty old value makes update-ref fail rather than move a branch that appeared meanwhile.
+    git(dir, ['update-ref', `refs/heads/${branch}`, 'HEAD', ''], run)
+    made = true
+    git(dir, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`], run)
+  } catch (e) {
+    const left: string[] = []
+    if (made) {
+      try {
+        git(dir, ['update-ref', '-d', `refs/heads/${branch}`], run)
+      } catch {
+        left.push(`branch ${branch}`)
+      }
+    }
+    await removeWorktree().catch(() => left.push(`worktree ${dir}`))
+    if (left.length && e instanceof Error) e.message += `; left behind: ${left.join(', ')}`
+    throw e
+  }
 }
 
 // What `^x^x` and `fleetview rm` are allowed to destroy. Agent view: "neither removes a worktree with
@@ -244,8 +359,8 @@ export function deleteMergedBranch(repo: string, branch: string, run = execFileS
 // repository — measuring against the parent instead asks the question that actually matters, which
 // is whether deleting this branch would lose work that exists nowhere else.
 export function worktreeSafety(dir: string, parentDir: string | null | undefined, run = execFileSync) {
-  if (hasSubmodules(dir)) return { removable: false, dirty: false, unpushed: true, reason: 'contains submodules' }
   try {
+    if (hasSubmodules(dir, run)) return { removable: false, dirty: false, unpushed: true, reason: 'contains submodules' }
     const dirty = git(dir, ['status', '--porcelain', '--ignore-submodules=all'], run).length > 0
     let base
     try {
@@ -258,7 +373,7 @@ export function worktreeSafety(dir: string, parentDir: string | null | undefined
     // `HEAD..HEAD` = 0 commits ahead — a confident "safe to delete" for a branch whose commits exist
     // nowhere else. It is a sentinel, not a branch, and branchOf (pull-requests.ts) refuses it too.
     if (!base || base === 'HEAD') return { removable: false, dirty, unpushed: true, reason: 'no branch to compare against' }
-    const ahead = Number(git(dir, ['rev-list', '--count', `${base}..HEAD`], run))
+    const ahead = Number(git(dir, ['rev-list', '--count', '--end-of-options', `${base}..HEAD`], run))
     const unpushed = Number.isNaN(ahead) ? true : ahead > 0
     // Non-numeric output means the count is unknown, so say that rather than "NaN unpushed commits".
     const commits = !unpushed ? null : Number.isNaN(ahead) ? 'could not count unpushed commits' : `${ahead} unpushed commit${ahead === 1 ? '' : 's'}`
@@ -270,6 +385,57 @@ export function worktreeSafety(dir: string, parentDir: string | null | undefined
     // gone, git is missing, the repository is broken — resolves to "leave it alone".
     return { removable: false, dirty: false, unpushed: true, reason: 'could not read the worktree' }
   }
+}
+
+// The one decision to take a deleted session's worktree with it (#262), shared by the TUI's ^x^x
+// (use-stop-delete) and both `fleetview rm` paths (commands.ts). Each caller still counts the
+// siblings itself, from its own source (store rows, roster members, a server listing), because
+// that is what differs per surface; what to do with the count is decided here, in this order:
+// another session still in it keeps it, worktreeSafety refusing keeps it, then the removal runs.
+// A worktree fleetview made itself (isLocal: claude/copilot) has no server record, so git removes
+// it here; anything else goes through the injected server removal, and with none the worktree is
+// kept. A removal that throws keeps it too, with git's or the server's message as the reason.
+// Callers own the wording: `why` says which case it was, `reason` is the text `rm` prints.
+export type WorktreeRemoval =
+  | { removed: true }
+  | { removed: false; why: 'siblings' | 'unsafe' | 'unsupported' | 'failed'; reason: string }
+
+// Generic over the repository's type only so a caller's safety check typed for a known `string`
+// repository (`fleetview rm`) fits without widening it.
+export async function removeSessionWorktree<Repo extends string | null | undefined>({
+  dir,
+  repo,
+  siblings,
+  remove,
+  safety = worktreeSafety,
+  isLocal = isLocalWorktree,
+  removeLocal = removeLocalWorktree,
+}: {
+  dir: string
+  repo: Repo
+  siblings: number
+  remove?: (dir: string, repo?: string) => unknown
+  safety?: (dir: string, parentDir: Repo) => { removable: boolean; reason?: string | null }
+  isLocal?: (dir: string) => boolean
+  removeLocal?: (dir: string, repo: string) => void
+}): Promise<WorktreeRemoval> {
+  if (siblings > 0) return { removed: false, why: 'siblings', reason: `${siblings} other session${siblings === 1 ? '' : 's'} still use${siblings === 1 ? 's' : ''} it` }
+  // #112.4: this safety read is the last synchronous thing before the removal — callers await the
+  // session delete first, and nothing async runs between here and the removal — so a commit an
+  // agent lands after the session is stopped is measured, not destroyed. The one window the client
+  // can't close is the round-trip inside a server removal itself; the server does the actual `git
+  // worktree remove`, so a commit that lands during that call is the server's race, not this one's.
+  const checked = safety(dir, repo)
+  if (!checked.removable) return { removed: false, why: 'unsafe', reason: checked.reason ?? 'not safe to remove' }
+  const localRepo = typeof repo === 'string' && repo !== '' && isLocal(dir) ? repo : null
+  if (localRepo === null && !remove) return { removed: false, why: 'unsupported', reason: 'this server cannot remove worktrees' }
+  try {
+    if (localRepo !== null) removeLocal(dir, localRepo)
+    else await remove?.(dir, repo ?? undefined)
+  } catch (e) {
+    return { removed: false, why: 'failed', reason: `removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}` }
+  }
+  return { removed: true }
 }
 
 // #113.4: the last manual step of dispatch → isolate → complete. The guide ends with "merging back

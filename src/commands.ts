@@ -8,22 +8,25 @@ import { resolve } from 'node:path'
 import { OpencodeClient } from './backends/opencode/client.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
-import { loadServer, childEnv } from './registry.ts'
+import { loadServer } from './registry.ts'
+import { withFileLock } from './paths.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
 import { loadSeen, saveSeen, defaultSeenFile } from './seen-store.ts'
-import { loadRoster, saveRoster, withRosterLock, defaultRosterFile } from './roster-store.ts'
-import { createStore, memberTitle, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
+import { loadRoster, saveRoster, commitRosterOps, defaultRosterFile } from './roster-store.ts'
+import { createStore, memberTitle, permissionLabel, messageBody, errorLabel, isAbortError, abortStopped, isRunningStatus } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
 import { connectEvents } from './backends/opencode/event-mux.ts'
 import { summarise } from './ui/header.ts'
-import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, removeLocalWorktree } from './worktree.ts'
+import { severalQuestions } from './ui/peek.ts'
+import { sandboxParents, displayProject, worktreeSafety, allProjectDirectories, isLocalWorktree, localWorktreeRepo, removeLocalWorktree, removeSessionWorktree } from './worktree.ts'
 import { sessionJson, filterForList, underCwd, formatRow, parseModel, sessionIdProblem } from './cli-args.ts'
-import { stripControl } from './text-utils.ts'
-import { applyProcessListing, seedPending, streamProcessBackend } from './seeding.ts'
+import { CONTROL, stripControl, oneLine } from './text-utils.ts'
+import { applyProcessListing, seedDirectory, streamProcessBackend } from './seeding.ts'
 import type { ParsedArgs } from './cli-args.ts'
-import { isListedSession, isRecord } from './types.ts'
-import { SESSION_ID_RE } from './backends/session-id.ts'
-import type { Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
+import { httpStatus, isListedSession, isRecord } from './types.ts'
+import { endRun } from './backends/ps.ts'
+import { SESSION_ID_RE, assertSessionId } from './backends/session-id.ts'
+import type { AttachSpec, Backend, ListedSession, ProcessBackend, Project, ServerRef } from './types.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { RosterSession as RosterMember } from './roster-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
@@ -59,6 +62,9 @@ type RunBgDeps = {
 export type Backends = Record<string, ProcessBackend>
 
 const newClient = (url: string) => new OpencodeClient(url)
+const setProcessExitCode = (code: number) => {
+  process.exitCode = code
+}
 
 type ListSessionsDeps = {
   createClient?(url: string): RosterClient
@@ -73,27 +79,15 @@ type ListSessionsDeps = {
   setExitCode?(code: number): void
 }
 
-type RunAddDeps = {
-  ensureServer: EnsureServer
-  serverFile: string
-  createClient?(url: string): Pick<RosterClient, 'listProjects' | 'listSessions'>
-  rosterFile?: string
+type RunAddDeps = SessionCommandDeps<Pick<RosterClient, 'listProjects' | 'listSessions'>> & {
   loadRosterImpl?(file: string): { sessions: RosterMember[] }
   saveRosterImpl?(file: string, roster: { sessions: RosterMember[] }): unknown
   now?(): number
-  log?(message: string): void
-  error?(message: string): void
-  setExitCode?(code: number): void
 }
 
-type RunAnswerDeps = {
-  ensureServer: EnsureServer
-  serverFile: string
-  createClient?(url: string): Pick<RosterClient, 'listProjects' | 'listSessions' | 'listPermissions' | 'listQuestions' | 'respondPermission' | 'respondQuestion' | 'promptAsync'>
-  log?(message: string): void
-  error?(message: string): void
-  setExitCode?(code: number): void
-}
+type RunAnswerDeps = SessionCommandDeps<
+  Pick<RosterClient, 'listProjects' | 'listSessions' | 'listPermissions' | 'listQuestions' | 'respondPermission' | 'respondQuestion' | 'promptAsync'>
+>
 
 type RunRmDeps = {
   ensureServer: EnsureServer
@@ -109,14 +103,9 @@ type RunRmDeps = {
   setExitCode?(code: number): void
 }
 
-type RunWatchDeps = {
-  ensureServer: EnsureServer
-  serverFile: string
-  createClient?(url: string): Pick<RosterClient, 'listProjects' | 'listSessions' | 'sessionStatus'>
+type RunWatchDeps = SessionCommandDeps<Pick<RosterClient, 'listProjects' | 'listSessions' | 'sessionStatus'>> & {
   connect?: typeof connectEvents
-  log?(message: string): void
-  error?(message: string): void
-  setExitCode?(code: number): void
+  write?(text: string): void
 }
 
 type RunStatusDeps = {
@@ -146,7 +135,7 @@ export async function runBg(
     createClient = newClient,
     realpath = realpathSync,
     // Evaluated only when omitted, which keeps the config-dir read as lazy as it was inline — tests
-    // (and anything with ROOST_CONFIG_DIR set after import) must not be bound to a path resolved at
+    // (and anything with FLEETVIEW_CONFIG_DIR set after import) must not be bound to a path resolved at
     // module load.
     rosterFile = defaultRosterFile(),
     loadRosterImpl = loadRoster,
@@ -154,9 +143,7 @@ export async function runBg(
     now = Date.now,
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: RunBgDeps,
 ) {
   // Dispatch without opening the roster — agent view's `claude --bg`. Runs in the current
@@ -191,20 +178,44 @@ export async function runBg(
     }
   }
   const session = await client.createSession({ agent: args.agent, model }, dir)
-  if (args.name) await client.renameSession(session.id, args.name, dir)
-  if (args.exec) await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build')
-  else await client.promptAsync(session.id, args.prompt ?? '', dir)
-  // #106: locked, because a running TUI persisting a pin or a TTL clean at this moment reads the
-  // pre-append file and renames its own merge over ours — the dispatched session keeps running
-  // server-side but leaves the roster for good. Same lock makePersistRoster takes.
-  withRosterLock(rosterFile, () => {
-    const roster = loadRosterImpl(rosterFile)
-    // Same membership shape App writes: shell flag drives the job auto-clean, prompt feeds the
-    // any-URL filter.
-    roster.sessions.push({ worktree: dir, id: session.id, addedAt: now(), ...(args.exec ? { shell: true } : {}), prompt: (args.prompt ?? '').slice(0, 2000) })
-    saveRosterImpl(rosterFile, roster)
-  })
+  // The server picks this id, and it is printed raw and stored in roster.json: same shape as every
+  // id that comes back from a listing.
+  try {
+    assertSessionId(session.id)
+  } catch (e) {
+    throw new Error(`${(e as Error).message} (the session was created on the server and is not on the roster)`)
+  }
+  // #106: one locked add op, the same write path a running TUI's persist takes — so a pin or a TTL
+  // clean there at this moment can neither drop this append nor be clobbered by it.
+  // Same membership shape App writes: shell flag drives the job auto-clean, prompt feeds the
+  // any-URL filter.
+  const member = { worktree: dir, id: session.id, addedAt: now(), ...(args.exec ? { shell: true } : {}), prompt: (args.prompt ?? '').slice(0, 2000) }
+  commitRosterOps(rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
   log(`${session.id}  ${args.exec ? '!' : ''}${(args.prompt ?? '').slice(0, 60)}`)
+  // Only now: the session exists whatever these do, and a shell job can run for as long as it likes.
+  const reason = (e: unknown) => stripControl(e instanceof Error ? e.message : String(e))
+  // A title is not worth losing the work over.
+  if (args.name) await client.renameSession(session.id, args.name, dir).catch((e: unknown) => error(`couldn't name ${session.id}, carrying on without: ${reason(e)}`))
+  const unsent = (e: unknown): never => {
+    const what = args.exec ? 'command' : 'prompt'
+    // Only an HTTP status is the server saying no; after a timeout or a dropped connection it may have the work.
+    const refused = httpStatus(e) !== undefined
+    throw new Error(`${session.id} was created and is on the roster, but ${refused ? `its ${what} was not accepted` : `sending its ${what} failed, and the server may have received it`}: ${reason(e)}`)
+  }
+  if (!args.exec) return void (await client.promptAsync(session.id, args.prompt ?? '', dir).catch(unsent))
+  const { running, unanswered } = await client.runShell(session.id, args.prompt ?? '', dir, args.agent ?? 'build').catch(unsent)
+  if (unanswered) error(`opencode hasn't answered for ${session.id} after 10s, so the command is assumed to be running`)
+  if (!running) return
+  // #339: opencode 1.x kills the command when this process's connection closes, so exiting now would.
+  error(`${session.id} is still running, and opencode 1.x stops it if this command exits; waiting for it to finish`)
+  const hold = setInterval(() => {}, 60_000) // the request's own socket doesn't keep the process alive
+  try {
+    await running
+  } catch (e) {
+    throw new Error(`the shell job on ${session.id} failed after it started: ${reason(e)}`)
+  } finally {
+    clearInterval(hold)
+  }
 }
 
 // Every session across every project whose id matches — exactly, or by prefix, because ids are long
@@ -213,8 +224,6 @@ export async function runBg(
 // deleted) an arbitrary one of the matches. Exported for tests.
 // Takes only the one method it calls, in method syntax, for the same reason RosterClient does: the
 // tests hand over a two-line fake and the real client satisfies it unchanged.
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/
-
 export async function matchSessions(
   client: { listSessions(directory: string): Promise<unknown> },
   projects: { worktree: string }[],
@@ -241,48 +250,6 @@ export async function matchSessions(
   return exact.length === 1 ? exact : matches
 }
 
-// The injectable half of `withSession` below: same resolve-server-then-find-the-session steps and
-// the same messages, but reporting through the caller's log/error/setExitCode so `add`, `answer`
-// and `watch` can be driven end to end in a test without a server. Returns null once it has said
-// why, so every caller is a single `if (!found) return`.
-async function resolveSession(
-  id: string | undefined,
-  ensureServer: EnsureServer,
-  serverFile: string,
-  createClient: (url: string) => Pick<RosterClient, 'listProjects' | 'listSessions'>,
-  error: (message: string) => void,
-  setExitCode: (code: number) => void,
-  rosterFile = defaultRosterFile(),
-) {
-  const problem = sessionIdProblem(id)
-  if (problem) {
-    error(`fleetview: ${problem}`)
-    setExitCode(1)
-    return null
-  }
-  const r = await ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER)
-  if (!r.ok) {
-    error(r.reason ?? 'opencode server unreachable')
-    setExitCode(1)
-    return null
-  }
-  const client = createClient(`http://${r.server.host}:${r.server.port}`)
-  const projects = await opencodeDirectories(client, rosterMembers(() => loadRoster(rosterFile)))
-  const matches = await matchSessions(client, projects, id!)
-  if (matches.length === 0) {
-    error(`no session matching ${id}`)
-    setExitCode(1)
-    return null
-  }
-  if (matches.length > 1) {
-    error([`${id} matches ${matches.length} sessions — use more of the id:`, ...matches.map((m) => stripControl(`  ${m.session.id}  ${m.worktree}`))].join('\n'))
-    setExitCode(1)
-    return null
-  }
-  const { session, worktree } = matches[0]
-  return { client, server: r.server, session, worktree, repo: displayProject(sandboxParents(projects), worktree) }
-}
-
 // `fleetview rm <id>`: delete the session, drop it from the roster, and clean up its worktree when
 // nothing in it would be lost.
 export async function runRm(
@@ -298,9 +265,7 @@ export async function runRm(
     backends = {},
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: RunRmDeps,
 ) {
   const found = await findSession(args.id, { ensureServer, serverFile, createClient, backends, rosterFile, error, setExitCode })
@@ -311,11 +276,7 @@ export async function runRm(
   // here are swallowed — the delete already succeeded.
   const prune = () => {
     try {
-      withRosterLock(rosterFile, () => {
-        const roster = loadRoster(rosterFile)
-        const kept = roster.sessions.filter((m) => !(m.worktree === found.worktree && m.id === found.id))
-        if (kept.length !== roster.sessions.length) saveRoster(rosterFile, { ...roster, sessions: kept })
-      })
+      commitRosterOps(rosterFile, [{ op: 'remove', worktree: found.worktree, id: found.id }])
     } catch {}
   }
   if (!found.opencode) {
@@ -327,6 +288,14 @@ export async function runRm(
     // forgetOnly path, the row is forgotten (the CLI's transcript stays) and the worktree goes with it
     // under the same guards — another member still in it, or uncommitted/unpushed work, keeps it.
     if (!adapter.capabilities.delete && isLocalWorktreeImpl(found.worktree)) {
+      // Before the prune: the roster entry is what leads `fleetview stop` to this directory.
+      try {
+        if (await endRun(adapter, found.id, found.worktree)) log(`stopped ${found.id}`)
+      } catch (e) {
+        error(`kept ${found.id} and its worktree: ${stripControl(e instanceof Error ? e.message : String(e))}`)
+        setExitCode(1)
+        return
+      }
       const members = (() => {
         try {
           return loadRoster(rosterFile).sessions
@@ -337,16 +306,17 @@ export async function runRm(
       const repo = members.find((m) => m.worktree === found.worktree && m.id === found.id)?.repo
       prune()
       const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${found.worktree}`)
-      if (typeof repo !== 'string') return kept('its repository is not recorded')
+      if (typeof repo !== 'string' || repo === '') return kept('its repository is not recorded')
       const others = members.filter((m) => m.worktree === found.worktree && m.id !== found.id).length
-      if (others > 0) return kept(`${others} other session${others === 1 ? '' : 's'} still use${others === 1 ? 's' : ''} it`)
-      const safety = worktreeSafetyImpl(found.worktree, repo)
-      if (!safety.removable) return kept(safety.reason ?? 'not safe to remove')
-      try {
-        removeLocalWorktreeImpl(found.worktree, repo)
-      } catch (e) {
-        return kept(`removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}`)
-      }
+      const result = await removeSessionWorktree({
+        dir: found.worktree,
+        repo,
+        siblings: others,
+        safety: worktreeSafetyImpl,
+        isLocal: isLocalWorktreeImpl,
+        removeLocal: removeLocalWorktreeImpl,
+      })
+      if (!result.removed) return kept(result.reason)
       log(`removed ${found.id} and its worktree`)
       return
     }
@@ -361,68 +331,59 @@ export async function runRm(
     return
   }
   const { client } = found.opencode
-  await client.deleteSession(found.id, found.worktree)
+  await client.deleteSession(found.id, found.worktree).catch((e: unknown) => {
+    if (httpStatus(e) !== 404) throw e // 404: already gone, which is what was asked for
+  })
   prune()
   // "`claude rm <id>` keeps the worktree if it has uncommitted changes" — and fleetview keeps it for
   // commits that exist nowhere else too (worktreeSafety). Reported either way, because a worktree
   // left behind is something the user should know about.
   if (found.worktree !== found.repo) {
     const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${found.worktree}`)
-    // The TUI's guard (app.ts removeWorktreeFor): only the last session in a worktree takes it with
+    // The TUI's guard (use-stop-delete.ts removeWorktreeFor, both via removeSessionWorktree): only the last session in a worktree takes it with
     // it — a /fork sibling still runs there. Counted excluding the deleted id rather than trusting
     // the server to have dropped it already; a listing that fails is not proof of "nobody left".
     const listed = await client.listSessions(found.worktree).catch(() => null)
     if (!Array.isArray(listed)) return kept('could not list its sessions')
     const others = listed.filter((s) => isListedSession(s) && s.id !== found.id).length
-    if (others > 0) return kept(`${others} other session${others === 1 ? '' : 's'} still use${others === 1 ? 's' : ''} it`)
-    const safety = worktreeSafetyImpl(found.worktree, found.repo)
-    if (!safety.removable) return kept(safety.reason ?? 'not safe to remove')
-    if (!client.removeWorktree) return kept('this server cannot remove worktrees')
-    try {
-      await client.removeWorktree(found.worktree, found.repo)
-    } catch (e) {
-      return kept(`removal failed: ${stripControl(e instanceof Error ? e.message : String(e))}`)
-    }
+    // An opencode worktree is the server's to remove, wherever it lives: never the local git path.
+    const result = await removeSessionWorktree({
+      dir: found.worktree,
+      repo: found.repo,
+      siblings: others,
+      remove: client.removeWorktree?.bind(client),
+      safety: worktreeSafetyImpl,
+      isLocal: () => false,
+    })
+    if (!result.removed) return kept(result.reason)
     log(`removed ${found.id} and its worktree`)
     return
   }
   log(`removed ${found.id}`)
 }
 
-// `fleetview add <id>`: adopt an existing opencode session into the roster without opening the TUI.
-// Counterpart to the ^a key in browse view — scripted roster setup, tmux bindings, or a
+// `fleetview add <id>`: adopt an existing session, of any backend, into the roster without opening
+// the TUI. Counterpart to the ^o key in browse view — scripted roster setup, tmux bindings, or a
 // one-keypress "background this session" flow from inside opencode.
-export async function runAdd(
-  args: ParsedArgs,
-  {
-    ensureServer,
-    serverFile,
-    createClient = newClient,
-    rosterFile = defaultRosterFile(),
-    loadRosterImpl = loadRoster,
-    saveRosterImpl = saveRoster,
-    now = Date.now,
-    log = console.log,
-    error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
-  }: RunAddDeps,
-) {
-  const found = await resolveSession(args.id, ensureServer, serverFile, createClient, error, setExitCode, rosterFile)
+export async function runAdd(args: ParsedArgs, deps: RunAddDeps) {
+  const { loadRosterImpl = loadRoster, saveRosterImpl = saveRoster, now = Date.now } = deps
+  const d = withDefaults(deps)
+  const found = await findSession(args.id, { ...d, cwd: args.cwd })
   if (!found) return
-  const { session, worktree } = found
-  // #106: the already-on-the-roster check and the append are one read-modify-write, so they hold
-  // the lock together — checking outside it would let two `add`s of the same id both see "absent"
-  // and write the member twice.
-  const added = withRosterLock(rosterFile, () => {
-    const roster = loadRosterImpl(rosterFile)
-    if (roster.sessions.some((s) => s.worktree === worktree && s.id === session.id)) return false
-    roster.sessions.push({ worktree, id: session.id, addedAt: now() })
-    saveRosterImpl(rosterFile, roster)
-    return true
-  })
-  log(added ? `added ${session.id}` : `${session.id} is already on the roster`)
+  // #106: the already-on-the-roster check and the append are one locked add op — an add of a member
+  // already present changes nothing and writes nothing, so two `add`s of the same id make one row.
+  // The backend is recorded the way App records it: only when it is not opencode. So is `repo`, for a
+  // worktree fleetview made: opencode never lists it, so only the membership names its repository.
+  const repo = found.opencode ? undefined : localWorktreeRepo(found.worktree)
+  const member = { worktree: found.worktree, id: found.id, addedAt: now(), ...(found.backend === DEFAULT_BACKEND ? {} : { backend: found.backend }), ...(repo ? { repo } : {}) }
+  const added = commitRosterOps(d.rosterFile, [{ op: 'add', member }], { load: loadRosterImpl, save: saveRosterImpl })
+  d.log(added ? `added ${found.id}` : `${found.id} is already on the roster`)
+}
+
+// answer and watch speak opencode's API; a claude/copilot session found by id is refused by name.
+const opencodeOnly = (found: { backend: string; id: string }, what: string, d: { error: Say; setExitCode: (code: number) => void }) => {
+  d.error(`${found.backend} sessions can't be ${what} from the shell; fleetview attach ${found.id} to reach it`)
+  d.setExitCode(1)
 }
 
 // `fleetview answer <id> <y|a|d|N|text>`: the peek panel's one-keypress answering, from the shell.
@@ -431,23 +392,20 @@ export async function runAdd(
 // the same three replies peek sends: y/a/d answer the oldest pending permission the way the peek
 // keys do, a digit picks an option of the oldest pending question, and anything else is sent as a
 // follow-up prompt, which is what typing in peek's reply input does.
-export async function runAnswer(
-  args: ParsedArgs,
-  {
-    ensureServer,
-    serverFile,
-    createClient = newClient,
-    log = console.log,
-    error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
-  }: RunAnswerDeps,
-) {
-  const found = await resolveSession(args.id, ensureServer, serverFile, createClient, error, setExitCode)
+export async function runAnswer(args: ParsedArgs, deps: RunAnswerDeps) {
+  const d = withDefaults(deps)
+  const { log, error, setExitCode } = d
+  const found = await findSession(args.id, { ...d, cwd: args.cwd })
   if (!found) return
-  const { session, worktree } = found
-  const client = found.client as ReturnType<NonNullable<RunAnswerDeps['createClient']>>
+  if (!found.opencode) return opencodeOnly(found, 'answered', d)
+  const { client } = found.opencode
+  // Answers go through the session's adapter (#322), the route peek takes; the pending lists below
+  // are still opencode's GETs, which is why a session without a connection was refused above.
+  // Cast: the deps narrow the client to what this command reads, and the adapter only forwards the
+  // respond calls to it.
+  const backend = adapterFor(found as Parameters<typeof adapterFor>[0], d.backends)
+  const session = { id: found.id }
+  const { worktree } = found
   const reply = args.reply!
   // Both lists, always: which one answers depends on the reply word, and a `y` typed at a session
   // whose pending request is a question should say so rather than silently prompting the model
@@ -480,21 +438,41 @@ export async function runAnswer(
     return
   }
 
+  if (args.request !== undefined && !isPermissionReply) {
+    error('--request only applies to a permission reply: y, a or d')
+    setExitCode(1)
+    return
+  }
+
   if (isPermissionReply) {
     if (!permission) {
       error(question ? `${session.id} is waiting on a question, not a permission — answer it with an option number` : `nothing is waiting on ${session.id}`)
       setExitCode(1)
       return
     }
+    // One line: a multi-line command would otherwise read as several outputs (`⏎` marks the breaks).
+    const label = oneLine(permissionLabel(permission))
+    // #253: the oldest request is answered, and it can change between the notification and this
+    // call. A caller that names the request it read gets a refusal instead of approving another.
+    if (args.request !== undefined && permission.id !== args.request) {
+      error(`${stripControl(args.request)} is not the oldest pending permission on ${session.id}; nothing was answered. Oldest is ${stripControl(permission.id)}: ${label}`)
+      setExitCode(1)
+      return
+    }
     const decision = reply === 'y' ? 'once' : reply === 'a' ? 'always' : 'reject'
     try {
-      await client.respondPermission(permission.id, decision, worktree)
+      if (!backend.respondPermission) throw new Error(`${backend.name} has no way to take an answer`)
+      await backend.respondPermission(permission.id, decision, worktree)
     } catch (e) {
       error(`couldn't answer permission on ${session.id}: ${stripControl(e instanceof Error ? e.message : String(e))}`)
       setExitCode(1)
       return
     }
-    log(`${decision} — ${session.id}`)
+    // Say what was answered, and for `always` what it saves, so the reply is tied to the request.
+    // Array.isArray: the wire field is unchecked, and throwing here would hide a reply already sent.
+    const saved = Array.isArray(permission.always) ? permission.always.map(String) : []
+    const scope = decision === 'always' && saved.length ? ` (saves ${oneLine(saved.join(', '))})` : ''
+    log(`${decision} — ${session.id} ${stripControl(permission.id)}: ${label}${scope}`)
     return
   }
 
@@ -503,6 +481,13 @@ export async function runAnswer(
   if (isOptionPick) {
     if (!question) {
       error(permission ? `${session.id} is waiting on a permission, not a question — answer it with y/a/d` : `nothing is waiting on ${session.id}`)
+      setExitCode(1)
+      return
+    }
+    // The reply carries one answer per question, so a single number would leave the others blank.
+    const several = severalQuestions(question)
+    if (several) {
+      error(`${session.id} ${several}; fleetview attach ${session.id} to answer them`)
       setExitCode(1)
       return
     }
@@ -515,7 +500,8 @@ export async function runAnswer(
     }
     try {
       // One answer array per question, each holding the chosen labels — a single choice is [[label]].
-      await client.respondQuestion(question.id, [[option.label]], worktree)
+      if (!backend.respondQuestion) throw new Error(`${backend.name} has no way to take an answer`)
+      await backend.respondQuestion(question.id, [[option.label]], worktree)
     } catch (e) {
       error(`couldn't answer question on ${session.id}: ${stripControl(e instanceof Error ? e.message : String(e))}`)
       setExitCode(1)
@@ -535,6 +521,12 @@ export async function runAnswer(
   log(`sent to ${session.id}`)
 }
 
+// console.log swallows a broken pipe (`fleetview watch … | head -1`); a raw write would crash on it.
+const writeStdout = (text: string) => {
+  if (!process.stdout.listenerCount('error')) process.stdout.on('error', () => {})
+  process.stdout.write(text)
+}
+
 // `fleetview watch <id>`: tail -f for one session. `logs` is a snapshot and `attach` takes the whole
 // terminal; this is the middle ground a split pane or a script wants — new output on stdout as it
 // arrives, and an exit when the session goes idle.
@@ -542,25 +534,40 @@ export async function runAnswer(
 // Deltas, not whole parts: opencode re-sends a growing text part on every token, so printing each
 // `message.part.updated` verbatim would reprint the message from the top on every frame. What has
 // already been written per part is remembered and only the tail goes out.
-export async function runWatch(
-  args: ParsedArgs,
-  {
-    ensureServer,
-    serverFile,
-    createClient = newClient,
-    connect = connectEvents,
-    log = console.log,
-    error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
-  }: RunWatchDeps,
-) {
-  const found = await resolveSession(args.id, ensureServer, serverFile, createClient, error, setExitCode)
+export async function runWatch(args: ParsedArgs, deps: RunWatchDeps) {
+  const { connect = connectEvents, write = writeStdout } = deps
+  const d = withDefaults(deps)
+  const { error, setExitCode } = d
+  const found = await findSession(args.id, { ...d, cwd: args.cwd })
   if (!found) return
-  const { session, worktree, server } = found
-  const client = found.client as ReturnType<NonNullable<RunWatchDeps['createClient']>>
-  const printed = new Map<string, number>()
+  if (!found.opencode) return opencodeOnly(found, 'watched', d)
+  const { client, server } = found.opencode
+  const session = { id: found.id }
+  const { worktree } = found
+  const printed = new Map<string, string>()
+  // Deltas go out as they come, so the line is ended only where the text itself stops: at another
+  // part, before a message on stderr, and at the end.
+  let lastPart: string | undefined
+  let midLine = false
+  const endLine = () => {
+    if (midLine) write('\n')
+    midLine = false
+  }
+  const print = (key: string, text: string) => {
+    const before = printed.get(key) ?? ''
+    // Nothing new: the full part 1.x sends after its deltas, or that part with its end trimmed.
+    if (printed.has(key) && before.startsWith(text)) return
+    printed.set(key, text)
+    // Text that doesn't continue what was printed is a different part reusing the key, not a rewind:
+    // print it whole rather than slicing into the middle of it.
+    const continues = text.startsWith(before)
+    const fresh = continues ? text.slice(before.length) : text
+    if (!fresh) return
+    if (key !== lastPart || !continues) endLine()
+    lastPart = key
+    write(fresh)
+    midLine = !fresh.endsWith('\n')
+  }
   // #179: opencode 1.x streams the user's own prompt as a text part too (the store's M7 check exists
   // for the same reason). A deny-list of known user messages rather than an allow-list of assistant
   // ones: a watch started mid-turn never saw the assistant's message.updated, and must still print.
@@ -583,21 +590,23 @@ export async function runWatch(
             const part = event.properties.part
             if (typeof part?.messageID === 'string' && userMessages.has(part.messageID)) return
             // #174: 'reasoning' parts carry `.text` too; only 'text' parts are the reply (as in logs/peek).
-            const text = part?.type === 'text' && typeof part.text === 'string' ? stripControl(part.text) : ''
-            if (!text) return
+            if (part?.type !== 'text' || typeof part.text !== 'string') return
             // messageID rather than the part's own id: parts arrive keyed either way across
             // opencode versions, and a message id is the one field the Part type promises.
-            const key = typeof part?.id === 'string' ? part.id : (part?.messageID ?? 'part')
-            const already = printed.get(key) ?? 0
-            // A shorter text than last time is a different part reusing the key, not a rewind:
-            // print it whole rather than slicing into the middle of it.
-            const fresh = text.length >= already ? text.slice(already) : text
-            printed.set(key, text.length)
-            if (fresh.trim()) log(fresh)
+            print(typeof part.id === 'string' ? part.id : (part.messageID ?? 'part'), stripControl(part.text))
+            return
+          }
+          // opencode 1.x announces a part empty, streams it as deltas and sends it whole at the end.
+          // Reasoning streams the same way, so only parts already seen as text count.
+          if (event.type === 'message.part.delta' && event.properties.sessionID === session.id) {
+            const { partID, field, delta } = event.properties
+            const before = printed.get(partID)
+            if (field === 'text' && before !== undefined && typeof delta === 'string') print(partID, before + stripControl(delta))
             return
           }
           if (event.type === 'session.error' && event.properties.sessionID === session.id) {
             const failure = errorLabel(event.properties.error)
+            endLine()
             error(failure ? `error: ${failure}` : `${session.id} reported an error with no detail`)
             // #21: a stop the user asked for is not a failed turn.
             if (!isAbortError(event.properties.error)) turnFailed = true
@@ -611,14 +620,17 @@ export async function runWatch(
         // idle frame, so ask once the stream is up: absent from the status map or idle means there
         // is no output coming, which is the honest answer. Asked after connecting, not before, so a
         // turn ending in between is caught by one side or the other. An unreadable status map
-        // proves nothing, so the watch keeps waiting on the stream.
+        // proves nothing, so the watch keeps waiting on the stream — and says so, because a session
+        // that is in fact idle sends nothing more and the command would otherwise sit there mute.
         onOnline: () => {
-          void client.sessionStatus(worktree).then(
-            (statuses) => {
-              if (statuses && typeof statuses === 'object' && (statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')
-            },
-            () => {},
-          )
+          const unread = () => {
+            endLine()
+            error(`couldn't read ${session.id}'s status; waiting on its stream`)
+          }
+          void client.sessionStatus(worktree).then((statuses) => {
+            if (!statuses || typeof statuses !== 'object') return unread()
+            if ((statuses[session.id] ?? { type: 'idle' }).type === 'idle') done('idle')
+          }, unread)
         },
         // No reconnect: a dropped stream mid-watch should end the command rather than silently
         // resume minutes later having missed the output the caller was waiting for.
@@ -632,6 +644,7 @@ export async function runWatch(
   // Always: a watch that ended because the session went idle still holds an open SSE request, and
   // leaving it open keeps the process alive after the command is logically over.
   ;(conn as ReturnType<typeof connect> | null)?.stop()
+  endLine()
   if (outcome === 'lost') error(`lost the event stream before ${session.id} went idle`)
   if (outcome === 'deleted') error(`${session.id} was deleted before it went idle`)
   if (outcome !== 'idle' || turnFailed) setExitCode(1)
@@ -692,7 +705,7 @@ async function opencodeDirectories(client: Pick<RosterClient, 'listProjects'>, m
   return allProjectDirectories([...((await client.listProjects()) ?? []), ...rows])
 }
 
-// Where claude and copilot are asked for sessions. Both adapters list per directory (Claude Code
+// Where claude and copilot are asked for sessions. Both adapters are asked by directory (Claude Code
 // files transcripts by cwd, copilot records the cwd of each session), so this is the set fleetview
 // already knows: opencode's project directories, the roster's worktrees, and the directory the
 // command runs in (or --cwd).
@@ -710,8 +723,9 @@ const rosterMembers = (load: () => { sessions: RosterMember[] }) => {
   }
 }
 
-// The three seeding rounds that give an opencode session its state: sessions, then statuses (which
-// only attach once the sessions are in), then pending permissions/questions.
+// The seeding that gives an opencode session its state: the listing, then per directory the same
+// statuses-then-pending seedDirectory the roster runs (#54: without the pending round `ls`/`--json`
+// reported a permission-blocked session as `working` with no `waitingFor`).
 async function seedOpencode(
   store: SessionStore,
   client: Pick<RosterClient, 'listSessions' | 'sessionStatus' | 'statusSnapshot' | 'listPermissions' | 'listQuestions'>,
@@ -722,44 +736,76 @@ async function seedOpencode(
   // people wait on — serially it took the sum of every project's round trip.
   const lists = await Promise.all(projects.map((p) => client.listSessions(p.worktree).catch(() => null)))
   lists.forEach((sessions, i) => sessions && store.setSessions(projects[i].worktree, sessions, seen))
-  // Statuses come from the same endpoints the UI seeds from, so a listing and the roster agree.
-  // Still a second round: seedStatuses only has anything to attach to once the sessions are in.
   // On 2.x one server-wide active map answers every project, cut with the listings just made (#186).
-  const statusOf = await client.statusSnapshot?.().catch(() => null)
-  const statuses = await Promise.all(
-    projects.map((p, i) => (statusOf ? statusOf(p.worktree, lists[i] ?? undefined) : client.sessionStatus(p.worktree)).catch(() => null)),
-  )
-  statuses.forEach((s, i) => s && store.seedStatuses(projects[i].worktree, s))
-  // #54: and a third, for the pending state a status map does not carry. Without it both of
-  // derive's `waiting` paths are unreachable here by construction, so `ls`/`--json` reported a
-  // permission-blocked session as `working` with no `waitingFor` — contradicting the parity with
-  // `claude agents --json` the README documents. Concurrent like the rounds above, so the wall
-  // clock grows by about one round trip rather than 2N; each catch degrades that project to the
-  // previous behaviour rather than failing the listing.
+  const statusOf = (await client.statusSnapshot?.().catch(() => null)) ?? undefined
   const mark = store.seedMark()
-  await Promise.all(projects.map((p) => seedPending(store, client, p.worktree, mark)))
+  await Promise.all(projects.map((p, i) => seedDirectory(store, client, p.worktree, { mark, statusOf, listed: lists[i] ?? undefined })))
 }
 
-// The roster's discovery for a process-backed backend (use-discovery's streamBackend), run once per
-// directory: one pass of the adapter's events() for run state, then its listing for titles and
-// times. Both adapters read every session synchronously when subscribed (claude's poll loop does its
+// The roster's discovery for a process-backed backend (use-discovery's streamBackendIn), run
+// once: one pass of the adapter's events() per directory for run state, then its listing for titles
+// and times. Both adapters read every session synchronously when subscribed (claude's poll loop does its
 // first pass before it first sleeps, copilot ticks once up front), so stopping straight away keeps
-// exactly that pass.
+// exactly that pass. The listing goes in first and again after, for the reasons use-discovery's
+// streamBackendIn gives.
 async function seedProcessBackends(store: SessionStore, backends: Backends, dirs: string[], seen: SeenMap) {
   await Promise.all(
-    Object.entries(backends).flatMap(([name, backend]) =>
-      dirs.map(async (dir) => {
-        try {
-          const sub = streamProcessBackend(store, name, backend, dir)
-          sub.stop()
-          await sub.done
-          applyProcessListing(store, name, dir, backend.normaliseSessions(await backend.listSessions(dir)), seen)
-        } catch {
-          // A CLI that isn't installed, or a state directory that doesn't exist: no sessions here.
-        }
-      }),
-    ),
+    Object.entries(backends).map(async ([name, backend]) => {
+      try {
+        const byDir = await backend.listSessionsIn(dirs).catch(() => new Map<string, ListedSession[]>())
+        const apply = () => dirs.forEach((dir) => applyProcessListing(store, name, dir, backend.normaliseSessions(byDir.get(dir)), seen))
+        apply()
+        await Promise.all(
+          dirs.map((dir) => {
+            const sub = streamProcessBackend(store, name, backend, dir)
+            sub.stop()
+            return sub.done
+          }),
+        )
+        apply()
+      } catch {
+        // A CLI that isn't installed, or a state directory that doesn't exist: no sessions here.
+      }
+    }),
   )
+}
+
+// Every session `ls`, `--json` and `status` report on: connect, seed a store the way the roster does,
+// and keep what is under --cwd. Null when connectOpencode has already said why not.
+async function loadFleet({
+  members,
+  cwd: rawCwd,
+  backends,
+  loadSeenImpl,
+  seenFile,
+  ...conn
+}: {
+  ensureServer: EnsureServer
+  serverFile: string
+  createClient(url: string): Pick<RosterClient, 'listProjects' | 'listSessions' | 'sessionStatus' | 'statusSnapshot' | 'listPermissions' | 'listQuestions'>
+  backends: Backends
+  members: RosterMember[]
+  cwd: string | undefined
+  loadSeenImpl(file: string): SeenMap
+  seenFile(): string
+  error(message: string): void
+  setExitCode(code: number): void
+}) {
+  const connected = await connectOpencode({ ...conn, backends, members })
+  if (!connected) return null
+  // #107: resolved like the roster and `bg` do, so --cwd is matched against absolute project paths.
+  const cwd = rawCwd === undefined ? undefined : resolve(rawCwd)
+  const projects = connected.opencode?.projects ?? []
+  const parents = sandboxParents(projects)
+  const store = createStore()
+  const seen = loadSeenImpl(seenFile())
+  if (connected.opencode) await seedOpencode(store, connected.opencode.client, projects, seen)
+  await seedProcessBackends(store, backends, processDirs(projects, members.map((m) => m.worktree), cwd), seen)
+  const groups = store
+    .byProject()
+    .map((group) => ({ ...group, repo: displayProject(parents, group.projectKey) }))
+    .filter(({ repo, projectKey }) => underCwd(repo, cwd) || underCwd(projectKey, cwd))
+  return { store, groups }
 }
 
 // `fleetview --json` / `fleetview ls`: what is running, without opening anything.
@@ -767,7 +813,7 @@ async function seedProcessBackends(store: SessionStore, backends: Backends, dirs
 // test without a server — the seeding rounds are where `ls` decides a session's state, and
 // asserting on the printed rows is the only way to know they all ran.
 export async function listSessions(
-  { all, json, cwd: rawCwd }: ParsedArgs,
+  { all, json, cwd }: ParsedArgs,
   ensureServer: EnsureServer,
   serverFile: string,
   {
@@ -779,50 +825,33 @@ export async function listSessions(
     backends = {},
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: ListSessionsDeps = {},
 ) {
-  // #32: read-only, and once — the roster is what remembers the dispatch
-  // prompt behind a session the server never named (a `! cmd` job never takes a model turn, so
-  // opencode's rename never fires and the row reads "New session - <timestamp>"). Keyed the same
-  // `worktree:id` way the roster store keys members. A corrupt roster is not a reason to fail a
-  // listing — `ls` only wants nicer titles out of it. Read before connecting: its worktrees are also
-  // directories to list (#225).
-  let members = new Map<string, RosterMember>()
-  try {
-    members = new Map(loadRosterImpl(rosterFile()).sessions.map((m) => [`${m.worktree}:${m.id}`, m]))
-  } catch {}
-  const conn = await connectOpencode({ ensureServer, serverFile, createClient, backends, members: [...members.values()], error, setExitCode })
-  if (!conn) return
-  // #107: resolve `--cwd` the same way the roster (resolve at cli.ts) and `bg` (realpathSync) do,
-  // so `ls`/`--json` scope against the absolute project paths the roster stores rather than a raw
-  // relative string that matches nothing. Resolved once, here, rather than at each underCwd call.
-  const cwd = rawCwd === undefined ? undefined : resolve(rawCwd)
-  const projects = conn.opencode?.projects ?? []
-  const parents = sandboxParents(projects)
-  const store = createStore()
-  // Read once, not once per project: the file is the same on every iteration, so re-reading and
-  // re-parsing it per project bought nothing and cost a stat + parse per project.
-  const seen = loadSeenImpl(seenFile())
-  if (conn.opencode) await seedOpencode(store, conn.opencode.client, projects, seen)
-  await seedProcessBackends(store, backends, processDirs(projects, [...members.values()].map((m) => m.worktree), cwd), seen)
-  const rows = []
-  for (const group of store.byProject()) {
-    const repo = displayProject(parents, group.projectKey)
-    if (!underCwd(repo, cwd) && !underCwd(group.projectKey, cwd)) continue
-    for (const session of group.sessions)
-      rows.push(
-        sessionJson(
-          { ...session, title: memberTitle(session.title, members.get(`${group.projectKey}:${session.id}`)) },
-          { repo, worktree: group.projectKey },
-        ),
-      )
-  }
+  // #32: the roster is what remembers the dispatch prompt behind a session the server never named (a
+  // `! cmd` job never takes a model turn, so opencode's rename never fires and the row reads "New
+  // session - <timestamp>"). Read before connecting: its worktrees are also directories to list (#225).
+  const members = rosterMembers(() => loadRosterImpl(rosterFile()))
+  const fleet = await loadFleet({ ensureServer, serverFile, createClient, backends, members, cwd, loadSeenImpl, seenFile, error, setExitCode })
+  if (!fleet) return
+  const byKey = new Map(members.map((m) => [`${m.worktree}:${m.id}`, m]))
+  const rows = fleet.groups.flatMap(({ repo, projectKey, sessions }) =>
+    sessions.map((session) =>
+      sessionJson(
+        {
+          ...session,
+          title: memberTitle(session.title, byKey.get(`${projectKey}:${session.id}`)),
+          // #253: the request `answer --request` names, so a script can tie its reply to it.
+          permission: fleet.store.pendingFor(projectKey, session.id)[0],
+        },
+        { repo, worktree: projectKey },
+      ),
+    ),
+  )
   rows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
   const visible = filterForList(rows, { all })
-  if (json) return log(JSON.stringify(visible, null, 2))
+  // JSON.stringify leaves DEL and C1 bytes raw, and some terminals act on those.
+  if (json) return log(JSON.stringify(visible, null, 2).replace(/[\x7f-\x9f]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`))
   if (visible.length === 0) return log(all ? 'no sessions' : 'nothing running — fleetview ls --all to include finished sessions')
   for (const row of visible) log(formatRow(row))
 }
@@ -842,28 +871,13 @@ export async function runStatus(
     rosterFile = defaultRosterFile(),
     log = console.log,
     error = console.error,
-    setExitCode = (code: number) => {
-      process.exitCode = code
-    },
+    setExitCode = setProcessExitCode,
   }: RunStatusDeps,
 ) {
   const members = rosterMembers(() => loadRoster(rosterFile))
-  const conn = await connectOpencode({ ensureServer, serverFile, createClient, backends, members, error, setExitCode })
-  if (!conn) return
-  const projects = conn.opencode?.projects ?? []
-  const parents = sandboxParents(projects)
-  const store = createStore()
-  const seen = loadSeenImpl(seenFile())
-  // The same seeding `ls` runs, and for the same reason: sessions alone have no status, and
-  // statuses alone have no pending permission/question — summarise counts both.
-  if (conn.opencode) await seedOpencode(store, conn.opencode.client, projects, seen)
-  if (Object.keys(backends).length) await seedProcessBackends(store, backends, processDirs(projects, members.map((m) => m.worktree), args.cwd), seen)
-  const sessions = []
-  for (const group of store.byProject()) {
-    const repo = displayProject(parents, group.projectKey)
-    if (!underCwd(repo, args.cwd) && !underCwd(group.projectKey, args.cwd)) continue
-    sessions.push(...group.sessions)
-  }
+  const fleet = await loadFleet({ ensureServer, serverFile, createClient, backends, members, cwd: args.cwd, loadSeenImpl, seenFile, error, setExitCode })
+  if (!fleet) return
+  const sessions = fleet.groups.flatMap((group) => group.sessions)
   log(summarise(sessions))
   setExitCode(sessions.some((s) => s.status === 'waiting' && Boolean(s.pendingRequest)) ? 0 : 1)
 }
@@ -897,13 +911,10 @@ async function findSession<C extends Pick<RosterClient, 'listProjects' | 'listSe
   if (Object.keys(backends).length) {
     const dirs = processDirs(projects, members.map((m) => m.worktree), deps.cwd)
     await Promise.all(
-      Object.entries(backends).flatMap(([name, backend]) =>
-        dirs.map(async (dir) => {
-          for (const s of await backend.listSessions(dir, want).catch(() => [])) {
-            if (s.id === want || s.id.startsWith(want)) matches.push({ backend: name, id: s.id, worktree: dir })
-          }
-        }),
-      ),
+      Object.entries(backends).map(async ([name, backend]) => {
+        const byDir = await backend.listSessionsIn(dirs, want).catch(() => new Map<string, ListedSession[]>())
+        for (const [dir, list] of byDir) for (const s of list) if (s.id.startsWith(want)) matches.push({ backend: name, id: s.id, worktree: dir })
+      }),
     )
   }
   // A whole id the user typed is never ambiguous, even when it happens to also prefix a longer one.
@@ -932,10 +943,11 @@ async function findSession<C extends Pick<RosterClient, 'listProjects' | 'listSe
   }
 }
 
-type SessionCommandDeps = {
+// C: the client methods a command calls, so a test fake need only carry those.
+type SessionCommandDeps<C = RosterClient> = {
   ensureServer: EnsureServer
   serverFile: string
-  createClient?(url: string): RosterClient
+  createClient?(url: string): C
   backends?: Backends
   rosterFile?: string
   spawnSyncImpl?: typeof spawnSync
@@ -947,8 +959,9 @@ type SessionCommandDeps = {
   setExitCode?(code: number): void
 }
 
-const withDefaults = ({
-  createClient = newClient,
+const withDefaults = <C extends Pick<RosterClient, 'listProjects' | 'listSessions'> = RosterClient>({
+  // The real client has every method, so it stands in for whichever subset C names.
+  createClient = newClient as unknown as (url: string) => C,
   backends = {},
   rosterFile = defaultRosterFile(),
   spawnSyncImpl = spawnSync,
@@ -957,11 +970,9 @@ const withDefaults = ({
   saveSeenImpl = saveSeen,
   log = console.log,
   error = console.error,
-  setExitCode = (code: number) => {
-    process.exitCode = code
-  },
+  setExitCode = setProcessExitCode,
   ...rest
-}: SessionCommandDeps) => ({ ...rest, createClient, backends, rosterFile, spawnSyncImpl, seenFile, loadSeenImpl, saveSeenImpl, log, error, setExitCode })
+}: SessionCommandDeps<C>) => ({ ...rest, createClient,backends, rosterFile, spawnSyncImpl, seenFile, loadSeenImpl, saveSeenImpl, log, error, setExitCode })
 
 // The adapter that owns a found session: opencode's is built from the connection that found it.
 const adapterFor = (found: { backend: string; opencode: { client: RosterClient; server: ServerRef } | null }, backends: Backends) =>
@@ -973,7 +984,7 @@ export async function runAttach(args: ParsedArgs, deps: SessionCommandDeps) {
   const d = withDefaults(deps)
   const found = await findSession(args.id, { ...d, cwd: args.cwd })
   if (!found) return
-  let spelled: string[]
+  let spelled: AttachSpec
   try {
     spelled = adapterFor(found, d.backends).attach({ id: found.id, directory: found.worktree })
   } catch (e) {
@@ -982,12 +993,12 @@ export async function runAttach(args: ParsedArgs, deps: SessionCommandDeps) {
     d.setExitCode(1)
     return
   }
-  const [command, ...argv] = spelled
+  const [command, ...argv] = spelled.argv
   // cwd is the session's worktree: a process-backed resume (`claude --resume <id>`) is cwd-scoped
   // and fails "No conversation found" from fleetview's own directory. Harmless for opencode, which
-  // carries the directory in its argv. The env follows attachLoop's rule: only opencode's attach
-  // gets the server password (it authenticates with it); a process-backed child gets childEnv().
-  const result = d.spawnSyncImpl(command, argv, { stdio: 'inherit', cwd: found.worktree, env: found.opencode ? process.env : childEnv() })
+  // carries the directory in its argv. The env is the backend's (#261): only opencode's attach gets
+  // the server password (it authenticates with it).
+  const result = d.spawnSyncImpl(command, argv, { stdio: 'inherit', cwd: found.worktree, env: spelled.env })
   if (result.error) {
     d.error(`couldn't launch ${found.backend}: ${result.error.message}`)
     d.setExitCode(1)
@@ -1087,18 +1098,20 @@ export async function runStop(args: ParsedArgs, deps: SessionCommandDeps) {
   if (statusUnread) return d.error(`couldn't read ${found.id}'s status before stopping it, so the stop isn't recorded; ls may show it as done`)
   // #176: the server reports an aborted session as plain idle, so `ls` and the roster read it as
   // completed unless the stop is remembered in seen.json, which is what the TUI's ^x does through
-  // the store. Ceiling: a TUI running at the same moment rewrites seen.json from its own store; on
-  // opencode 1.x it sees the abort frame live and records the stop itself.
+  // the store. Under seen.json's lock, which the TUI's merge takes too, so neither drops the other's
+  // write; per key the newer `updated` wins there, and this one is stamped ahead.
   if (abortStopped(wasRunning, result)) {
     const file = d.seenFile()
     try {
-      const seen = d.loadSeenImpl(file)
-      const k = `${found.worktree}:${found.id}`
-      // A persisted stop is retired by any server `time.updated` newer than this, and the interrupted
-      // turn writes its abort error (bumping it) after the abort call returns.
-      // ponytail: stamped STOP_SETTLE_MS ahead to outlast that bump, so a new run inside that window
-      // still reads stopped until it does something more; wait for idle and read time.updated if not.
-      d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true } })
+      withFileLock(file, () => {
+        const seen = d.loadSeenImpl(file)
+        const k = `${found.worktree}:${found.id}`
+        // A persisted stop is retired by any server `time.updated` newer than this, and the interrupted
+        // turn writes its abort error (bumping it) after the abort call returns.
+        // ponytail: stamped STOP_SETTLE_MS ahead to outlast that bump, so a new run inside that window
+        // still reads stopped until it does something more; wait for idle and read time.updated if not.
+        d.saveSeenImpl(file, { ...seen, [k]: { ...seen[k], updated: Date.now() + STOP_SETTLE_MS, hasRun: true, stopped: true, ...(found.opencode ? {} : { origin: found.backend }) } })
+      })
     } catch (e) {
       d.error(`couldn't record the stop in ${file}, so ls may show ${found.id} as done: ${reason(e)}`)
       d.setExitCode(1)

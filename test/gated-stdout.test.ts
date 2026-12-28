@@ -128,6 +128,7 @@ test('App re-lays-out for the new width when the terminal resizes', async () => 
       serverReady: true,
       roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }] },
       persistRoster: vi.fn(),
+      persistSeen: vi.fn(),
     }),
     // `interactive: true` is what makes this test run the same on a laptop and on CI. Ink decides
     // interactivity with `interactive ?? (!isInCi && stdout.isTTY)` (ink 8 `build/ink.js:420`), and a

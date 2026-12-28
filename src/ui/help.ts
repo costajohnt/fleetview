@@ -7,7 +7,7 @@ import type { HelpLine } from './view-types.ts'
 // `?` opens this, matching agent view's "Press `?` in agent view to see every shortcut in context."
 // Only reachable on an empty input — with text typed, `?` is just a character.
 const SHORTCUTS = [
-  ['↑ / ↓', 'move between rows; with a prompt typed, move its caret (a filter keeps them on the rows)'],
+  ['↑ / ↓', 'move between rows; with a prompt typed, move its caret (a filter keeps them on rows)'],
   ['⏎', 'attach to the selected session, or dispatch if there is text in the input'],
   ['⌥⏎', 'dispatch and attach (opencode; claude/copilot: attach when done)'],
   ['⇧⏎ / ^j', 'insert a newline in the input (⇧⏎ needs a kitty-protocol terminal)'],
@@ -18,17 +18,19 @@ const SHORTCUTS = [
   ['tab', 'in peek, fill the reply with the choice the session offered'],
   ['→', 'attach to the selected session (with text in the input, ← → move its caret)'],
   ['⌥← ⌥→', 'move the caret a word at a time in any text input (ctrl+arrow works too)'],
+  ['^a ^e', 'move the caret to the start / end of the line in any text input'],
   ['^z', 'detach from an attached session and come back here'],
   ['⌥1..9', 'while attached, jump to that row (best-effort; see FLEETVIEW_NO_ALT_SWITCH)'],
   ['←', 'while attached, back on empty prompt (opencode app_exit keybind, see docs/guide.md)'],
   ['^s', 'switch grouping between state and project'],
+  ['^t', 'pin or unpin the selected session — pinned sit in their own group on top, bold'],
+  ['⇧↑ ⇧↓', "move the selected row within its group; the group's order sticks from then on"],
   ['^r', 'rename the selected session (^u clears the name, ^w drops a word)'],
   ['^x', 'stop the session; press again within 2s to delete it'],
   // #188: ↑ from the first row lands on a group header, and ^x^x there takes the whole group.
   ['^x^x', 'on a group header: delete every session in that group'],
   ['esc', 'close peek, clear the input, or quit when there is nothing to clear'],
   ['tab', 'apply the highlighted @ or / suggestion'],
-  ['^j', 'insert a newline in the prompt instead of dispatching'],
   ['^g', 'edit the prompt in $VISUAL or $EDITOR'],
   ['^c', 'clear the input; press twice to exit'],
   ['?', 'show this list'],
@@ -47,16 +49,14 @@ const GRAMMAR = [
   ['#1234', 'filter to the session working on that pull request (a PR URL works too)'],
   ['/model p/m', 'set the model for sessions dispatched from here (/model default clears it)'],
   ['/fork [p]', "copy the selected session's conversation to a new one; a prompt goes to the fork"],
-  ['^t', 'pin or unpin the selected session — pinned sit in their own group on top, bold'],
-  ['⇧↑ ⇧↓', "move the selected row within its group; the group's order sticks from then on"],
-  ['/exit', 'close fleetview'],
+  ['/exit', 'close fleetview (bare exit or quit works too)'],
 ]
 
 // fleetview has no agent-view equivalent: opencode tracks every project in one database, so sessions
 // started outside fleetview (including from opencode's own TUI) exist and are worth adopting.
 const FLEETVIEW_ONLY = [
   ['^b', 'browse every opencode session, including ones fleetview did not start'],
-  ['^a', 'add or remove the selected session from the roster (browse)'],
+  ['^o', 'add or remove the selected session from the roster'],
   ['bold', 'the session you were last inside'],
 ]
 

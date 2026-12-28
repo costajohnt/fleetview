@@ -202,6 +202,24 @@ test('/exit and /quit with arguments are prompts, not the view command', () => {
   expect(parseInput('/quit', vocab)).toEqual({ kind: 'view-command', command: 'quit', args: '' })
 })
 
+// Claude Code's agent view closes on the bare word too; dispatching a session whose entire prompt is
+// "exit" is never what was meant. Only the whole input counts, so a prompt that starts with the word
+// still dispatches.
+test('bare exit and quit close the view like /exit and /quit', () => {
+  expect(parseInput('exit', vocab)).toEqual({ kind: 'view-command', command: 'exit', args: '' })
+  expect(parseInput('quit', vocab)).toEqual({ kind: 'view-command', command: 'quit', args: '' })
+  expect(parseInput('  Exit  ', vocab)).toEqual({ kind: 'view-command', command: 'exit', args: '' })
+})
+
+test('exit and quit inside a longer input are still prompts', () => {
+  expect(parseInput('exit codes should be documented in the README', vocab)).toMatchObject({
+    kind: 'dispatch',
+    prompt: 'exit codes should be documented in the README',
+  })
+  expect(parseInput('quit\nthen restart the server', vocab)).toMatchObject({ kind: 'dispatch' })
+  expect(parseInput('exiting', vocab)).toMatchObject({ kind: 'dispatch', prompt: 'exiting' })
+})
+
 // The other two view commands legitimately take arguments (README.md:111), so the args check is
 // scoped to `exit`/`quit` and leaves them exactly as they were.
 test('/fork and /model keep their arguments and stay view commands', () => {

@@ -47,6 +47,7 @@ function makeDeps(): any {
     serverReady: true,
     roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }], collapsed: [] },
     persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
     dirExistsImpl: () => true,
   }
 }
@@ -81,6 +82,24 @@ test('^x on a run the backend could not abort says so and does not mark it stopp
   await waitFor(() => lastFrame().includes('nothing running to stop'))
   expect(opencode.abort).toHaveBeenCalled()
   expect(lastFrame()).not.toContain('stopped "fix tests"')
+})
+
+// The same answer on a row that is running is not "nothing running": the backend could not identify
+// the run's process, and the run may well still be going.
+test('^x on a running row the backend could not abort says it could not stop it', async () => {
+  const deps = makeDeps()
+  deps.client.sessionStatus = vi.fn(() => Promise.resolve({ s1: { type: 'busy' } }))
+  const opencode = { ...createOpencodeBackend({ server, client: deps.client }), abort: vi.fn(async () => ({ aborted: false })) }
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, backends: { opencode }, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests') && lastFrame().includes('1 working'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes(`couldn't stop "fix tests"`))
+  expect(lastFrame()).not.toContain('nothing running to stop')
+  // #281: the run may still be going, so there is no delete offer and a second ^x only arms again.
+  expect(lastFrame()).not.toContain('^x again to delete')
+  stdin.write('\x18')
+  await waitFor(() => opencode.abort.mock.calls.length === 2) // arms (and stops) again; no delete
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 
 // A server that answers the rename with an HTTP refusal is online; only unreachability is "offline".
@@ -161,4 +180,71 @@ test('foldCompleted counts a collapsed group as its header alone, and never fold
   expect(foldCompleted([working, completed], 6)[1].hidden).toBeGreaterThan(0)
   // A collapsed completed shows none of its rows, so nothing is folded.
   expect(foldCompleted([working, completed], 6, null, new Set(['state:completed']))[1]).toBe(completed)
+})
+
+// #354: the same rule for the stop, the delete and the dispatch.
+const refusal = (status: number) => () => Promise.reject(Object.assign(new Error(`refused → ${status}`), { status }))
+test.each([
+  ['stop', 'abortSession', `couldn't stop "fix tests"`],
+  ['delete', 'deleteSession', 'delete failed'],
+])('a refused %s does not flag the project offline', async (_what, method, notice) => {
+  const deps = makeDeps()
+  deps.client[method] = vi.fn(refusal(400))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\x18')
+  if (method === 'deleteSession') {
+    await waitFor(() => lastFrame().includes('again to delete'))
+    stdin.write('\x18')
+  }
+  await waitFor(() => lastFrame().includes(notice))
+  stdin.write('\x02') // browse shows the offline flag on the project header
+  await sleep(100)
+  expect(lastFrame()).toContain('fix tests')
+  expect(lastFrame()).not.toContain('offline')
+})
+
+test('a refused delete in a group does not flag the project offline', async () => {
+  const deps = makeDeps()
+  deps.client.deleteSession = vi.fn(refusal(400))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\x02')
+  await sleep(50)
+  stdin.write('\x1B[A')
+  await sleep(50)
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete 1 session'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('delete failed'))
+  await sleep(100)
+  expect(lastFrame()).not.toContain('offline')
+})
+
+test('a delete the server answers with 404 counts as deleted', async () => {
+  const deps = makeDeps()
+  deps.client.deleteSession = vi.fn(refusal(404))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write('\x18')
+  await waitFor(() => lastFrame().includes('again to delete'))
+  stdin.write('\x18')
+  await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
+  await sleep(100)
+  expect(lastFrame()).not.toContain('delete failed')
+  expect(deps.persistRoster.mock.calls.at(-1)?.[0].sessions).toEqual([])
+})
+
+test('a refused dispatch does not flag the project offline, or say it did', async () => {
+  const deps = makeDeps()
+  deps.client.createSession = vi.fn(refusal(400))
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await typeText(stdin, 'do a thing')
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes('dispatch failed'))
+  expect(lastFrame()).not.toContain('offline')
+  stdin.write('\x02')
+  await sleep(100)
+  expect(lastFrame()).not.toContain('offline')
 })

@@ -7,11 +7,12 @@
 //
 // Everything here is either pure or takes its runner as an argument, so the tests never reach the
 // network and never need a real repository.
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { GIT_SAFE_ARGS, gitSafeEnv } from './git-safe.ts'
 import { theme } from './ui/theme.ts'
+import { isRecord } from './types.ts'
 import type { PullRequest, PrStatus } from './types.ts'
 
 // One row of `statusCheckRollup`: heterogeneous by design (see below), so every field is optional.
@@ -21,7 +22,7 @@ const execFileAsync = promisify(execFile)
 
 // Exactly the fields the four consumers need. Asking for more would slow every poll for data
 // nothing renders.
-const FIELDS = 'number,url,state,isDraft,headRefName,statusCheckRollup,reviewDecision'
+const FIELDS = 'number,url,state,isDraft,headRefName,isCrossRepository,headRepositoryOwner,statusCheckRollup,reviewDecision'
 
 // `--state all` because merged and closed pull requests have colours of their own — asking only for
 // open ones would make a purple or grey label impossible. The limit is a guard against a repository
@@ -128,10 +129,37 @@ function reasonFor(err: NodeJS.ErrnoException & { stderr?: unknown }, dir: strin
   return 'gh could not list pull requests'
 }
 
-// Asynchronous because it is a network round trip on a timer. `branchOf` below stays synchronous
-// because it is a local git read measured in milliseconds; blocking the event loop for a network
-// call would stutter the roster's animation on every poll tick.
-export async function fetchPullRequests(dir: string, run = execFileAsync, env = process.env) {
+// Everything here is asynchronous because it runs on a timer on the render thread, once per
+// repository or directory: even a local git read is milliseconds each, and a roster of 60 worktrees
+// froze for half a second per refresh (#344).
+// `dir` is server-supplied, so its repository-local config is hostile input; `-c` outranks it.
+const gitRead = async (dir: string, args: string[], run: typeof execFileAsync) =>
+  (await run('git', [...GIT_SAFE_ARGS, '-C', dir, ...args], { encoding: 'utf8', timeout: 15000 })).stdout.trim()
+
+// The owner in the directory's `origin` URL (https, ssh or scp form), or null when it can't be read.
+export async function originOwner(dir: string, run = execFileAsync) {
+  try {
+    const url = await gitRead(dir, ['remote', 'get-url', 'origin'], run)
+    return /[:/]([^/:]+)\/[^/]+?(?:\.git)?\/?$/.exec(url)?.[1] ?? null
+  } catch {
+    return null
+  }
+}
+
+// gh lists another fork's pull request under that fork's branch name, so a stranger's `main` or a
+// matching `opencode/<slug>` would label this repository's session. A cross-repository PR is kept
+// only when its head lives where this checkout pushes (origin's owner): in a fork clone, every PR
+// the user opens is cross-repository, and it is theirs. When either owner can't be read, a
+// cross-repository PR is dropped: a missing badge beats a stranger's PR on the row.
+function fromHere<T>(prs: T[], owner: string | null): T[] {
+  return prs.filter((p) => {
+    if (!isRecord(p) || p.isCrossRepository !== true) return true
+    const login = isRecord(p.headRepositoryOwner) ? p.headRepositoryOwner.login : undefined
+    return Boolean(owner) && typeof login === 'string' && login.toLowerCase() === owner!.toLowerCase()
+  })
+}
+
+export async function fetchPullRequests(dir: string, run = execFileAsync, env = process.env, ownerOf = originOwner) {
   let stdout
   try {
     // `cwd` is a directory the unauthenticated opencode server named, so its `.git/config` is
@@ -153,19 +181,15 @@ export async function fetchPullRequests(dir: string, run = execFileAsync, env = 
     return { prs: [], reason: 'could not read gh output' }
   }
   if (!Array.isArray(parsed)) return { prs: [], reason: 'could not read gh output' }
-  return { prs: parsed, reason: null }
+  return { prs: fromHere(parsed, await ownerOf(dir)), reason: null }
 }
 
 // The key every session is looked up by. A detached HEAD reports the literal string "HEAD", which is
 // not a branch and would collide across every detached directory if it were used as a key, so it is
 // refused the same way an unreadable directory is.
-export function branchOf(dir: string, run = execFileSync) {
+export async function branchOf(dir: string, run = execFileAsync) {
   try {
-    // `dir` is server-supplied, so its repository-local config is hostile input; `-c` outranks it.
-    const branch = run('git', [...GIT_SAFE_ARGS, '-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim()
+    const branch = await gitRead(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], run)
     return branch && branch !== 'HEAD' ? branch : null
   } catch {
     return null

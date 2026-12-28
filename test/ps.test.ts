@@ -1,8 +1,10 @@
 import { test, expect } from 'vitest'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { psInfo, sameRun } from '../src/backends/ps.ts'
+import { waitFor } from './helpers.ts'
 
 // The one place the real `ps` invocation runs in the suite: every backend abort test injects a fake
 // psImpl, so without this the lstart parse and the format string would ship with zero runnable
@@ -50,6 +52,27 @@ test('psInfo reports a dead pid as null, not unavailable', () => {
   expect(psInfo(2 ** 22 + 7)).toBeNull()
 })
 
+// The parent (sleep, after the exec) never reaps its child, as a hung fleetview would not.
+test('psInfo reports a zombie as dead: it has exited, only its parent has not noticed', async () => {
+  const parent = spawn('bash', ['-c', 'sleep 0.2 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+  try {
+    const pid = Number(await new Promise<string>((resolve) => parent.stdout!.once('data', (d) => resolve(String(d)))))
+    await waitFor(() => psInfo(pid) === null)
+  } finally {
+    parent.kill('SIGKILL')
+  }
+})
+
+// Claude's argv can hold anything a user typed, and a run read as dead loses its worktree.
+test('psInfo does not take "<defunct>" in the arguments for a zombie', async () => {
+  const child = spawn('bash', ['-c', 'while :; do sleep 0.05; done', 'why is it <defunct>'], { stdio: 'ignore' })
+  try {
+    await waitFor(() => (psInfo(child.pid!) as { command?: string })?.command?.endsWith('<defunct>'))
+  } finally {
+    child.kill('SIGKILL')
+  }
+})
+
 // The abort guard both process-backed backends share: only argv naming the session is accepted as
 // identity; unverifiable ('unavailable') passes, finished (null) and mismatched argv refuse.
 test('sameRun accepts only a live process whose argv carries the id, or an unverifiable ps', () => {
@@ -58,4 +81,23 @@ test('sameRun accepts only a live process whose argv carries the id, or an unver
   expect(sameRun({ startedAt: 0, command: '' }, 'abc-123')).toBe(false) // ps answered but shows no argv
   expect(sameRun(null, 'abc-123')).toBe(false) // the run already finished
   expect(sameRun('unavailable', 'abc-123')).toBe(true) // unverifiable is not verified-stale
+})
+
+// #281: BSD ps cuts the command to $COLUMNS without -ww, and the session id sits at the end of a
+// long argv, so a live run read as "not this run".
+test('psInfo reads the whole argv even when COLUMNS is narrow', async () => {
+  const { spawn } = await import('node:child_process')
+  const marker = `session-${'x'.repeat(200)}-end`
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)', marker], { stdio: 'ignore' })
+  const before = process.env.COLUMNS
+  process.env.COLUMNS = '40'
+  try {
+    await new Promise((r) => setTimeout(r, 200))
+    const info = psInfo(child.pid!)
+    expect((info as { command: string }).command).toContain(marker)
+  } finally {
+    if (before === undefined) delete process.env.COLUMNS
+    else process.env.COLUMNS = before
+    child.kill()
+  }
 })

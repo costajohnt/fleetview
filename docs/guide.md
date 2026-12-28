@@ -47,8 +47,12 @@ The input at the bottom is always focused. Type a task, press ⏎, and a new ses
 Type another and you get a second session alongside the first, not a follow-up to it.
 
 The input decides what ⏎, space, `?` and the arrows mean: with text they act on the input, empty
-they act on the selected row (attach, peek, shortcuts, moving the selection). Sessions go to the directory fleetview was launched
-from when opencode already knows it as a project, otherwise to the selected row's project.
+they act on the selected row (attach, peek, shortcuts, moving the selection). Sessions go to the
+directory fleetview was launched from: the git repository it is inside, even one opencode has never
+seen (its first session registers it), or a directory named with `--cwd`. Launched from somewhere
+that is neither, such as `~`, they go to that directory only if opencode already knows it as a
+project, otherwise to `FLEETVIEW_DEFAULT_PROJECT`, then the selected row's project. Grouped by
+directory, the highlighted group wins over all of these.
 
 | Input | What it does |
 |---|---|
@@ -62,7 +66,7 @@ from when opencode already knows it as a project, otherwise to the selected row'
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |
 | `/fork [prompt]` | copies the selected session's conversation into a new one; a prompt goes to the fork |
-| `/exit` | closes fleetview |
+| `/exit` (or just `exit`) | closes fleetview. `/quit` and `quit` work too; with anything after them they are a prompt, not the command |
 
 `tab` applies the first `@` or `/` suggestion (on an empty input it types `@` to open the list).
 
@@ -82,7 +86,9 @@ recent iTerm2), which fleetview turns on while it owns the screen. Elsewhere the
 it as a plain `⏎`, so use `^j`.
 
 A shell job (`! cmd`) cleans up after itself: about five minutes after it finishes its session is
-deleted and the row goes with it (`fleetview logs` reads its output before then).
+deleted and the row goes with it (`fleetview logs` reads its output before then). On opencode 1.x the
+command runs only while fleetview stays connected: quitting fleetview stops a `!` job that is still
+going. On 2.x the server owns it and it carries on.
 
 ## Backends
 
@@ -117,8 +123,8 @@ for it: `--backend`, `FLEETVIEW_BACKEND`, or a row from a previous run. Without 
 opencode and the roster is exactly what it always was. When a second backend does have sessions,
 every row grows a dim backend name after its title.
 
-From the shell, `ls`, `--json`, `status`, `attach`, `logs`, `stop` and `rm` cover every backend,
-and each `--json` row says which one it belongs to. `add`, `answer`, `watch` and `bg` act on
+From the shell, `ls`, `--json`, `status`, `add`, `attach`, `logs`, `stop` and `rm` cover every
+backend, and each `--json` row says which one it belongs to. `answer`, `watch` and `bg` act on
 opencode sessions only. The [reference](reference.md#from-the-shell) has the details, including
 what `rm` can't do for Claude Code and Copilot sessions and `logs` can't do for Copilot ones.
 
@@ -139,25 +145,26 @@ without skip-permissions, so it denies by default.
 ↑↓ move (rows and group headers; with a prompt typed, its caret — a filter keeps them on the rows unless it spans lines) · ⏎ attach, dispatch if there's text, or collapse a group
 header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
-caret and ⌥← ⌥→ move it a word) · ^z detach and come back ·
-^s state/project grouping · ^t pin · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
+caret, ⌥← ⌥→ move it a word, ^a ^e to the start / end of the line) · ^z detach and come back ·
+^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
 again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
 
-`?` is the live list — it pages with `↓` and is generated from the same table the keys are bound
-from, so it can't drift from this one.
+`?` is the in-app list, and it pages with `↓`.
 
 ![The shortcut list opened with ?, showing the key bindings and input grammar](images/help.png)
 
 Two keys are fleetview's own, with no agent-view equivalent: `^b` browses every opencode session,
-including ones started from opencode's own TUI, and `^a` adds or removes the selected one from
+including ones started from opencode's own TUI, and `^o` adds or removes the selected one from
 the roster. That matters because the main list only shows sessions you dispatched from fleetview
 or added yourself; removing one from the roster doesn't stop it. A member whose session has gone
 for good (deleted elsewhere, or its worktree removed) still gets a dim row under `completed` so
 `^x` can drop it, rather than becoming an invisible entry you can only clear by editing
-`roster.json`. A session dispatched with `fleetview bg` from another terminal joins a running
-roster on the next poll, without a restart.
+`roster.json`. Several fleetviews (and `fleetview bg`, `add`, `rm`) can share one roster: each
+writes only what it changed, and a running roster picks up the others' additions, removals, pins
+and reorders within a couple of seconds, without a restart. The grouping (`^s`) and folded groups
+stay per terminal while it runs; whichever was set last is what the next launch opens with.
 
 ![Browse: every opencode session grouped by project, with `[roster]` marking the ones on the main list](images/browse.png)
 
@@ -171,10 +178,19 @@ you have started typing is protected: the first `↑`/`↓`/`→` after it clear
 than moving, so a follow-up written for one session can never be sent to another.
 
 A pending permission is answerable with `y` allow once · `a` always · `d` deny; a pending
-question shows its choices as a numbered list, answerable by pressing that number. Both only
+question shows its choices as a numbered list, answerable by pressing that number. A request that
+asks several questions at once has to be answered attached (`→`), since it takes all the answers
+together. Both only
 work while the reply input is empty, the same rule as ⏎ and space in the main view, and the
-oldest request is answered first. `tab` fills the reply with the choice the session offered so
-you can edit it before sending. A blocked session also shows how long it has been waiting
+oldest request is answered first. The permission banner shows the whole request, taking rows
+from the output below it. `a` is offered only when the session reports what it would save
+(opencode 2.x `save`, 1.x `always`); that scope is shown next to it, and if it is not reported or
+is too long for its row, `a` alone is withdrawn. If the request is too long for the terminal, peek
+offers only `d` and `→` to attach and read it there. When the next request takes an answered one's
+place, `y`, `a` and the number keys do nothing until a second has passed without a press, so a held or
+doubled key can't answer it. A withdrawn key does not answer; it says why
+in the panel instead. `tab` fills the reply with
+the choice the session offered so you can edit it before sending. A blocked session also shows how long it has been waiting
 (`waiting 3m`), which is a different number from the row's age.
 
 ![Peek on a blocked session: a permission banner with y/a/d, a question rendered as a numbered list, and the reply input](images/peek-answer.png)
@@ -297,9 +313,13 @@ a worktree another session still uses. opencode's own endpoint has no such check
 checks before calling it.
 
 A claude or copilot session can't be deleted (its transcript belongs to the CLI), so on one of
-those rows in its own worktree `^x^x` drops the row from the roster and removes the worktree under
-the same rules, plus a sibling check: another session still running there keeps it. The removal
-is `git worktree remove` without `--force`, then `git branch -d` on the `fleetview/` branch only,
-so git refuses on its own as well. `fleetview rm <id>` does the same for such a session from the
-shell. On a claude or copilot session outside a fleetview worktree it refuses, since there is
-nothing for it to delete.
+those rows in its own worktree `^x^x` drops the row from the roster and removes the worktree
+under the same rules, plus a sibling check: another session still running there keeps it. The
+run has to be over first: a group delete stops each running session, and a row whose run can't
+be stopped, or has not exited within about 5 seconds, stays with its worktree and a message says
+why. A tool that outlives the run is waited for by the delete that stopped it, the second `^x`
+included; a later `^x^x` or `rm` does not look for one. The removal is `git worktree remove`
+without `--force`, then `git branch -d` on the `fleetview/` branch only, so git refuses on its
+own as well. `fleetview rm <id>` does the same for such a session from the shell. On a claude or
+copilot session outside a fleetview worktree it refuses, since there is nothing for it to
+delete.

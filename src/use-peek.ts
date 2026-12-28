@@ -2,13 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { useInput } from 'ink'
 import { EMPTY, atEnd, backspaceAt, deleteForwardAt, insertAt, motionOf, move, type TextCursor } from './text-cursor.ts'
 import { parseMouseEvents } from './ui/mouse.ts'
-import { questionOptions, suggestedReply } from './ui/peek.ts'
-import { OPENCODE_CAPABILITIES } from './backends/opencode/index.ts'
+import { questionOptions, severalQuestions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { STILL_WORKING } from './backends/ps.ts'
-import type { AttachTarget, Backend, BackendCapabilities, OpencodeMessage, SeedChain } from './types.ts'
+import type { AttachTarget, Backend, OpencodeMessage, SeedChain } from './types.ts'
 import type { SessionStore } from './session-store.ts'
-import type { RosterClient } from './backends/opencode/client.ts'
 import type { RosterLine, RosterSession } from './ui/view-types.ts'
 
 // Peek's controller: the state, the message fetch, the reply/answer paths and the panel's own key
@@ -16,10 +14,27 @@ import type { RosterLine, RosterSession } from './ui/view-types.ts'
 // this needs is passed in explicitly — there are no globals and no reaching back into App.
 //
 // `navRows`/`selectedKey`/`setSelectedKey` are what ↑/↓ walk (selection-follow), `attach` is what
-// ⏎/→ do, `reconcileRef` is the shared per-worktree seed chain the failure paths reconcile through,
+// ⏎/→ do, `reconcile` is the shared per-worktree seed chain the failure paths reconcile through,
 // and `rerender` is how the savedReplies ref (deliberately not state) reaches the screen.
+// #355: y/a wait this long after a different request comes up, counted from the last press, so a key
+// held or pressed twice for one request never approves the next. Longer than the usual delay before a
+// held key starts repeating (about half a second).
+const FRESH_REQUEST_MS = 1000
+// Returns the check a key makes before answering request `id`: true means ignore the press.
+function useRepeatGuard(target: RosterSession | null, id: string | undefined) {
+  // `since` is when a different request replaced the one on screen; 0 for the one peek opened on. Kept
+  // when a request leaves and comes back (a failed answer), which the user has already read.
+  const oldest = useRef<{ target: RosterSession | null; id?: string; since: number }>({ target: null, since: 0 })
+  if (oldest.current.target !== target) oldest.current = { target, id, since: 0 }
+  else if (id && id !== oldest.current.id) oldest.current = { target, id, since: Date.now() }
+  return () => {
+    if (Date.now() - oldest.current.since >= FRESH_REQUEST_MS) return false
+    oldest.current.since = Date.now()
+    return true
+  }
+}
+
 export function usePeek({
-  client,
   store,
   navRows,
   selectedKey,
@@ -28,18 +43,19 @@ export function usePeek({
   mode,
   setMode,
   rerender,
-  reconcileRef,
+  reconcile,
   serverReady,
   attached,
   // Per-row backend wiring from App. `backendFor` resolves a row's adapter — opencode's included
-  // (H2): the transcript and `!` paths below ask whether it has listMessages/shell, and only the
-  // saved-reply queue branches on its name;
-  // `capabilitiesOf` is the only thing allowed to decide whether an answer key does anything, and
-  // falls back to opencode's flags for a row whose backend cannot be resolved.
+  // (H2): the transcript, `!` and answer paths below ask whether it has listMessages/shell/
+  // respondPermission/respondQuestion (#261). `backendRegistry` is how the saved-reply queue gets
+  // back to the adapter a queued reply was meant for, by the name it recorded.
   backendFor,
-  capabilitiesOf = () => OPENCODE_CAPABILITIES,
+  backendRegistry,
+  // #253: written by Peek on each render. Until it names this request as fully shown, y/a refuse.
+  permissionFit = { current: { fits: false, always: false } },
+  watchShell,
 }: {
-  client: RosterClient
   store: SessionStore
   navRows: RosterLine[]
   selectedKey: string | null
@@ -48,17 +64,20 @@ export function usePeek({
   mode: string
   setMode: (mode: string) => void
   rerender: () => void
-  reconcileRef: { current?: SeedChain | null }
+  reconcile: SeedChain
   serverReady: boolean
   attached: boolean
   backendFor: (row: RosterSession) => Backend
-  capabilitiesOf?: (row: RosterSession) => BackendCapabilities
+  backendRegistry: Record<string, Backend>
+  permissionFit?: { current: PermissionFit }
+  watchShell: (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string, failed?: () => void) => void
 }) {
   // "Undeliverable replies are saved and sent when the session's process starts again." Keyed by
   // `${projectKey}:${id}` so a saved reply follows its session and nothing else. Replies prefixed
   // with `!` are deliberately not saved — agent view doesn't either, because a shell command that
   // arrives much later is a different instruction than the one that was meant.
-  const savedReplies = useRef(new Map<string, string>())
+  // Each entry records the row's backend, so the re-send goes to the adapter that owns the session.
+  const savedReplies = useRef(new Map<string, { body: string; backend: string }>())
   // M15: per-key send epoch. sendReply's success path deletes the saved key, which makes "user
   // sent a newer reply directly" indistinguishable from "nothing happened" — a failed flush's
   // catch would then re-queue the stale body and a later poll would deliver it AFTER the newer
@@ -128,6 +147,8 @@ export function usePeek({
   // be answered by typing in the peek reply input.
   const peekPendingQuestions =
     mode === 'peek' && peekTarget ? store.pendingQuestionsFor(peekTarget.projectKey, peekTarget.id) : []
+  const repeatsPermission = useRepeatGuard(peekTarget, peekPending[0]?.id)
+  const repeatsQuestion = useRepeatGuard(peekTarget, peekPendingQuestions[0]?.id)
 
   // Sends a follow-up to the peeked session. A `!` prefix runs the rest as a shell command
   // instead: "Prefix a reply with `!` to send a Bash command instead."
@@ -139,16 +160,19 @@ export function usePeek({
     if (!body) return
     const key = `${row.projectKey}:${row.id}`
     const backend = backendFor(row)
-    // opencode-vs-everything-else, by the adapter's own name now that backendFor returns one for
-    // opencode rows too (H2): the saved-reply queue below is surface opencode alone has, not a
-    // question of whether an adapter exists.
-    const external = backend.name !== DEFAULT_BACKEND
+    // The saved-reply queue below is server surface the adapter declares (#322), not a question of
+    // whether an adapter exists or what it is called.
+    const external = !backend.capabilities.savedReplies
     // A `!` reply is the backend's shell route; the process-backed CLIs have no equivalent, and
     // sending the command as a prompt would run something else entirely.
     const shell = backend.shell
     if (bang && !shell) return setPeekError({ id: row.id, message: "! shell replies run on opencode only" })
     try {
-      if (shell && bang) await shell(row.id, body, row.projectKey)
+      if (shell && bang) {
+        const { running } = await shell(row.id, body, row.projectKey)
+        // Both: the error line for a peek still open here, the notice for one that has moved on.
+        watchShell(running, row.projectKey, row.id, body, () => setPeekError({ id: row.id, message: 'the shell command failed after it started' }))
+      }
       // A follow-up IS in the Backend contract (prompt()) — on opencode it is the same promptAsync
       // call this always made, and on both process backends it is a resume of the same session.
       else await backend.prompt(row.id, body, row.projectKey)
@@ -163,11 +187,10 @@ export function usePeek({
         setPeekError({ id: row.id, message: "couldn't run it — shell commands aren't saved" })
         return
       }
-      // The saved-reply queue re-sends through `client` off a string key alone, with no way back to
-      // the row's adapter — so a process-backed reply is reported as failed rather than queued to be
-      // delivered to the wrong place later.
+      // A backend that doesn't declare saved replies (a process backend refusing a resume) gets the
+      // failure reported rather than a silent retry on every poll.
       if (external) return setPeekError({ id: row.id, message: `couldn't send — ${backend.name} refused the resume` })
-      savedReplies.current.set(key, body)
+      savedReplies.current.set(key, { body, backend: backend.name })
       setPeekError({ id: row.id, message: "couldn't send — saved for when it's reachable" })
       rerender()
     }
@@ -179,14 +202,16 @@ export function usePeek({
   // send that fails goes straight back in the queue for the next tick.
   const flushSavedReplies = useRef(() => {})
   flushSavedReplies.current = () => {
-    for (const [key, body] of [...savedReplies.current]) {
+    for (const [key, saved] of [...savedReplies.current]) {
       const at = key.lastIndexOf(':')
       const projectKey = key.slice(0, at)
       const id = key.slice(at + 1)
       savedReplies.current.delete(key)
       const epoch = replyEpochs.current.get(key) ?? 0 // M15: captured before the send
-      client
-        .promptAsync(id, body, projectKey)
+      const backend = backendRegistry[saved.backend]
+      // Through the adapter that owns the session, never a raw opencode client (#322). One that has
+      // gone from the registry is a failed send: the reply stays queued.
+      ;(backend ? backend.prompt(id, saved.body, projectKey) : Promise.reject(new Error(`no ${saved.backend} backend`)))
         .then(() => rerender())
         .catch(() => {
           // Compare-and-swap: only re-queue when the slot is still empty AND no send for this key
@@ -195,7 +220,7 @@ export function usePeek({
           // direct sendReply success leaves the slot empty, so without the epoch check a failed
           // flush would resurrect a reply the user already superseded.
           if (!savedReplies.current.has(key) && (replyEpochs.current.get(key) ?? 0) === epoch) {
-            savedReplies.current.set(key, body)
+            savedReplies.current.set(key, saved)
           }
           rerender()
         })
@@ -204,10 +229,19 @@ export function usePeek({
 
   // Picks option N of the oldest pending question. The reply body is one answer array per
   // question, each holding the chosen labels, so a single choice is [[label]].
+  // A failed answer's recovery. The shared chain re-reads opencode's GET /permission and /question,
+  // which only knows opencode's requests: for any other backend it would "succeed" without the
+  // request in it, and the unanswered request would vanish (#322). Those resolve as unreconciled,
+  // so the caller re-applies the request it cleared.
+  const reconcileFor = (backend: Backend, projectKey: string) =>
+    backend.name === DEFAULT_BACKEND ? reconcile(projectKey) : Promise.resolve({ permissions: false, questions: false })
+
   const answerQuestion = async (index: number, row: RosterSession) => {
-    // Capability gate: there is no channel to deliver the answer on, so clearing the banner locally
-    // would be a lie the next poll would immediately contradict.
-    if (!capabilitiesOf(row).questions) {
+    // No respondQuestion: there is no channel to deliver the answer on, so clearing the banner
+    // locally would be a lie the next poll would immediately contradict.
+    const backend = backendFor(row)
+    const respond = backend.respondQuestion
+    if (!respond) {
       return setPeekError({ id: row.id, message: 'this backend has no way to take an answer — → to attach' })
     }
     const request = peekPendingQuestions[0]
@@ -217,10 +251,10 @@ export function usePeek({
     // Optimistic, matching the permission path: clear locally so the banner goes immediately.
     store.apply(row.projectKey, { type: 'question.replied', properties: { sessionID: row.id, requestID: request.id } })
     try {
-      await client.respondQuestion(request.id, [[option.label]], row.projectKey)
+      await respond(request.id, [[option.label]], row.projectKey)
     } catch {
       setPeekError({ id: row.id, message: "couldn't answer question" })
-      const reconcile = reconcileRef.current?.(row.projectKey) ?? Promise.resolve({ questions: false })
+      const reconcile = reconcileFor(backend, row.projectKey)
       reconcile.then((outcome) => {
         if (!outcome.questions) store.apply(row.projectKey, { type: 'question.asked', properties: request })
       })
@@ -304,14 +338,25 @@ export function usePeek({
         // reply, and that reply is allowed to start with a digit.
         questionOptions(peekPendingQuestions[0]).length > 0
       ) {
-        void answerQuestion(Number(input) - 1, peekTarget)
+        if (!repeatsQuestion()) void answerQuestion(Number(input) - 1, peekTarget)
+      } else if (replyEmpty && /^[1-9]$/.test(input) && peekTarget && severalQuestions(peekPendingQuestions[0])) {
+        setPeekError({ id: peekTarget.id, message: `it ${severalQuestions(peekPendingQuestions[0])}: → to attach and answer them` })
       } else if (replyEmpty && (input === 'y' || input === 'a' || input === 'd') && peekTarget && peekPending.length > 0) {
         const payload = peekPending[0] // oldest first
         // Same gate as answerQuestion: a backend whose denials are reported after the fact has
         // nothing listening for y/a/d, so the key says why instead of pretending.
-        if (!capabilitiesOf(peekTarget).questions) {
+        const backend = backendFor(peekTarget)
+        const respond = backend.respondPermission
+        if (!respond) {
           return setPeekError({ id: peekTarget.id, message: 'this backend has no way to take an answer — → to attach' })
         }
+        // #253: peek could not show the whole request (or, for `a`, what it saves), so it only takes
+        // a deny; approving means attaching and reading it there. The hint says so, and a refused key
+        // says why in the error line rather than doing nothing.
+        const problem = input === 'd' ? null : approvalProblem(permissionFit.current, payload, input === 'a' ? 'a' : 'y')
+        if (problem) return setPeekError({ id: peekTarget.id, message: problem })
+        // Silently: an error line would take the row a request that just fits needs, and withdraw y/a.
+        if (input !== 'd' && repeatsPermission()) return
         const reply = input === 'y' ? 'once' : input === 'a' ? 'always' : 'reject'
         setPeekError(null)
         // optimistic: apply the reply locally exactly as the real SSE permission.replied would,
@@ -320,8 +365,7 @@ export function usePeek({
           type: 'permission.replied',
           properties: { sessionID: peekTarget.id, requestID: payload.id, reply },
         })
-        client
-          .respondPermission(payload.id, reply, peekTarget.projectKey)
+        respond(payload.id, reply, peekTarget.projectKey)
           .catch(() => {
             setPeekError({ id: peekTarget.id, message: "couldn't answer permission" })
             // I1: a failed respond can mean the request never landed (server unreachable — the
@@ -334,8 +378,7 @@ export function usePeek({
             // same project and resurrect an already-answered permission. If the reconcile itself
             // couldn't reach the server, fall back to putting the permission back — an unanswered
             // request the user can't see is worse than one shown twice.
-            const reconcile =
-              reconcileRef.current?.(peekTarget.projectKey) ?? Promise.resolve({ permissions: false })
+            const reconcile = reconcileFor(backend, peekTarget.projectKey)
             reconcile.then((outcome) => {
               // Only the permission list matters here; an unrelated endpoint failing must not put
               // an answered permission back on screen.
@@ -356,7 +399,7 @@ export function usePeek({
 
   // M6: only surface peekError when it was raised for the session currently being peeked.
   const peekErrorMessage = peekError && peekTarget && peekError.id === peekTarget.id ? peekError.message : null
-  const savedReply = peekTarget ? savedReplies.current.get(`${peekTarget.projectKey}:${peekTarget.id}`) ?? null : null
+  const savedReply = peekTarget ? savedReplies.current.get(`${peekTarget.projectKey}:${peekTarget.id}`)?.body ?? null : null
 
   return {
     peekTarget,

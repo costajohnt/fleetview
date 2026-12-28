@@ -37,7 +37,8 @@ export function run(
   return importImpl()
     .then((cli) => cli.main())
     .catch((e) => {
-      console.error(e.message)
+      // stripControl's rule, inline: this file imports only node builtins.
+      console.error(String(e.message).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''))
       exitImpl(1)
     })
 }

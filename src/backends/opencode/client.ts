@@ -1,7 +1,8 @@
-import type { Session, ListedSession, OpencodeMessage, Project, PermissionAsked, QuestionAsked, OpencodeSessionStatus, StatusSnapshot, Worktree } from '../../types.ts'
-import { opencodeRequest } from './request.ts'
-import { isRecord } from '../../types.ts'
+import type { Session, ListedSession, OpencodeMessage, Project, PermissionAsked, QuestionAsked, OpencodeSessionStatus, ShellRun, StatusSnapshot, Worktree } from '../../types.ts'
+import { opencodeRequest, REQUEST_MS, waitingFetch } from './request.ts'
+import { httpStatus, isRecord } from '../../types.ts'
 import { OpencodeV2Client } from './client-v2.ts'
+import { CONTROL } from '../../text-utils.ts'
 
 // The three catalogue endpoints, named for the one field each caller reads off them (an agent's or
 // command's name, a provider's id and its model map). Same convention as types.ts: only what
@@ -115,7 +116,7 @@ export type RosterClient = {
   createSession(options?: { agent?: string; model?: ModelSelection }, directory?: string): Promise<{ id: string }>
   forkSession(id: string, directory?: string): Promise<{ id: string }>
   promptAsync(id: string, text: string, directory?: string): Promise<unknown>
-  runShell(id: string, command: string, directory?: string, agent?: string): Promise<unknown>
+  runShell(id: string, command: string, directory?: string, agent?: string): Promise<ShellRun>
   renameSession(id: string, title: string, directory?: string): Promise<unknown>
   deleteSession(id: string, directory?: string): Promise<unknown>
   abortSession(id: string, directory?: string): Promise<unknown>
@@ -131,13 +132,15 @@ export type RosterClient = {
 
 // opencode 1.x's server API, which is also the vocabulary the rest of fleetview reads, so it is
 // passed through as it comes. OpencodeV2Client (client-v2.ts) speaks 2.x into the same shapes.
-export class OpencodeV1Client {
+class OpencodeV1Client implements RosterClient {
   baseUrl: string
   fetch: typeof fetch
+  shellFetch: typeof fetch
 
-  constructor(baseUrl: string, fetchImpl: typeof fetch) {
+  constructor(baseUrl: string, fetchImpl: typeof fetch, shellFetch: typeof fetch) {
     this.baseUrl = baseUrl
     this.fetch = fetchImpl
+    this.shellFetch = shellFetch
   }
 
   // The typed methods below pin T to the opencode wire shape each endpoint returns (see types.ts).
@@ -168,7 +171,11 @@ export class OpencodeV1Client {
   renameSession(id: string, title: string, directory?: string) {
     return this.#req('PATCH', `/session/${encodeURIComponent(id)}`, { title }, directory)
   }
-  deleteSession(id: string, directory?: string) {
+  // 1.x's DELETE leaves a running turn going (2.x stops it), so it is stopped first.
+  async deleteSession(id: string, directory?: string) {
+    await this.abortSession(id, directory).catch((e: unknown) => {
+      if (httpStatus(e) !== 404) throw e
+    })
     return this.#req('DELETE', `/session/${encodeURIComponent(id)}`, undefined, directory)
   }
   listMessages(id: string, directory?: string) {
@@ -196,8 +203,21 @@ export class OpencodeV1Client {
   }
   // Agent view's `!` prefix: "Prefix a reply with `!` to send a Bash command instead." opencode
   // requires an agent for the shell call; `build` is its default primary agent.
-  runShell(id: string, command: string, directory?: string, agent: string = 'build') {
-    return this.#req('POST', `/session/${encodeURIComponent(id)}/shell`, { command, agent }, directory)
+  // #339: the route answers when the command exits, and closing the connection first interrupts the
+  // handler, which kills the command (opencode v1.18.9 session/prompt.ts shellImpl, forked as a child
+  // of the request fiber). So the request has no deadline; a refusal comes well inside REQUEST_MS,
+  // and silence past it means the command is running.
+  async runShell(id: string, command: string, directory?: string, agent: string = 'build'): Promise<ShellRun> {
+    const query = directory ? `?directory=${encodeURIComponent(directory)}` : ''
+    const running = opencodeRequest(this.shellFetch, this.baseUrl, 'POST', `/session/${encodeURIComponent(id)}/shell`, {
+      body: { command, agent },
+      auth: authHeader(),
+      query,
+      waits: true,
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const silence = new Promise<ShellRun>((resolve) => (timer = setTimeout(() => resolve({ running }), REQUEST_MS)))
+    return Promise.race([running.then((): ShellRun => ({})), silence]).finally(() => clearTimeout(timer))
   }
   // Worktree isolation. `directory` is the repository the worktree belongs to; the response carries
   // the new worktree's own directory, which is what every later call for that session uses.
@@ -229,22 +249,29 @@ export class OpencodeV1Client {
   }
 }
 
+// Rows whose `field` holds a control byte are dropped, not cleaned: the value is shown on screen and
+// sent back to the server, and a cleaned one would name nothing.
+const printable = <T extends Record<string, unknown>>(rows: T[] | null, field: string): T[] =>
+  (Array.isArray(rows) ? rows : []).filter((r) => !(isRecord(r) && CONTROL.test(String(r[field]))))
+
 // The client fleetview holds per server: asks once which API the server speaks (opencodeApi), then
 // hands every call to that version's client. The choice lives here and nowhere else.
-export class OpencodeClient {
+export class OpencodeClient implements RosterClient {
   baseUrl: string
   fetch: typeof fetch
+  shellFetch: typeof fetch
 
   #client: OpencodeV1Client | OpencodeV2Client | undefined
 
-  constructor(baseUrl: string, fetchImpl: typeof fetch = globalThis.fetch) {
+  constructor(baseUrl: string, fetchImpl: typeof fetch = globalThis.fetch, shellFetch: typeof fetch = waitingFetch) {
     this.baseUrl = baseUrl.replace(/\/$/, '')
     this.fetch = fetchImpl
+    this.shellFetch = shellFetch
   }
 
   // Not memoised until the server has answered: an unreachable one is asked again on the next call.
   async #wire() {
-    this.#client ??= (await opencodeApi(this.baseUrl, this.fetch)) === 2 ? new OpencodeV2Client(this.baseUrl, this.fetch, () => authHeader()) : new OpencodeV1Client(this.baseUrl, this.fetch)
+    this.#client ??= (await opencodeApi(this.baseUrl, this.fetch)) === 2 ? new OpencodeV2Client(this.baseUrl, this.fetch, () => authHeader()) : new OpencodeV1Client(this.baseUrl, this.fetch, this.shellFetch)
     return this.#client
   }
 
@@ -270,7 +297,10 @@ export class OpencodeClient {
     return (await this.#wire()).listMessages(id, directory)
   }
   async listProjects() {
-    return (await this.#wire()).listProjects()
+    const answer = await (await this.#wire()).listProjects()
+    // An error, not "no projects": the roster would take that as every session being gone.
+    if (!Array.isArray(answer)) throw new Error("the server's project list is not a list")
+    return printable(answer, 'worktree').map((p) => (Array.isArray(p.sandboxes) ? { ...p, sandboxes: p.sandboxes.filter((d) => !CONTROL.test(String(d))) } : p))
   }
   async abortSession(id: string, directory?: string) {
     return (await this.#wire()).abortSession(id, directory)
@@ -307,10 +337,10 @@ export class OpencodeClient {
     return wire instanceof OpencodeV2Client ? wire.statusSnapshot() : null
   }
   async listAgents() {
-    return (await this.#wire()).listAgents()
+    return printable(await (await this.#wire()).listAgents(), 'name')
   }
   async listCommands() {
-    return (await this.#wire()).listCommands()
+    return printable(await (await this.#wire()).listCommands(), 'name')
   }
   async providers() {
     return (await this.#wire()).providers()

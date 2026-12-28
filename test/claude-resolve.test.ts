@@ -31,11 +31,11 @@ test('#235 resolving an id reads only the transcript it names', async () => {
     writeFileSync(join(dir, `${id}.jsonl`), JSON.stringify({ type: 'user', cwd: '/repo/alpha', sessionId: id, message: { role: 'user', content: `prompt ${id}` } }) + '\n')
   const b = createClaudeBackend({ home, runDir: join(home, 'runs') })
   touched.length = 0
-  const found = await b.listSessions('/repo/alpha', 'aaaa')
+  const found = (await b.listSessionsIn(['/repo/alpha'], 'aaaa')).get('/repo/alpha')!
   expect(found.map((s) => [s.id, s.title])).toEqual([['aaaa-1111', 'prompt aaaa-1111']])
   expect(touched.filter((p) => p.startsWith(dir) && !p.endsWith('aaaa-1111.jsonl'))).toEqual([])
   // A shorter prefix still finds every session it matches; the caller decides what is ambiguous.
-  expect((await b.listSessions('/repo/alpha', 'aaa')).map((s) => s.id).sort()).toEqual(['aaaa-1111', 'aaab-2222'])
+  expect((await b.listSessionsIn(['/repo/alpha'], 'aaa')).get('/repo/alpha')!.map((s) => s.id).sort()).toEqual(['aaaa-1111', 'aaab-2222'])
   // And without one, the listing is the whole folder, as before.
-  expect((await b.listSessions('/repo/alpha')).map((s) => s.id).sort()).toEqual(ids)
+  expect((await b.listSessionsIn(['/repo/alpha'])).get('/repo/alpha')!.map((s) => s.id).sort()).toEqual(ids)
 })

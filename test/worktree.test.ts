@@ -1,6 +1,6 @@
-import { test, expect } from 'vitest'
+import { test, expect, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, utimesSync, symlinkSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, utimesSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import {
@@ -17,8 +17,13 @@ import {
   gitKindOf,
   createLocalWorktree,
   removeLocalWorktree,
+  removeSessionWorktree,
   isLocalWorktree,
+  opencodeWorktreeBranch,
+  putOnOpencodeBranch,
+  cappedGit,
 } from '../src/worktree.ts'
+import { GIT_SAFE_ARGS } from '../src/git-safe.ts'
 
 // The shape GET /project really returns — verified live against opencode 1.18.4, where creating a
 // worktree for a repo added its directory to that repo's `sandboxes` array and also published the
@@ -280,6 +285,7 @@ test('a parent on a detached HEAD is not a base, so real commits are not approve
 // false, so without the guard an unread count read as "nothing unpushed" and approved the delete.
 test('worktreeSafety refuses when the unpushed count cannot be parsed', () => {
   const run = ((cmd: any, args: string[]) => {
+    if (args.includes('ls-files')) return '' // no gitlinks
     if (args.includes('status')) return ''
     if (args.includes('rev-parse')) return 'origin/main'
     if (args.includes('rev-list')) return 'warning: refname is ambiguous'
@@ -287,6 +293,18 @@ test('worktreeSafety refuses when the unpushed count cannot be parsed', () => {
     throw new Error(`unexpected git ${args.join(' ')}`)
   }) as any
   expect(worktreeSafety('/wt', '/repo', run)).toEqual({ removable: false, dirty: false, unpushed: true, reason: 'could not count unpushed commits' })
+})
+
+// #356: if ls-files -s fails (e.g. maxBuffer exceeded on a large repo), worktreeSafety must
+// refuse rather than pass the worktree as safe. The call is inside the try-catch that yields
+// 'could not read the worktree', so errors are fail-closed.
+test('worktreeSafety refuses when ls-files -s throws, treating the worktree as unreadable', () => {
+  const run = ((cmd: any, args: string[]) => {
+    if (args.includes('config')) return '' // no filter drivers configured
+    if (args.includes('ls-files')) throw new Error('stdout maxBuffer length exceeded')
+    throw new Error(`unexpected git ${args.join(' ')}`)
+  }) as any
+  expect(worktreeSafety('/wt', '/repo', run)).toMatchObject({ removable: false, reason: 'could not read the worktree' })
 })
 
 // --- issue #71: `dir` and `parentDir` are paths the unauthenticated opencode server named, so the
@@ -430,6 +448,123 @@ test('a worktree with a submodule is kept, by worktreeSafety and by removeLocalW
   expect(existsSync(wt)).toBe(true)
 })
 
+// #356: `git add <dir>` where <dir> is a git repository stages a gitlink (mode 160000) in the
+// index without creating `.gitmodules`. The `.gitmodules` check alone passes such a worktree as
+// safe; the `ls-files -s` check catches the gitlink entry and refuses.
+test('a worktree with an embedded repo staged as a gitlink (no .gitmodules) is kept', () => {
+  const inner = makeRepo()
+  const outer = makeRepo()
+  const wt = makeWorktree(outer, 'embedded')
+  // Add inner repo as a plain directory inside the worktree, then stage it.
+  // git treats it as a gitlink (mode 160000) and does not create .gitmodules.
+  const nestedDir = join(wt, 'inner')
+  mkdirSync(nestedDir)
+  execFileSync('git', ['-C', nestedDir, 'init', '-q', '-b', 'main'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'config', 'user.email', 't@t'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'config', 'user.name', 't'], { stdio: 'ignore' })
+  writeFileSync(join(nestedDir, 'x.txt'), 'x\n')
+  execFileSync('git', ['-C', nestedDir, 'add', '-A'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', nestedDir, 'commit', '-qm', 'init'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', wt, 'add', 'inner'], { stdio: 'ignore' })
+  expect(existsSync(join(wt, '.gitmodules'))).toBe(false) // no .gitmodules — the old check would miss this
+  const lsOut = execFileSync('git', ['-C', wt, 'ls-files', '-s', 'inner'], { encoding: 'utf8' }).trim()
+  expect(lsOut.startsWith('160000 ')).toBe(true) // gitlink entry confirms an embedded repo
+  expect(worktreeSafety(wt, outer.dir)).toMatchObject({ removable: false, reason: 'contains submodules' })
+  expect(() => removeLocalWorktree(wt, outer.dir)).toThrow(/submodules/)
+  expect(existsSync(wt)).toBe(true)
+})
+
+// #338: the setting hides new files from `status` and from `worktree remove`'s own check alike.
+test('new files keep a worktree when config hides untracked files', () => {
+  const repo = makeRepo()
+  const wt = makeWorktree(repo, 'untracked')
+  writeFileSync(join(wt, 'new.txt'), 'work')
+  repo.g('config', 'status.showUntrackedFiles', 'no')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, dirty: true })
+  expect(() => removeLocalWorktree(wt, repo.dir)).toThrow()
+  expect(existsSync(join(wt, 'new.txt'))).toBe(true)
+})
+
+test('an upstream named like an option does not hide unpushed commits', () => {
+  const repo = makeRepo()
+  const wt = makeWorktree(repo, 'upstream')
+  execFileSync('git', ['-C', wt, 'commit', '-qm', 'work', '--allow-empty'])
+  repo.g('update-ref', 'refs/heads/--branches=zzz', 'main')
+  repo.g('config', 'branch.opencode/upstream.remote', '.')
+  repo.g('config', 'branch.opencode/upstream.merge', 'refs/heads/--branches=zzz')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, unpushed: true })
+})
+
+test('making a worktree in a partial clone never starts a fetch', () => {
+  const source = makeRepo()
+  source.g('config', 'uploadpack.allowFilter', 'true')
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-partial-'))
+  repos.push(base)
+  const clone = join(base, 'clone')
+  execFileSync('git', ['clone', '-q', '--no-checkout', '--filter=blob:none', `file://${source.dir}`, clone])
+  const script = join(base, 'transport.sh')
+  writeFileSync(script, `#!/bin/sh\ntouch '${join(base, 'ran')}'\nexit 1\n`, { mode: 0o755 })
+  execFileSync('git', ['-C', clone, 'config', 'remote.origin.uploadpack', script])
+  expect(() => createLocalWorktree(clone, 'partial', join(base, 'worktrees'))).toThrow()
+  expect(existsSync(join(base, 'ran'))).toBe(false)
+  const listed = (...args: string[]) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8' }).trim().split('\n')
+  expect(listed('worktree', 'list')).toHaveLength(1)
+  expect(listed('branch', '--list', 'fleetview/*')).toEqual([''])
+})
+
+// git 2.54 and later. The control shows this git runs such hooks at all; an older one skips.
+test('no hook defined in config runs while making, checking or removing a worktree', (ctx) => {
+  const repo = makeRepo()
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-hooks-'))
+  repos.push(base)
+  const ran = join(base, 'ran')
+  for (const event of ['post-index-change', 'reference-transaction', 'post-checkout']) {
+    repo.g('config', `hook.my ${event}.event`, event)
+    repo.g('config', `hook.my ${event}.command`, `touch '${ran}'`)
+  }
+  repo.g('update-ref', 'refs/heads/control', 'HEAD')
+  if (!existsSync(ran)) ctx.skip()
+  rmSync(ran)
+  const wt = createLocalWorktree(repo.dir, 'hooks', join(base, 'worktrees'))
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: true })
+  removeLocalWorktree(wt, repo.dir)
+  expect(existsSync(wt)).toBe(false)
+  expect(existsSync(ran)).toBe(false)
+})
+
+test('a driver or hook whose name is not UTF-8 is refused, since it cannot be overridden', () => {
+  for (const section of ['filter', 'hook']) {
+    const repo = makeRepo()
+    const wt = makeWorktree(repo, 'bytes')
+    appendFileSync(join(repo.dir, '.git', 'config'), Buffer.concat([Buffer.from(`[${section} "x`), Buffer.from([0xff]), Buffer.from('"]\n\tcommand = true\n')]))
+    expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: false, reason: 'could not read the worktree' })
+    expect(() => createLocalWorktree(repo.dir, 'more', join(repo.dir, '..', `${section}-worktrees`))).toThrow('unoverridable')
+  }
+})
+
+test('a name refused only inside the new worktree still leaves nothing behind', () => {
+  const repo = makeRepo()
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-gated-'))
+  repos.push(base)
+  writeFileSync(join(base, 'gated'), '[hook "a=b"]\n\tcommand = true\n')
+  repo.g('config', 'includeIf.onbranch:fleetview/**.path', join(base, 'gated'))
+  expect(() => createLocalWorktree(repo.dir, 'gated', join(base, 'worktrees'))).toThrow('unoverridable')
+  const listed = (...args: string[]) => execFileSync('git', ['-C', repo.dir, ...args], { encoding: 'utf8' }).trim().split('\n')
+  expect(listed('worktree', 'list')).toHaveLength(1)
+  expect(listed('branch', '--list', 'fleetview/*')).toEqual([''])
+})
+
+test('a worktree whose index listing is over 1MB can still be removed', () => {
+  const repo = makeRepo()
+  const git = (args: string[], input?: string) => execFileSync('git', ['-C', repo.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', input }).trim()
+  const blob = git(['hash-object', '-w', '--stdin'], 'x')
+  const pad = 'd'.repeat(200)
+  git(['update-index', '--index-info'], Array.from({ length: 5000 }, (_, i) => `100644 ${blob}\t${pad}/${i}\n`).join(''))
+  git(['commit', '-qm', 'many files'])
+  const wt = makeWorktree(repo, 'large')
+  expect(worktreeSafety(wt, repo.dir)).toMatchObject({ removable: true })
+})
+
 // --- #113.4: the merge-back command line ---
 
 test('mergeBackCommand names the parent repository and the session branch', () => {
@@ -568,4 +703,147 @@ test('rememberSandboxes takes a local worktree parent from the roster membership
   expect(isSandbox(parents, '/repo/beta')).toBe(false)
   expect(isSandbox(parents, '/repo/gamma')).toBe(false)
   expect(isSandbox(parents, '/wt/alpha/one')).toBe(true) // opencode's sandboxes still count
+})
+
+// #262: the one decision ^x^x and both `fleetview rm` paths make, with its parts injected.
+const removalDeps = () => ({
+  safety: vi.fn(() => ({ removable: true, reason: null })),
+  remove: vi.fn(() => Promise.resolve()),
+  removeLocal: vi.fn(),
+})
+
+test('removeSessionWorktree keeps a worktree another session still uses, before checking it', async () => {
+  const d = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 1, ...d, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'siblings',
+    reason: '1 other session still uses it',
+  })
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 2, ...d, isLocal: () => false })).toMatchObject({ reason: '2 other sessions still use it' })
+  expect(d.safety).not.toHaveBeenCalled()
+  expect(d.remove).not.toHaveBeenCalled()
+})
+
+test('removeSessionWorktree keeps an unsafe worktree with the safety reason', async () => {
+  const d = { ...removalDeps(), safety: vi.fn(() => ({ removable: false, reason: '2 unpushed commits' })) }
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...d, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'unsafe',
+    reason: '2 unpushed commits',
+  })
+  expect(d.safety).toHaveBeenCalledWith('/wt/a', '/repo')
+  expect(d.remove).not.toHaveBeenCalled()
+  d.safety.mockReturnValue({ removable: false, reason: null } as never)
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...d, isLocal: () => false })).toMatchObject({ reason: 'not safe to remove' })
+})
+
+test('removeSessionWorktree removes a local worktree with git and any other through the server', async () => {
+  const local = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...local, isLocal: () => true })).toEqual({ removed: true })
+  expect(local.removeLocal).toHaveBeenCalledWith('/wt/a', '/repo')
+  expect(local.remove).not.toHaveBeenCalled()
+
+  const server = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...server, isLocal: () => false })).toEqual({ removed: true })
+  expect(server.remove).toHaveBeenCalledWith('/wt/a', '/repo')
+  expect(server.removeLocal).not.toHaveBeenCalled()
+
+  // No repository recorded: git has nothing to remove it from, so the server is asked.
+  const norepo = removalDeps()
+  await removeSessionWorktree({ dir: '/wt/a', repo: undefined, siblings: 0, ...norepo, isLocal: () => true })
+  expect(norepo.removeLocal).not.toHaveBeenCalled()
+  expect(norepo.remove).toHaveBeenCalledWith('/wt/a', undefined)
+
+  const noServer = removalDeps()
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, safety: noServer.safety, removeLocal: noServer.removeLocal, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'unsupported',
+    reason: 'this server cannot remove worktrees',
+  })
+})
+
+test('removeSessionWorktree keeps the worktree when the removal throws, with the message', async () => {
+  const server = { ...removalDeps(), remove: vi.fn(() => Promise.reject(new Error('DELETE /experimental/worktree \x1b\x07500'))) }
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...server, isLocal: () => false })).toEqual({
+    removed: false,
+    why: 'failed',
+    reason: 'removal failed: DELETE /experimental/worktree 500',
+  })
+  const local = {
+    ...removalDeps(),
+    removeLocal: vi.fn(() => {
+      throw new Error('contains submodules')
+    }),
+  }
+  expect(await removeSessionWorktree({ dir: '/wt/a', repo: '/repo', siblings: 0, ...local, isLocal: () => true })).toEqual({
+    removed: false,
+    why: 'failed',
+    reason: 'removal failed: contains submodules',
+  })
+})
+
+// opencode 2.x branch plumbing (#262, moved from client-v2.ts). The real-git paths are covered through
+// the client in client-v2.test.ts; these pin the argv and the undo order with an injected runner.
+const plumbing = (fail: (args: string[]) => string | undefined) => {
+  const seen: string[][] = []
+  const run = ((_cmd: string, args: string[]) => {
+    seen.push(args)
+    if (args.includes('config')) return '' // no filter drivers configured
+    const out = fail(args.slice(args.indexOf('-C') + 2))
+    if (out === undefined) throw Object.assign(new Error('Command failed'), { stderr: 'fatal: no' })
+    return out
+  }) as any
+  return { run, seen, ops: () => seen.filter((a) => !a.includes('config')).map((a) => a.slice(a.indexOf('-C') + 2).join(' ')) }
+}
+
+test('opencodeWorktreeBranch names only an opencode/ branch of a worktree the repository lists', () => {
+  const porcelain = 'worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /wt/a\nHEAD abc\nbranch refs/heads/opencode/a\n\nworktree /wt/b\nHEAD abc\nbranch refs/heads/mine'
+  const { run, seen } = plumbing(() => porcelain)
+  expect(opencodeWorktreeBranch('/repo', '/wt/a', run)).toBe('opencode/a')
+  expect(opencodeWorktreeBranch('/repo', '/wt/b', run)).toBeUndefined()
+  expect(opencodeWorktreeBranch('/repo', '/wt/c', run)).toBeUndefined()
+  expect(opencodeWorktreeBranch('/repo', '/wt/a', plumbing(() => undefined).run)).toBeUndefined()
+  for (const args of seen) expect(args.slice(0, GIT_SAFE_ARGS.length)).toEqual(GIT_SAFE_ARGS)
+})
+
+test('putOnOpencodeBranch steps around a taken name, with the safe overrides on every call', async () => {
+  const { run, seen, ops } = plumbing((a) => (a[0] === 'symbolic-ref' && a[1] === '-q' ? undefined : a[0] === 'branch' ? 'opencode/wt\nopencode/wt-x' : ''))
+  const remove = vi.fn(() => Promise.resolve())
+  await putOnOpencodeBranch('/x/wt', remove, run)
+  expect(ops()).toEqual([
+    'symbolic-ref -q HEAD',
+    'branch --list opencode/wt* --format=%(refname:short)',
+    'update-ref refs/heads/opencode/wt-2 HEAD ',
+    'symbolic-ref HEAD refs/heads/opencode/wt-2',
+  ])
+  for (const args of seen) expect(args.slice(0, GIT_SAFE_ARGS.length)).toEqual(GIT_SAFE_ARGS)
+  expect(remove).not.toHaveBeenCalled()
+})
+
+test('putOnOpencodeBranch leaves a worktree already on a branch alone', async () => {
+  const { run, ops } = plumbing(() => 'refs/heads/opencode/wt')
+  await putOnOpencodeBranch('/x/wt', () => Promise.resolve(), run)
+  expect(ops()).toEqual(['symbolic-ref -q HEAD'])
+})
+
+test('putOnOpencodeBranch undoes the branch, then the worktree, and names what it could not undo', async () => {
+  const failing = (undo: boolean) => plumbing((a) => (a[0] === 'symbolic-ref' || (a[0] === 'update-ref' && a[1] === '-d' && !undo) ? undefined : ''))
+  const clean = failing(true)
+  const remove = vi.fn(() => Promise.resolve())
+  await expect(putOnOpencodeBranch('/x/wt', remove, clean.run)).rejects.toThrow(/^git symbolic-ref: fatal: no$/)
+  expect(clean.ops().at(-1)).toBe('update-ref -d refs/heads/opencode/wt')
+  expect(remove).toHaveBeenCalledTimes(1)
+
+  const stuck = failing(false)
+  await expect(putOnOpencodeBranch('/x/wt', () => Promise.reject(new Error('500')), stuck.run)).rejects.toThrow(
+    'git symbolic-ref: fatal: no; left behind: branch opencode/wt, worktree /x/wt',
+  )
+})
+
+// A git hung on a directory the server named must not hang the dispatch (#262).
+test('cappedGit adds the 10s timeout to every call it runs', () => {
+  const seen: any[] = []
+  const run = cappedGit(((_f: string, _a: string[], opts: any) => (seen.push(opts), '')) as any)
+  run('git', ['status'], { encoding: 'utf8' } as any)
+  expect(seen[0]).toMatchObject({ encoding: 'utf8', timeout: 10_000 })
 })

@@ -1,12 +1,17 @@
 import { test, expect, vi } from 'vitest'
-import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listSessions, runAttach, runLogs, runRm, runStatus, runStop } from '../src/commands.ts'
+import { listSessions, runAdd, runAnswer, runAttach, runLogs, runRm, runStatus, runStop, runWatch } from '../src/commands.ts'
+import { withFileLockIfFree } from '../src/paths.ts'
+import { loadSeen } from '../src/seen-store.ts'
 import { createClaudeBackend } from '../src/backends/claude/index.ts'
 import { encodeProjectDir } from '../src/backends/claude/projects.ts'
+import { createLocalWorktree } from '../src/worktree.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
 import { noteOpencodeApi } from '../src/backends/opencode/client.ts'
+import { listIn, SERVER_FILE } from './helpers.ts'
 
 // M10: the shell commands see every backend, not only opencode. claude is the real adapter over a
 // fake ~/.claude (so discovery is the same code the roster runs); opencode is a fake client.
@@ -68,7 +73,7 @@ function setup({ opencodeUp = true, opencodeSessions = [{ id: 'ses_open1', title
 
 test('--json lists every backend, each row naming its backend', async () => {
   const h = setup()
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   const rows = JSON.parse(h.out.join('\n'))
   expect(rows.map((r: any) => [r.id, r.backend])).toEqual([
     ['ses_open1', 'opencode'],
@@ -83,7 +88,7 @@ test('ls asks a server-wide status snapshot once instead of each project\'s stat
   const h = setup()
   const statusOf = vi.fn(() => Promise.resolve({ ses_open1: { type: 'busy' } } as any))
   ;(h.client as any).statusSnapshot = vi.fn(() => Promise.resolve(statusOf))
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   expect(h.client.sessionStatus).not.toHaveBeenCalled()
   expect(statusOf).toHaveBeenCalledWith('/x/alpha', expect.arrayContaining([expect.objectContaining({ id: 'ses_open1' })]))
   expect(JSON.parse(h.out.join('\n')).find((r: any) => r.id === 'ses_open1')).toMatchObject({ state: 'working' })
@@ -91,7 +96,7 @@ test('ls asks a server-wide status snapshot once instead of each project\'s stat
 
 test('without opencode, --json still lists claude sessions and says why on stderr only', async () => {
   const h = setup({ opencodeUp: false })
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   expect(JSON.parse(h.out.join('\n')).map((r: any) => r.id)).toEqual([CLAUDE_ID])
   expect(h.errs).toEqual(['fleetview: opencode is not installed; showing claude sessions only'])
   expect(h.codes).toEqual([])
@@ -100,7 +105,7 @@ test('without opencode, --json still lists claude sessions and says why on stder
 
 test('with no other backend, opencode missing is still an error', async () => {
   const h = setup({ opencodeUp: false })
-  await listSessions({ command: 'ls', json: true }, h.ensureServer, '/tmp/s.json', { ...h.lsDeps, backends: {} })
+  await listSessions({ command: 'ls', json: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, backends: {} })
   expect(h.errs).toEqual([OPENCODE_MISSING])
   expect(h.codes).toEqual([1])
   expect(h.out).toEqual([])
@@ -118,9 +123,9 @@ test('--json names the backend of a session that only its event stream has repor
     ...h.claude,
     events,
     createNormaliser: () => () => [{ type: 'session.status' as const, properties: { sessionID: 'evt-only', status: { type: 'busy' as const } } }],
-    listSessions: async () => [],
+    listSessionsIn: listIn(() => []),
   }
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', { ...h.lsDeps, backends: { claude: fake } })
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, backends: { claude: fake } })
   const row = JSON.parse(h.out.join('\n')).find((r: any) => r.id === 'evt-only')
   expect(row).toMatchObject({ backend: 'claude' })
 })
@@ -134,7 +139,7 @@ const startRun = (runDir: string) => {
 test('a running claude session reads working in ls, through the same event fold the roster uses', async () => {
   const h = setup({ opencodeUp: false })
   startRun(h.runDir)
-  await listSessions({ command: 'ls', json: true }, h.ensureServer, '/tmp/s.json', h.lsDeps)
+  await listSessions({ command: 'ls', json: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
   expect(JSON.parse(h.out.join('\n'))).toMatchObject([{ id: CLAUDE_ID, backend: 'claude', state: 'working' }])
 })
 
@@ -168,13 +173,19 @@ test('an opencode id still resolves to opencode with claude in the mix', async (
 test('stop on a running opencode session records it as stopped for ls', async () => {
   const h = setup()
   const seenFile = join(mkdtempSync(join(tmpdir(), 'fleetview-all-seen-')), 'seen.json')
-  await runStop({ command: 'stop', id: 'ses_open1' }, { ...h.deps, seenFile: () => seenFile })
+  let locked = false
+  const loadSeenImpl = (file: string) => {
+    locked = !withFileLockIfFree(file, () => {}) // read and written under the lock the TUI's own save takes
+    return loadSeen(file)
+  }
+  await runStop({ command: 'stop', id: 'ses_open1' }, { ...h.deps, seenFile: () => seenFile, loadSeenImpl })
+  expect(locked).toBe(true)
   expect(h.out).toEqual(['stopped ses_open1'])
   expect(JSON.parse(readFileSync(seenFile, 'utf8'))['/x/alpha:ses_open1']).toMatchObject({ hasRun: true, stopped: true })
   h.client.sessionStatus = vi.fn(() => Promise.resolve({} as any)) // what the server says once the abort lands
   // ...and the interrupted turn's abort error bumps time.updated just after the abort returned.
   h.client.listSessions = vi.fn((dir: string) => Promise.resolve(dir === '/x/alpha' ? [{ id: 'ses_open1', title: 'opencode work', time: { created: 1, updated: Date.now() + 50 } }] : []))
-  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, '/tmp/s.json', { ...h.lsDeps, seenFile: () => seenFile, loadSeenImpl: undefined as any })
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, seenFile: () => seenFile, loadSeenImpl: undefined as any })
   expect(JSON.parse(h.out.slice(1).join('\n')).find((r: any) => r.id === 'ses_open1').state).toBe('stopped')
 })
 
@@ -215,9 +226,20 @@ test('stop reports an abort the server refused instead of throwing', async () =>
 test('stop on a claude session signals its run through the claude adapter', async () => {
   const h = setup({ opencodeUp: false })
   startRun(h.runDir)
-  await runStop({ command: 'stop', id: CLAUDE_ID.slice(0, 8) }, h.deps)
+  const saveSeenImpl = vi.fn()
+  await runStop({ command: 'stop', id: CLAUDE_ID.slice(0, 8) }, { ...h.deps, saveSeenImpl })
+  // Owned by claude, so an opencode-only roster does not prune the stop (#354).
+  expect(saveSeenImpl.mock.calls[0][1][`/x/beta:${CLAUDE_ID}`]).toMatchObject({ stopped: true, origin: 'claude' })
   expect(h.killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
   expect(h.out).toEqual([`stopped ${CLAUDE_ID}`])
+})
+
+// `ls` builds a fresh store, so the stop has to come back from seen.json through claude's real events.
+test('ls shows a claude session stopped earlier as stopped, not done', async () => {
+  const h = setup({ opencodeUp: false })
+  const seen = { [`/x/beta:${CLAUDE_ID}`]: { updated: Date.now() + 60_000, hasRun: true, stopped: true, origin: 'claude' } }
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, { ...h.lsDeps, loadSeenImpl: () => seen })
+  expect(JSON.parse(h.out.join('\n'))[0]).toMatchObject({ id: CLAUDE_ID, state: 'stopped' })
 })
 
 test('stop on a claude session with nothing running says so rather than "stopped"', async () => {
@@ -324,10 +346,10 @@ test('logs on a claude session prints its transcript', async () => {
 // rather than every transcript in every directory it looks in.
 test('resolving an id hands it to each backend listing as a prefix', async () => {
   const h = setup()
-  const listSessions = vi.fn(h.claude.listSessions)
-  await runLogs({ command: 'logs', id: CLAUDE_ID.slice(0, 8) }, { ...h.deps, backends: { claude: { ...h.claude, listSessions } } })
-  expect(listSessions.mock.calls.length).toBeGreaterThan(0)
-  expect(listSessions.mock.calls.every((c) => c[1] === CLAUDE_ID.slice(0, 8))).toBe(true)
+  const listSessionsIn = vi.fn(h.claude.listSessionsIn)
+  await runLogs({ command: 'logs', id: CLAUDE_ID.slice(0, 8) }, { ...h.deps, backends: { claude: { ...h.claude, listSessionsIn } } })
+  expect(listSessionsIn.mock.calls.length).toBeGreaterThan(0)
+  expect(listSessionsIn.mock.calls.every((c) => c[1] === CLAUDE_ID.slice(0, 8))).toBe(true)
   expect(h.out).toEqual(['you: fix the flaky test'])
 })
 
@@ -378,4 +400,74 @@ test('logs shows a user abort as stopped rather than an error', async () => {
   )
   await runLogs({ command: 'logs', id: 'ses_open1' }, h.deps)
   expect(h.out).toEqual(['stopped', 'stopped', 'error: APIError: overloaded'])
+})
+
+// #263: add, answer and watch resolve ids through the same all-backend lookup as attach/logs/stop/rm.
+test('add adopts a claude session, recording its backend', async () => {
+  const h = setup({ opencodeUp: false })
+  writeFileSync(h.rosterFile, JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [] }))
+  await runAdd({ command: 'add', id: CLAUDE_ID.slice(0, 8), cwd: '/x/beta' }, h.deps)
+  expect(h.out).toEqual([`added ${CLAUDE_ID}`])
+  expect(JSON.parse(readFileSync(h.rosterFile, 'utf8')).sessions).toEqual([
+    expect.objectContaining({ worktree: '/x/beta', id: CLAUDE_ID, backend: 'claude' }),
+  ])
+})
+
+// #340: opencode never lists a worktree fleetview made, so the membership has to name its repository,
+// or the row has no group and `fleetview rm` keeps the worktree.
+test('add of a claude session in a fleetview-made worktree records the repository', async () => {
+  const h = setup({ opencodeUp: false })
+  writeFileSync(h.rosterFile, JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [] }))
+  vi.stubEnv('XDG_DATA_HOME', realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-all-data-'))))
+  try {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-all-repo-')))
+    const g = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'ignore' })
+    g('init', '-q', '-b', 'main')
+    g('commit', '-q', '--allow-empty', '-m', 'init')
+    const wt = createLocalWorktree(repo, 'fix it')
+    const claude = { ...h.claude, listSessionsIn: listIn((dir) => (dir === wt ? [{ id: 'wt-session' }] : [])) }
+    await runAdd({ command: 'add', id: 'wt-session', cwd: wt }, { ...h.deps, backends: { claude } })
+    expect(h.out).toEqual(['added wt-session'])
+    expect(JSON.parse(readFileSync(h.rosterFile, 'utf8')).sessions).toEqual([expect.objectContaining({ worktree: wt, id: 'wt-session', backend: 'claude', repo })])
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+test('add of an opencode session with claude in the mix records no backend', async () => {
+  const h = setup()
+  await runAdd({ command: 'add', id: 'ses_open1' }, h.deps)
+  expect(h.out).toEqual(['added ses_open1'])
+  const added = JSON.parse(readFileSync(h.rosterFile, 'utf8')).sessions.find((m: any) => m.id === 'ses_open1')
+  expect(added).toEqual(expect.objectContaining({ worktree: '/x/alpha' }))
+  expect(added.backend).toBe(undefined)
+})
+
+test('answer and watch name the backend they cannot act on instead of reporting no match', async () => {
+  for (const [what, run] of [
+    ['answered', (deps: any) => runAnswer({ command: 'answer', id: CLAUDE_ID, reply: 'y' }, deps)],
+    ['watched', (deps: any) => runWatch({ command: 'watch', id: CLAUDE_ID }, deps)],
+  ] as const) {
+    const h = setup()
+    await run(h.deps)
+    expect(h.errs).toEqual([`claude sessions can't be ${what} from the shell; fleetview attach ${CLAUDE_ID} to reach it`])
+    expect(h.codes).toEqual([1])
+  }
+})
+
+test('the same id prefix is ambiguous to add as it is to stop', async () => {
+  const h = setup({ opencodeSessions: [{ id: 'c1a0de00-other', title: 'x', time: { created: 1, updated: 1 } }] })
+  const before = readFileSync(h.rosterFile, 'utf8')
+  await runAdd({ command: 'add', id: 'c1a0de00' }, h.deps)
+  expect(h.errs[0]).toMatch(/^c1a0de00 matches 2 sessions/)
+  expect(h.codes).toEqual([1])
+  expect(readFileSync(h.rosterFile, 'utf8')).toBe(before)
+})
+
+test('--json escapes the control bytes JSON.stringify leaves raw', async () => {
+  const h = setup({ opencodeSessions: [{ id: 'ses_open1', title: 't', agent: 'build\u009b', time: { created: 1, updated: 3000 } }] })
+  await listSessions({ command: 'ls', json: true, all: true }, h.ensureServer, SERVER_FILE, h.lsDeps)
+  const text = h.out.join('\n')
+  expect(text).not.toMatch(/[\x7f-\x9f]/)
+  expect(JSON.parse(text).find((r: any) => r.id === 'ses_open1').agent).toBe('build\u009b')
 })

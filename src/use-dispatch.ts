@@ -1,14 +1,17 @@
 import { basename } from 'node:path'
 import { existsSync } from 'node:fs'
-import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
+import { isProcessBackend } from './backends/index.ts'
 import { shouldIsolate, worktreeName, logNameCollision, logDispatchDebug, createLocalWorktree, removeLocalWorktree } from './worktree.ts'
 import { stripControl, truncateGraphemes } from './text-utils.ts'
-import type { AttachTarget, Backend, ListedSession, ModelPair, ProcessBackend, Project, StreamProject, Worktree } from './types.ts'
+import { assertSessionId, MalformedSessionId } from './backends/session-id.ts'
+import { httpStatus } from './types.ts'
+import type { AttachTarget, Backend, ListedSession, ModelPair, ProcessBackend, Project, Worktree } from './types.ts'
+import type { Discovery } from './use-discovery.ts'
 import type { SeenMap } from './seen-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 
-// Dispatch, lifted out of App the same way usePeek and useDiscovery were: one path, with the
+// Dispatch, lifted out of App the same way usePeek was: one path, with the
 // opencode and process-backed-CLI differences as route hooks (#187). Everything App owns and
 // this needs is passed in explicitly; the hook is re-invoked per render, so each returned
 // `dispatch` closes over that render's values exactly as the inline functions did.
@@ -36,7 +39,6 @@ const isolationFailure = (e: unknown, target: string) => {
 const notIsolated = (refused: string) => `not isolated${refused ? ` (worktree failed: ${refused})` : ''}, it edits the checkout`
 
 export function useDispatch({
-  client,
   store,
   seen,
   backendRegistry,
@@ -49,6 +51,11 @@ export function useDispatch({
   input,
   setInput,
   flash,
+  // Sticky notice for the steps between Enter and the confirmation: the prompt clears at once, and
+  // without this the seconds a worktree and session take to make read as nothing happening.
+  progress = () => {},
+  // Reports a shell job that fails after its call was taken.
+  watchShell,
   attach,
   // Display placeholders back to what was actually pasted, and where a dispatch lands — both
   // stay in App (the paste buffer belongs to the input handler, the target resolution to the
@@ -56,12 +63,11 @@ export function useDispatch({
   expandPastes,
   dispatchTarget,
   // App-side roster addition (updateRoster + withMember), so the membership helpers stay
-  // private to app.ts — the counterpart of useDiscovery's onSessionDeleted.
+  // private to app.ts — the counterpart of discovery's onSessionDeleted.
   addMember,
-  seededProjectKeys,
-  setOfflineProjects,
-  streamProjectRef,
-  activateBackendRef,
+  // The discovery controller: the dispatch's own evidence (listed, offline) goes to it, and it starts
+  // streaming a new worktree or backend without waiting for the next poll.
+  discovery,
   // Post-dispatch auto-select: the selection lands on the row the dispatch just created, so the
   // next Enter attaches to it. By identity (the ref), not a key — the row may render a poll
   // later, and App's identity re-resolution keeps looking every render until it appears.
@@ -69,7 +75,6 @@ export function useDispatch({
   setSelectedKey,
   dirExistsImpl = existsSync,
 }: {
-  client: RosterClient
   store: SessionStore
   seen?: SeenMap
   backendRegistry: Record<string, Backend>
@@ -82,14 +87,13 @@ export function useDispatch({
   input: string
   setInput: (value: string | ((current: string) => string)) => void
   flash: (message: string, ms?: number) => void
+  progress?: (message: string | null) => void
+  watchShell: (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string) => void
   attach: (row: AttachTarget, notice?: string) => void
   expandPastes: (text: string) => string
   dispatchTarget: (repo?: string) => string | undefined
   addMember: (worktree: string, id: string, extra?: Record<string, unknown>) => void
-  seededProjectKeys: { current: Set<string> }
-  setOfflineProjects: (updater: (s: Set<string>) => Set<string>) => void
-  streamProjectRef: { current: StreamProject | null }
-  activateBackendRef: { current: ((name: string, directory?: string) => Promise<void>) | null }
+  discovery: Pick<Discovery, 'noteSeeded' | 'setOffline' | 'streamProject' | 'activateBackend'>
   selectedSessionRef: { current: { projectKey: string; id: string } | null }
   setSelectedKey: (key: string | null) => void
   dirExistsImpl?: (dir: string) => boolean
@@ -103,13 +107,9 @@ export function useDispatch({
   // row reflect the backend's own record now rather than on the next poll, and the offline-list
   // cleanup a successful dispatch has just proven right.
   const noteDispatchedProject = (worktree: string, list: ListedSession[]) => {
-    seededProjectKeys.current.add(worktree)
+    discovery.noteSeeded(worktree)
     store.setSessions(worktree, list, seen)
-    setOfflineProjects((s) => {
-      const next = new Set(s)
-      next.delete(worktree)
-      return next
-    })
+    discovery.setOffline(worktree, false)
   }
 
   // Where a dispatch's backend-specific steps differ, as hooks on the one dispatch below (#187).
@@ -121,8 +121,8 @@ export function useDispatch({
     // Whether ⌥⏎ attaches straight after. A process backend's headless run is still working, and an
     // interactive --resume beside it is a second writer (audit 2026-11-07 H1), so it only says so.
     attaches: boolean
-    // Whether a failure flags the project offline. A process backend's failure is its CLI, not
-    // reachability, so only opencode's does.
+    // Whether a failure to reach the backend flags the project offline. A process backend's failure
+    // is its CLI, not reachability, so only opencode's does.
     marksOffline: boolean
     // Makes the isolated worktree and returns its directory; a throw falls back to the checkout.
     makeWorktree: (target: string, text: string) => Promise<string>
@@ -134,10 +134,11 @@ export function useDispatch({
     start: (directory: string, text: string, repo: string | undefined, created: (running?: boolean) => void) => Promise<string>
     // The post-dispatch listing, which noteDispatchedProject applies.
     relist: (directory: string) => Promise<ListedSession[]>
-    failed: (worktreeRemoved: boolean) => string
+    failed: (worktreeRemoved: boolean, offline: boolean) => string
   }
 
-  const opencodeRoute = (shell: boolean, agent: string | undefined): DispatchRoute => ({
+  // The server route, over the client the adapter itself exposes (Backend.serverClient), not App's.
+  const opencodeRoute = (client: RosterClient, shell: boolean, agent: string | undefined): DispatchRoute => ({
     on: '',
     noProjects: 'no opencode projects discovered yet',
     attaches: true,
@@ -160,12 +161,19 @@ export function useDispatch({
       // Stream it immediately rather than waiting for the poll to notice a new project — this is
       // the row the user is about to watch start. A failure here is not an isolation failure: the
       // worktree exists and the session goes into it.
-      await streamProjectRef.current?.(made.directory)?.catch(() => {})
+      await discovery.streamProject(made.directory).catch(() => {})
       return made.directory
     },
     dropWorktree: async (directory, target) => (await client.removeWorktree?.(directory, target).then(() => true, () => false)) ?? false,
     async start(directory, text, _repo, created) {
+      // A launch directory opencode has never listed is not streaming yet, and the poll may not reach
+      // it for an interval (or ever, for a non-repository filed under `global`). A no-op for anything
+      // already streaming, which includes a worktree makeWorktree just made.
+      await discovery.streamProject(directory).catch(() => {})
       const session = await client.createSession({ agent, model: dispatchModel }, directory)
+      // The server picks this id; it goes into roster.json and onto the row. Checked before
+      // created(), so an isolated worktree made for it is dropped: nothing could reach the session.
+      assertSessionId(session.id)
       created()
       // opencode names the session itself once the first turn lands; until then the row would read
       // "New session - <timestamp>", so show what was asked for.
@@ -177,12 +185,17 @@ export function useDispatch({
       addMember(directory, session.id, { ...(shell ? { shell: true } : {}), prompt: text.slice(0, 2000) })
       // Same launch --agent fallback — a `fleetview --agent foo` run must not silently send `!` jobs
       // as 'build' (the CLI's runBg --exec honors it).
-      if (shell) await client.runShell(session.id, text, directory, agent ?? 'build')
-      else await client.promptAsync(session.id, text, directory)
+      if (shell) {
+        const { running } = await client.runShell(session.id, text, directory, agent ?? 'build')
+        watchShell(running, directory, session.id, text)
+      } else await client.promptAsync(session.id, text, directory)
       return session.id
     },
     relist: (directory) => client.listSessions(directory),
-    failed: (worktreeRemoved) => (worktreeRemoved ? 'dispatch failed — worktree removed, project marked offline' : 'dispatch failed — project marked offline'),
+    failed: (worktreeRemoved, offline) => {
+      const also = [worktreeRemoved && 'worktree removed', offline && 'project marked offline'].filter(Boolean).join(', ')
+      return also ? `dispatch failed — ${also}` : 'dispatch failed'
+    },
   })
 
   const processRoute = (name: string, backend: ProcessBackend, agent: string | undefined): DispatchRoute => ({
@@ -205,7 +218,7 @@ export function useDispatch({
       // Streaming starts before the dispatch, not after: the run can finish inside the poll interval
       // and a subscription attached afterwards would miss the whole of it. A fresh worktree is in no
       // project record, so it is named explicitly.
-      await activateBackendRef.current?.(name, directory)
+      await discovery.activateBackend(name, directory)
       const ref = await backend.dispatch({
         prompt: text,
         directory,
@@ -225,10 +238,10 @@ export function useDispatch({
       addMember(directory, ref.id, { prompt: text.slice(0, 2000), backend: name, ...(repo ? { repo } : {}) })
       return ref.id
     },
-    // The same per-row origin-tagging the periodic listing does (streamBackend). A CLI that hasn't
+    // The same per-row origin-tagging the periodic listing does (streamBackendIn). A CLI that hasn't
     // written its record yet just lists without the new row, and the next poll catches up.
     async relist(directory) {
-      const list = backend.normaliseSessions(await backend.listSessions(directory))
+      const list = backend.normaliseSessions((await backend.listSessionsIn([directory])).get(directory))
       for (const s of list) store.noteOrigin(directory, s.id, name)
       return list
     },
@@ -244,7 +257,7 @@ export function useDispatch({
     // Coalesce to undefined (not null) when neither is set — createSession omits the field entirely.
     const effectiveAgent = agent ?? initialAgent ?? undefined
     let route: DispatchRoute
-    if (name === DEFAULT_BACKEND) route = opencodeRoute(shell, effectiveAgent)
+    if (backend?.capabilities.serverDispatch && backend.serverClient) route = opencodeRoute(backend.serverClient, shell, effectiveAgent)
     else if (!isProcessBackend(backend)) return flash(`no ${name} backend`)
     // `!` is opencode's shell-job route (POST /session/:id/shell); a process-backed CLI has no
     // equivalent, and quietly sending the command as a prompt would run something else entirely.
@@ -273,12 +286,15 @@ export function useDispatch({
     // isolate=false (FLEETVIEW_NO_ISOLATE) skips the worktree entirely — the session edits the
     // checkout directly, agent view's `bgIsolation: "none"`. Isolation stays the default.
     const wantIsolation = shouldIsolate(target, projects, parents)
+    const into = `${basename(target) || target}${route.on}`
+    const step = (what: string) => progress(`dispatching into ${into} — ${what}…`)
     let directory = target
     let isolated = false
     let refused = ''
     let worktreeRemoved = false
     try {
       if (isolate && wantIsolation) {
+        step('creating worktree')
         try {
           directory = await route.makeWorktree(target, text)
           isolated = true
@@ -293,6 +309,7 @@ export function useDispatch({
           refused = isolationFailure(e, target)
         }
       }
+      step('starting session')
       const id = await route.start(directory, text, isolated ? target : undefined, (running = false) => {
         created = true
         dispatched ||= running
@@ -317,20 +334,27 @@ export function useDispatch({
       // it couldn't be made (a warning).
       const why = isolated || !wantIsolation ? '' : isolate ? notIsolated(refused) : 'isolation off, it edits the checkout'
       const when = thenAttach && !attachNow ? '; attach when it finishes' : ''
-      const said = `dispatched into ${basename(target) || target}${route.on}${when}${why ? ` — ${why}` : ''}`
+      const said = `dispatched into ${into}${when}${why ? ` — ${why}` : ''}`
       // #204: an attach takes the screen, so the warning waits for the return to the roster rather
       // than flashing unseen behind it. A plain confirmation isn't worth one there.
-      if (attachNow) attach({ id, projectKey: directory }, why ? said : undefined)
+      if (attachNow) {
+        progress(null) // the attach takes the screen; a progress line left behind would greet the return
+        attach({ id, projectKey: directory }, why ? said : undefined)
+      }
       else flash(said, why || when ? 5000 : undefined)
-    } catch {
+    } catch (e) {
       // The worktree was made for this session and nothing else: with no session in it, nothing
       // in the UI can reach it again (sandboxes are hidden from browse and `@repo`, and
       // removeWorktreeFor runs only on session delete). It is empty by construction, so it goes
       // without worktreeSafety. Best-effort: the dispatch has already failed either way.
       if (isolated && !created) worktreeRemoved = await route.dropWorktree(directory, target)
+      // The server answered, so it is not offline, and handing the prompt back would only make
+      // another session with the same problem.
+      if (e instanceof MalformedSessionId) return flash('dispatch refused: the server returned a malformed session id', 5000)
       // A removed worktree is a directory that no longer exists: the offline flag belongs on the
       // repository the user chose, which is the header they can see.
-      if (route.marksOffline) setOfflineProjects((s) => new Set(s).add(worktreeRemoved ? target : directory))
+      const offline = route.marksOffline && httpStatus(e) === undefined
+      if (offline) discovery.setOffline(worktreeRemoved ? target : directory, true)
       if (dispatched) return flash('session started, but the project list is stale')
       // The session exists and is on the roster; only its prompt failed. Handing the prompt back
       // would invite a retry that makes a second, duplicate session — the row is the place to
@@ -340,7 +364,7 @@ export function useDispatch({
       // for up to the client's 10s timeout, and overwriting a half-typed prompt with the failed
       // one is worse than losing it.
       setInput((current) => (current === '' ? typed : current))
-      flash(route.failed(worktreeRemoved))
+      flash(route.failed(worktreeRemoved, offline))
     }
   }
 

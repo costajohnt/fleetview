@@ -1,14 +1,19 @@
 import { test, expect, vi } from 'vitest'
 import { execFile, execFileSync } from 'node:child_process'
-import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync, utimesSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { promisify } from 'node:util'
-import { makePersistSeen, editPrompt, listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runServer, runRm, RESTORE_SCREEN, RESET_INPUT_MODES } from '../src/cli.ts'
+import { makePersistSeen, editPrompt, runServer, main, RESTORE_SCREEN, RESET_INPUT_MODES, makeRosterNotices } from '../src/cli.ts'
+import { listSessions, matchSessions, runBg, runAdd, runAnswer, runWatch, runStatus, runRm } from '../src/commands.ts'
+import { loadSeen, saveSeen } from '../src/seen-store.ts'
 import { MOUSE_OFF } from '../src/ui/mouse.ts'
 import { loadServer as realLoadServer, saveServer as realSaveServer } from '../src/registry.ts'
 import { OPENCODE_MISSING, probeServer, isAuthEnforced, makeEnsureServer, looksLikeOpencodeServer } from '../src/backends/opencode/server-manager.ts'
+import { createV2Translator } from '../src/backends/opencode/event-v2.ts'
+import { SERVER_FILE, ROSTER_FILE, waitFor } from './helpers.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -33,7 +38,7 @@ test('restoreScreen puts back the input modes as well as the mouse, cursor and a
 const server = { host: '127.0.0.1', port: 4900, pid: null }
 
 test('healthy server → {ok:true, same server}, no spawn', async () => {
-  const deps = { isServerHealthy: () => Promise.resolve(true), spawnServer: () => { throw new Error('should not spawn') }, saveServer: () => { throw new Error('should not save') }, serverFile: '/tmp/s.json', env: {} }
+  const deps = { isServerHealthy: () => Promise.resolve(true), spawnServer: () => { throw new Error('should not spawn') }, saveServer: () => { throw new Error('should not save') }, serverFile: SERVER_FILE, env: {} }
   expect(await makeEnsureServer(deps as any)(server)).toEqual({ ok: true, server })
 })
 
@@ -44,7 +49,7 @@ test('adopting a healthy server that does not enforce a set password warns once'
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: { OPENCODE_SERVER_PASSWORD: 'set-by-user' } as NodeJS.ProcessEnv,
     warn,
   }
@@ -60,7 +65,7 @@ test('adopting a healthy server that enforces auth does not warn', async () => {
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     warn,
   }
@@ -75,7 +80,7 @@ test('dead server → spawn, save pid, poll until healthy → {ok:true, the ref 
     isServerHealthy: () => Promise.resolve(++calls > 2), // healthy on 3rd poll
     spawnServer: () => 777,
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env: { OPENCODE_SERVER_PASSWORD: 'set-by-user' },
@@ -86,8 +91,8 @@ test('dead server → spawn, save pid, poll until healthy → {ok:true, the ref 
   // Saved twice on purpose: once before the spawn (a crash in between must not strand the server),
   // once with the pid. User-set password is never copied to disk either time.
   expect(saved).toEqual([
-    ['/tmp/s.json', { ...server, pid: null }],
-    ['/tmp/s.json', { ...server, pid: 777 }],
+    [SERVER_FILE, { ...server, pid: null }],
+    [SERVER_FILE, { ...server, pid: 777 }],
   ])
 })
 
@@ -101,7 +106,7 @@ test('spawning a server with no password set mints one, hands it to the child en
     isServerHealthy: () => Promise.resolve(spawned.length > 0),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env,
@@ -112,8 +117,8 @@ test('spawning a server with no password set mints one, hands it to the child en
   // The password-bearing record lands before the spawn, then again with the pid: a crash in the gap
   // used to leave a detached armed server whose password existed only in a dead process's env.
   expect(saved).toEqual([
-    ['/tmp/s.json', { ...server, password, pid: null }],
-    ['/tmp/s.json', { ...server, password, pid: 777 }],
+    [SERVER_FILE, { ...server, password, pid: null }],
+    [SERVER_FILE, { ...server, password, pid: 777 }],
   ])
 })
 
@@ -128,7 +133,7 @@ test('a recovery re-entry with the returned ref keeps the minted password on dis
     isServerHealthy: () => Promise.resolve(alive),
     spawnServer: () => ((alive = true), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env,
@@ -156,7 +161,7 @@ test('a spawn onto a server that does not enforce the minted password is persist
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     warn,
@@ -180,7 +185,7 @@ test('a user-set password over a still-running fleetview server re-probes with t
     probeServer: () => Promise.resolve(env.OPENCODE_SERVER_PASSWORD === 'generated-earlier' ? 'healthy' : 'unauthorized'),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     warn,
     env,
@@ -199,7 +204,7 @@ test('a genuinely dead server with a stale saved password still respawns, under 
     isServerHealthy: () => Promise.resolve(spawned.length > 0),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds
     env,
@@ -220,7 +225,7 @@ test('a port answering 401 is left alone rather than spawned onto', async () => 
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn,
@@ -244,7 +249,7 @@ test('a saved password rejected by whatever holds the port is not reused for the
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -271,7 +276,7 @@ test('a user-set password rejected on the configured port is not reused for the 
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -296,7 +301,7 @@ test('a rejected OPENCODE_PASSWORD is dropped under both names before the replac
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unauthorized' : spawnedEnv.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: () => (spawnedEnv.push({ ...env }), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -320,7 +325,7 @@ test('a fallback candidate whose listener saw the password is followed by one ar
     probeServer: (s: any) => Promise.resolve(s.port === 4901 ? 'unauthorized' : s.port === 4902 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -348,7 +353,7 @@ test('a fallback candidate that 401s and then answers healthy is not trusted', a
       Promise.resolve(s.port === 4901 ? (polls4901++ === 0 ? 'unauthorized' : 'healthy') : s.port === 4902 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -369,7 +374,7 @@ test('a walk that ends with every candidate rejecting leaves no seen password in
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'unreachable' : 'unauthorized'),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -391,7 +396,7 @@ test('an unconfirmed answer from a listener that is not fleetview\'s own burns t
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     warn: vi.fn(),
     env,
@@ -409,7 +414,7 @@ test('an unconfirmed answer from fleetview\'s own live server keeps the saved pa
     identifyServer: () => ({ ok: true, command: 'opencode serve' }),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('nothing to burn') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     env,
   }
@@ -426,7 +431,7 @@ test('the spawn poll probes for the pid it just spawned', async () => {
     probeServer: (s: any) => (probed.push(s.pid), Promise.resolve(probed.length > 1 ? 'healthy' : 'unreachable')),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     env: {},
@@ -445,7 +450,7 @@ test('a server spawned from an opencode 2.x binary is recorded as api 2', async 
     probeServer: (s: any) => (probed.push(s), Promise.resolve(probed.length > 1 ? 'healthy' : 'unreachable')),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({ stdout: 'opencode v2.3.2\n' }),
     env: {},
@@ -470,7 +475,7 @@ test('server.json\'s pid is checked only while its own password is the one prese
       identifyServer: () => ({ ok: true, command: 'opencode serve' }),
       spawnServer: () => { throw new Error('should not spawn') },
       saveServer: () => {},
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       env,
     }
     await makeEnsureServer(deps as any)(saved)
@@ -489,7 +494,7 @@ test('a user-set password replaced after a failed spawn window is warned about',
     probeServer: (s: any) => Promise.resolve(s.port !== server.port ? 'healthy' : first ? ((first = false), 'unreachable') : 'unauthorized'),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn,
@@ -546,7 +551,7 @@ test('a poll window that ends unhealthy after the password was presented rotates
     identifyServer: () => ({ ok: true, command: 'opencode serve' }), // the child stays alive
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -570,7 +575,7 @@ test('an unconfirmed poll answer while the spawned child is gone abandons the ca
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     spawnServer: (s: any) => (spawned.push(s), 700 + spawned.length),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => {},
     spawnSyncImpl: () => ({}),
@@ -590,7 +595,7 @@ test('adopting a healthy server whose enforcement check fails stops presenting t
     isAuthEnforced: () => Promise.resolve(null),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('nothing to burn: it was never shown') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -610,7 +615,7 @@ test('a user-set password withheld after a failed enforcement check is presented
     isAuthEnforced: () => (checks.push(env.OPENCODE_SERVER_PASSWORD), Promise.resolve(enforced)),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -634,7 +639,7 @@ test('a spawned server whose enforcement check fails keeps its record but is not
     isAuthEnforced: () => Promise.resolve(null),
     spawnServer: () => 777,
     saveServer: (_file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -657,7 +662,7 @@ test('adopting a healthy server that does not enforce auth drops the saved passw
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -665,7 +670,7 @@ test('adopting a healthy server that does not enforce auth drops the saved passw
   const result = await makeEnsureServer(deps as any)({ ...server, password: 'from-server-json' })
   expect(result).toEqual({ ok: true, server })
   expect(env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
-  expect(saved).toEqual([['/tmp/s.json', server]])
+  expect(saved).toEqual([[SERVER_FILE, server]])
   expect(deps.warn.mock.calls[0][0]).toMatch(/will not send the password/)
 })
 
@@ -676,7 +681,7 @@ test('adopting a healthy server that does not enforce auth stops presenting a us
     isAuthEnforced: () => Promise.resolve(false),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('nothing saved, nothing to burn') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     warn: vi.fn(),
     notice: vi.fn(),
     env,
@@ -696,7 +701,7 @@ test('a saved password rejected on the M4 retry is burned even when opencode is 
     probeServer: () => (probed.push(env.OPENCODE_SERVER_PASSWORD), Promise.resolve('unauthorized')),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     warn: vi.fn(),
@@ -705,7 +710,7 @@ test('a saved password rejected on the M4 retry is burned even when opencode is 
   const result = await makeEnsureServer(deps as any)({ ...server, password: 'generated-earlier' })
   expect(result).toEqual({ ok: false, server, reason: OPENCODE_MISSING })
   expect(probed).toEqual(['set-by-user', 'generated-earlier'])
-  expect(saved).toEqual([['/tmp/s.json', server]])
+  expect(saved).toEqual([[SERVER_FILE, server]])
   expect(env.OPENCODE_SERVER_PASSWORD).toBeUndefined() // both were shown to the rejecting listener
 })
 
@@ -719,7 +724,7 @@ test('an M4 retry that is not healthy arms the replacement with neither password
     probeServer: () => Promise.resolve(spawned.length > 0 ? 'healthy' : env.OPENCODE_SERVER_PASSWORD === 'set-by-user' ? 'unauthorized' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn: vi.fn(),
@@ -740,7 +745,7 @@ test('the M4 retry only follows a 401, not a server that is simply not answering
     probeServer: () => (probed.push(env.OPENCODE_SERVER_PASSWORD), Promise.resolve('unreachable')),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({ error: { code: 'ENOENT' } }),
     env,
@@ -759,7 +764,7 @@ test('adopting a server fleetview did not spawn says so, once', async () => {
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     notice,
     env: { OPENCODE_SERVER_PASSWORD: 'set-by-user' } as NodeJS.ProcessEnv,
@@ -781,7 +786,7 @@ test('the adoption notice names the no-password case rather than staying silent'
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     identifyServer: () => ({ ok: false, reason: 'no such process' }),
     notice,
     env: {} as NodeJS.ProcessEnv,
@@ -797,7 +802,7 @@ test('reusing fleetview’s own still-running server is not announced as a forei
     isAuthEnforced: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     identifyServer: (pid: number) => ({ ok: pid === 777, command: 'opencode serve' }),
     notice,
     env: {} as NodeJS.ProcessEnv,
@@ -812,7 +817,7 @@ test('a password persisted for a still-running spawned server is adopted before 
     isServerHealthy: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
   }
   const stored = { ...server, password: 'from-server-json' }
@@ -830,7 +835,7 @@ test('a minted password survives onto the fallback-port save', async () => {
     isServerHealthy: (s: any) => Promise.resolve(s.port === server.port + 1),
     spawnServer: () => 777,
     saveServer: (file: any, s: any) => saved.push(s),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     env,
@@ -850,7 +855,7 @@ test('a stored password does not clobber a password the user set in the environm
     isServerHealthy: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
   }
   await makeEnsureServer(deps as any)({ ...server, password: 'from-server-json' })
@@ -863,7 +868,7 @@ test('adopting an externally started passwordless server mints nothing', async (
     isServerHealthy: () => Promise.resolve(true),
     spawnServer: () => { throw new Error('should not spawn') },
     saveServer: () => { throw new Error('should not save') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
   }
   expect(await makeEnsureServer(deps as any)(server)).toEqual({ ok: true, server })
@@ -879,7 +884,7 @@ test('a fallback walk that ends ok:false leaves no generated password in env', a
     probeServer: () => Promise.resolve('unauthorized'),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
     pollMs: 1,
     processKill: () => true,
@@ -911,7 +916,7 @@ test('a user-set password reaches the user\'s own server on a pid-less 2.x recor
       isAuthEnforced: (s: any) => isAuthEnforced(s, fetchImpl as any),
       spawnServer,
       saveServer: () => {},
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       pollMs: 1,
       spawnSyncImpl: () => ({}),
       identifyServer: () => ({ ok: false }),
@@ -938,7 +943,7 @@ test('a stranger answer is not retried with the saved password', async () => {
     probeServer: probe,
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     processKill: () => true,
     spawnSyncImpl: () => ({}),
@@ -956,7 +961,7 @@ test('a fallback walk that ends ok:false keeps a user-set password nothing was s
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env,
     pollMs: 1,
     processKill: () => true,
@@ -975,7 +980,7 @@ test('a stranger on the port gets its own warning, not the rejected-password one
     probeServer: (s: any) => Promise.resolve(s.port === 4900 ? 'stranger' : spawned.length > 0 ? 'healthy' : 'unreachable'),
     spawnServer: (s: any) => (spawned.push(s), 777),
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
     warn,
@@ -989,12 +994,65 @@ test('a stranger on the port gets its own warning, not the rejected-password one
   expect(warn.mock.calls[0][0]).not.toMatch(/rejecting/)
 })
 
+// #360: a stranger holding the port fleetview just spawned on is final, not a server still booting.
+test('a spawned server whose port a stranger answers is given up on at once', async () => {
+  const spawned: number[] = []
+  const probe = vi.fn((s: any) => Promise.resolve(s.port === 4901 ? 'healthy' : spawned.length ? 'stranger' : 'unreachable'))
+  const deps = {
+    isServerHealthy: () => Promise.resolve(false),
+    probeServer: probe,
+    spawnServer: (s: any) => (spawned.push(s.port), 777),
+    saveServer: () => {},
+    serverFile: SERVER_FILE,
+    pollMs: 1,
+    processKill: () => true,
+    spawnSyncImpl: () => ({}),
+    warn: () => {},
+    env: {} as NodeJS.ProcessEnv,
+  }
+  expect(await makeEnsureServer(deps as any)(server)).toMatchObject({ ok: true, server: { port: 4901 } })
+  expect(spawned).toEqual([4900, 4901])
+  expect(probe.mock.calls.filter(([s]) => s.port === 4900)).toHaveLength(2) // before the spawn, and once after
+})
+
+// #360: the password this pass took from the old record is not the user's, so it must not be offered
+// to the server another fleetview recorded while this one waited for the lock.
+test('after waiting for the lock, only the new record\'s password is presented', async () => {
+  const serverFile = join(mkdtempSync(join(tmpdir(), 'fleetview-server-lock-')), 'server.json')
+  writeFileSync(`${serverFile}.lock`, '')
+  const env: NodeJS.ProcessEnv = {}
+  const presented: any[] = []
+  const deps = {
+    isServerHealthy: () => Promise.resolve(false),
+    probeServer: (s: any) => {
+      presented.push([s.port, env.OPENCODE_SERVER_PASSWORD])
+      return Promise.resolve(s.port === 4901 ? 'healthy' : 'unreachable')
+    },
+    spawnServer: () => { throw new Error('should not spawn') },
+    saveServer: () => {},
+    serverFile,
+    pollMs: 1,
+    spawnSyncImpl: () => ({}),
+    identifyServer: () => ({ ok: true }),
+    warn: () => {},
+    // Said once this instance is waiting: the holder records its server and lets go.
+    notice: () => {
+      realSaveServer(serverFile, { ...server, port: 4901, pid: 42, password: 'holder' })
+      rmSync(`${serverFile}.lock`)
+    },
+    env,
+  }
+  const result = await makeEnsureServer(deps as any)({ ...server, password: 'old' })
+  expect(result).toMatchObject({ ok: true, server: { port: 4901 } })
+  expect(presented).toEqual([[4900, 'old'], [4901, 'holder']])
+})
+
 test('spawn that never becomes healthy, no fallback candidate works → {ok:false, reason} after poll window exhausted', async () => {
   const deps = {
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     spawnSyncImpl: () => ({}), // opencode --version succeeds — not an install problem
@@ -1008,7 +1066,7 @@ test('reap: initial candidate poll timeout kills its pid before the fallback wal
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     processKill: (pid: any, sig: any) => killed.push([pid, sig]),
@@ -1025,7 +1083,7 @@ test('reap: a failed fallback candidate is killed before trying the next one (Im
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => { spawnCalls += 1; return 700 + spawnCalls },
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     processKill: (pid: any, sig: any) => killed.push([pid, sig]),
@@ -1041,7 +1099,7 @@ test('reap: processKill throwing (already-dead pid) does not crash ensureServer'
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 777,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     processKill: () => { throw new Error('ESRCH') },
@@ -1059,7 +1117,7 @@ test('ENOENT (opencode not installed) fails before any spawn or poll, with its o
     isServerHealthy: () => { healthChecks += 1; return Promise.resolve(false) },
     spawnServer: () => { spawnCalls += 1; return 777 },
     saveServer: () => { throw new Error('should not save a record for a server that cannot exist') },
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     spawnSyncImpl: vi.fn(() => ({ error: { code: 'ENOENT' } })),
@@ -1121,7 +1179,7 @@ const bgHarness = ({ createSession, ...clientOverrides }: any = {}) => {
   const client = {
     createSession: record('createSession', createSession ?? (() => Promise.resolve({ id: 'ses_new' }))),
     renameSession: record('renameSession'),
-    runShell: record('runShell'),
+    runShell: record('runShell', () => Promise.resolve({})),
     promptAsync: record('promptAsync'),
     ...clientOverrides,
   }
@@ -1131,11 +1189,11 @@ const bgHarness = ({ createSession, ...clientOverrides }: any = {}) => {
   const codes: any[] = []
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     loadServerImpl: () => null,
     createClient: vi.fn(() => client),
     realpath: (p: any) => (p === '/link' ? '/real/repo' : p), // stands in for realpathSync: a symlinked cwd must resolve
-    rosterFile: '/tmp/roster.json',
+    rosterFile: ROSTER_FILE,
     loadRosterImpl: () => ({ groupBy: 'state', sessions: [], collapsed: [] }),
     saveRosterImpl: (file: any, roster: any) => saved.push([file, roster]),
     now: () => 1_700_000_000_000,
@@ -1155,11 +1213,19 @@ test('bg creates a session in the resolved cwd, prompts it, joins the roster and
     ['promptAsync', 'ses_new', 'ship it', '/real/repo'],
   ])
   expect(h.saved).toEqual([[
-    '/tmp/roster.json',
+    ROSTER_FILE,
     { groupBy: 'state', collapsed: [], sessions: [{ worktree: '/real/repo', id: 'ses_new', addedAt: 1_700_000_000_000, prompt: 'ship it' }] },
   ]])
   expect(h.out).toEqual(['ses_new  ship it'])
   expect(h.codes).toEqual([])
+})
+
+test('bg refuses a malformed id from createSession before prompting, saving or printing it (#274)', async () => {
+  const h = bgHarness({ createSession: () => Promise.resolve({ id: '--evil\x1b]8;;' }) })
+  await expect(runBg({ command: 'bg', prompt: 'ship it' }, h.deps)).rejects.toThrow('malformed session id')
+  expect(h.calls.map((c: any) => c[0])).toEqual(['createSession'])
+  expect(h.saved).toEqual([])
+  expect(h.out).toEqual([])
 })
 
 // The provider/model split is the only thing that can be checked here, and it has to be checked
@@ -1190,6 +1256,106 @@ test('--exec routes to runShell with build as the default agent and flags the ro
   ])
   expect(h.saved[0][1].sessions[0]).toEqual({ worktree: '/x', id: 'ses_new', addedAt: 1_700_000_000_000, shell: true, prompt: 'npm test' })
   expect(h.out).toEqual(['ses_new  !npm test'])
+})
+
+// #339: opencode 1.x answers the shell call when the command exits and kills it if the connection
+// closes, so the row and the id come first and bg stays until it is done.
+test('--exec saves the member and prints the id before the shell call, then waits for a running job', async () => {
+  let finish: (v?: unknown) => void = () => {}
+  let atCall: any
+  const h = bgHarness({
+    runShell: () => {
+      atCall = { saved: h.saved.length, out: [...h.out] }
+      return Promise.resolve({ running: new Promise((r) => { finish = r }) })
+    },
+  })
+  let done = false
+  const run = runBg({ command: 'bg', prompt: 'npm test', cwd: '/x', exec: true }, h.deps).then(() => { done = true })
+  await waitFor(() => h.errs.length > 0)
+  expect(atCall).toEqual({ saved: 1, out: ['ses_new  !npm test'] })
+  expect(h.errs[0]).toMatch(/^ses_new is still running.*waiting for it to finish$/)
+  expect(done).toBe(false)
+  finish()
+  await run
+  expect(h.codes).toEqual([])
+})
+
+test('--exec says when the server has not answered, and still succeeds', async () => {
+  const h = bgHarness({ runShell: () => Promise.resolve({ unanswered: true }) })
+  await runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, h.deps)
+  expect(h.errs).toEqual(["opencode hasn't answered for ses_new after 10s, so the command is assumed to be running"])
+  expect(h.codes).toEqual([])
+})
+
+test('a failed --name rename is reported and the work is sent anyway', async () => {
+  for (const exec of [false, true]) {
+    const h = bgHarness({ renameSession: () => Promise.reject(new Error('PATCH → 500')) })
+    await runBg({ command: 'bg', prompt: 'x', cwd: '/x', name: 'n', exec }, h.deps)
+    expect(h.errs).toEqual(["couldn't name ses_new, carrying on without: PATCH → 500"])
+    expect(h.calls.map((c: any) => c[0])).toEqual(['createSession', exec ? 'runShell' : 'promptAsync'])
+    expect(h.codes).toEqual([])
+  }
+})
+
+// The real CLI against a fake 1.x server, for what only a process shows: its exit code, and that it
+// is still there when the command ends (the request's socket alone doesn't keep it alive). PATH is
+// empty so no opencode on this machine is asked for anything.
+const bgAgainst = async (answer: (req: any, res: any) => void, ...args: string[]) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleetview-bg-'))
+  const server = createHttpServer((req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.url!.startsWith('/project')) return res.end('[{"id":"global","worktree":"/"}]')
+    if (/^\/session(\?|$)/.test(req.url!)) return res.end('{"id":"ses_new"}')
+    if (/^\/session\/ses_new\//.test(req.url!)) return answer(req, res)
+    res.writeHead(404).end('{}')
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  writeFileSync(join(dir, 'server.json'), JSON.stringify({ host: '127.0.0.1', port: (server.address() as any).port, pid: null }))
+  try {
+    return await execFileAsync(process.execPath, [resolvePath(import.meta.dirname, '../src/cli.ts'), 'bg', ...args], {
+      env: { ...process.env, HOME: dir, XDG_STATE_HOME: dir, FLEETVIEW_CONFIG_DIR: dir, PATH: dir, OPENCODE_SERVER_PASSWORD: '', OPENCODE_PASSWORD: '' },
+    }).then((r) => ({ code: 0, ...r }), (e: any) => ({ code: e.code, stdout: e.stdout, stderr: e.stderr }))
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+}
+
+test('a dispatch that got no answer is not called refused', async () => {
+  for (const exec of [false, true]) {
+    const lost = () => Promise.reject(new DOMException('timed out', 'TimeoutError'))
+    const h = bgHarness({ promptAsync: lost, runShell: lost })
+    await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec }, h.deps)).rejects.toThrow(
+      `ses_new was created and is on the roster, but sending its ${exec ? 'command' : 'prompt'} failed, and the server may have received it: timed out`,
+    )
+  }
+})
+
+test('bg exits 1 when the prompt is refused, naming the session it left behind', async () => {
+  const r = await bgAgainst((_req, res) => res.writeHead(500).end('{}'), 'ship it')
+  expect(r.code).toBe(1)
+  expect(r.stdout).toBe('ses_new  ship it\n')
+  expect(r.stderr).toContain('ses_new was created and is on the roster, but its prompt was not accepted')
+})
+
+// Waits out the real 10s: nothing a subprocess can be handed shortens it.
+test('bg --exec on 1.x is still connected when a command longer than 10s ends', async () => {
+  let ended: string | undefined
+  const r = await bgAgainst((_req, res) => {
+    const timer = setTimeout(() => { ended = 'finished'; res.end('{}') }, 11_500)
+    res.on('close', () => { clearTimeout(timer); ended ??= 'killed' })
+  }, '--exec', 'npm test')
+  expect(ended).toBe('finished')
+  expect(r.code).toBe(0)
+  expect(r.stderr).toContain('waiting for it to finish')
+})
+
+test('--exec reports a refused shell call, and one lost after it started, with the row kept', async () => {
+  const refused = bgHarness({ runShell: () => Promise.reject(new Error('POST /session/ses_new/shell → 400: no')) })
+  await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, refused.deps)).rejects.toThrow('→ 400: no')
+  expect(refused.saved).toHaveLength(1)
+  const lost = bgHarness({ runShell: () => Promise.resolve({ running: Promise.reject(new Error('socket hang up')) }) })
+  await expect(runBg({ command: 'bg', prompt: 'x', cwd: '/x', exec: true }, lost.deps)).rejects.toThrow('the shell job on ses_new failed after it started: socket hang up')
 })
 
 test('--exec with an explicit --agent runs the shell job as that agent, not build', async () => {
@@ -1257,7 +1423,7 @@ const rmHarness = ({ safety = { removable: true, reason: null }, sandbox = false
   }
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => client),
     rosterFile,
     worktreeSafetyImpl: vi.fn(() => safety),
@@ -1293,6 +1459,24 @@ test('rm keeps a worktree with unpushed commits and says why', async () => {
   await runRm({ command: 'rm', id: 'ses_abc1' }, h.deps)
   expect(h.client.removeWorktree).not.toHaveBeenCalled()
   expect(h.out).toEqual([`removed ses_abc123 — kept its worktree (2 unpushed commits): ${h.worktree}`])
+})
+
+// #360: the session still exists, so its roster entry and its worktree must too.
+test('rm whose delete the server refuses keeps the roster entry and the worktree', async () => {
+  const h = rmHarness({ sandbox: true })
+  h.client.deleteSession = vi.fn(() => Promise.reject(new Error('DELETE /session/ses_abc123 → 500: boom')))
+  await expect(runRm({ command: 'rm', id: 'ses_abc1' }, h.deps)).rejects.toThrow('boom')
+  expect(h.roster().sessions.map((m: any) => m.id)).toEqual(['ses_abc123', 'ses_other'])
+  expect(h.client.removeWorktree).not.toHaveBeenCalled()
+  expect(h.out).toEqual([])
+})
+
+test('rm counts a 404 as deleted, like the roster does', async () => {
+  const h = rmHarness({ sandbox: true })
+  h.client.deleteSession = vi.fn(() => Promise.reject(Object.assign(new Error('→ 404'), { status: 404 })))
+  await runRm({ command: 'rm', id: 'ses_abc1' }, h.deps)
+  expect(h.roster().sessions.map((m: any) => m.id)).toEqual(['ses_other'])
+  expect(h.out).toEqual(['removed ses_abc123 and its worktree'])
 })
 
 test('rm of an id that matches nothing deletes nothing and leaves the roster alone', async () => {
@@ -1334,9 +1518,9 @@ const addHarness = ({ sessions = [{ id: 'ses_abc123', createdAt: 0 }], projects 
   }
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => client),
-    rosterFile: '/tmp/roster.json',
+    rosterFile: ROSTER_FILE,
     loadRosterImpl: () => structuredClone(existingRoster),
     saveRosterImpl: (file: any, roster: any) => saved.push([file, roster]),
     now: () => 1_700_000_000_000,
@@ -1352,7 +1536,7 @@ test('add writes session+worktree to the roster and prints confirmation', async 
   await runAdd({ command: 'add', id: 'ses_abc1' }, h.deps)
   expect(h.deps.createClient).toHaveBeenCalledWith('http://127.0.0.1:4900')
   expect(h.saved).toEqual([[
-    '/tmp/roster.json',
+    ROSTER_FILE,
     { groupBy: 'state', collapsed: [], sessions: [{ worktree: '/x/repo', id: 'ses_abc123', addedAt: 1_700_000_000_000 }] },
   ]])
   expect(h.out).toEqual(['added ses_abc123'])
@@ -1476,7 +1660,7 @@ const serverHarness = ({ healthy = true, pid = 4242, identity = { ok: true, comm
   const health = Array.isArray(healthy) ? healthy : [healthy]
   let probe = 0
   const deps = {
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid }),
     isServerHealthyImpl: () => Promise.resolve(health[Math.min(probe++, health.length - 1)]),
     identifyServer: vi.fn(() => identity),
@@ -1504,7 +1688,7 @@ test('server status burns a saved password the port occupant rejected', async ()
   await runServer(
     { command: 'server', serverAction: 'status' },
     {
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid: 4242, password: 'saved-secret' }),
       probeServerImpl: () => Promise.resolve('unauthorized'),
       saveServerImpl: (_file: any, server: any) => saved.push(server),
@@ -1528,7 +1712,7 @@ test('server status burns a saved password and drops a user-set one after a 401'
   await runServer(
     { command: 'server', serverAction: 'status' },
     {
-      serverFile: '/tmp/s.json',
+      serverFile: SERVER_FILE,
       loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid: 4242, password: 'saved-secret' }),
       probeServerImpl: () => Promise.resolve('unauthorized'),
       saveServerImpl: (_file: any, server: any) => saved.push(server),
@@ -1547,6 +1731,35 @@ test('server status prints host/port/pid/health and exits 0 while the server ans
   await runServer({ command: 'server', serverAction: 'status' }, h.deps)
   expect(h.out).toEqual(['host     127.0.0.1', 'port     4900', 'pid      4242', 'healthy  yes'])
   expect(h.codes).toEqual([0])
+})
+
+// #255: on 2.x the roster uses opencode's background service while it runs, so status names it,
+// without its password.
+test('server status names opencode\'s background service when one runs', async () => {
+  const h = serverHarness({ healthy: true, pid: 4242 })
+  const service = { host: '127.0.0.1', port: 49374, pid: 5151, password: 'svc-pw', api: 2 as const }
+  await runServer({ command: 'server', serverAction: 'status' }, { ...h.deps, opencodeService: () => service } as any)
+  expect(h.out.at(-1)).toBe("service  http://127.0.0.1:49374 (opencode's background service, pid 5151; in use while it runs, `opencode service stop` stops it)")
+  expect(h.out.join('\n')).not.toContain('svc-pw')
+})
+
+// #255: opencode 2.x reads OPENCODE_PASSWORD first. main() copies it to the name fleetview reads
+// before building ensureServer, which is what keeps a password the user set off the 2.x service path
+// ('ensureServer keeps its own server when the user set a password' in server-manager.test.ts).
+test('main() aliases OPENCODE_PASSWORD to OPENCODE_SERVER_PASSWORD', async () => {
+  vi.stubEnv('OPENCODE_PASSWORD', 'user-set')
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', undefined)
+  const argv = process.argv
+  process.argv = [argv[0], 'fleetview', '--version']
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    await main()
+    expect(process.env.OPENCODE_SERVER_PASSWORD).toBe('user-set')
+  } finally {
+    process.argv = argv
+    log.mockRestore()
+    vi.unstubAllEnvs()
+  }
 })
 
 // Non-zero on a dead server is what makes `fleetview server status` usable from a shell script.
@@ -1639,7 +1852,7 @@ const passwordedHarness = (env: NodeJS.ProcessEnv = {}) => {
   const codes: any[] = []
   let running = true
   const deps = {
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     loadServerImpl: () => ({ host: '127.0.0.1', port: 4900, pid: 4242, password: 'from-server-json' }),
     // Stands in for the real probe: 401 (read as unhealthy) unless the request carries the password.
     isServerHealthyImpl: () => Promise.resolve(running && env.OPENCODE_SERVER_PASSWORD === 'from-server-json'),
@@ -1700,7 +1913,7 @@ test('a retry under the saved password that fails burns it and presents neither 
   expect(h.env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
   // That listener has now seen the saved password and rejected it, so it is burned exactly as the
   // adopted path burns it; otherwise every later `server` run would present it again.
-  expect(saved).toEqual([['/tmp/s.json', { host: '127.0.0.1', port: 4900, pid: 4242 }]])
+  expect(saved).toEqual([[SERVER_FILE, { host: '127.0.0.1', port: 4900, pid: 4242 }]])
 })
 
 // `server` is the one command that must never spawn: `status` answers about the world as it is.
@@ -1824,28 +2037,112 @@ test('#33: a usable prefix still matches, and a whole id still resolves exactly'
   ])
 })
 
-test('persistSeen merges onto the loop-iteration seen read, never overwrites wholesale', () => {
+// A private dir per test: persistSeen locks next to the file it writes.
+const seenFile = () => join(mkdtempSync(join(tmpdir(), 'fleetview-seen-')), 'seen.json')
+
+test('persistSeen merges onto a fresh read of seen.json, never overwrites wholesale', () => {
   // projectB's session is absent from this snapshot (e.g. its listSessions failed this run,
   // so the store never learned about it) — the persisted file must still keep it.
   const seen = { '/repo/b:sX': { updated: 5, hasRun: true } }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({ '/repo/a:s1': { updated: 10, hasRun: false } })
   expect(saved).toEqual([[
-    '/tmp/seen.json',
+    expect.stringMatching(/seen\.json$/),
     { '/repo/b:sX': { updated: 5, hasRun: true }, '/repo/a:s1': { updated: 10, hasRun: false } },
   ]])
+})
+
+// Two running instances share seen.json. Each used to merge onto the map it read at mount, so the
+// second writer put its stale entry over the first one's newer watermark and dropped the keys only
+// the first one had. Real files, real loadSeen: the merge base is the file as it is at write time.
+test('persistSeen from two instances keeps the other one\'s newer and unknown entries', () => {
+  const file = seenFile()
+  saveSeen(file, { '/x:s1': { updated: 1, hasRun: false } })
+  const a = makePersistSeen({ saveSeen, seenFile: file })
+  const b = makePersistSeen({ saveSeen, seenFile: file })
+  a({ '/x:s1': { updated: 9, hasRun: true }, '/y:sA': { updated: 5, hasRun: true } })
+  b({ '/x:s1': { updated: 1, hasRun: false }, '/z:sB': { updated: 3, hasRun: false } }) // b's s1 is stale
+  expect(loadSeen(file)).toEqual({
+    '/x:s1': { updated: 9, hasRun: true },
+    '/y:sA': { updated: 5, hasRun: true },
+    '/z:sB': { updated: 3, hasRun: false },
+  })
+})
+
+// seen.json is disposable and its save runs on the render thread: a lock another instance holds is
+// skipped, never waited out (a crashed holder's lock takes seconds to go stale).
+test('persistSeen skips the save instead of waiting while another instance holds the lock', () => {
+  const file = seenFile()
+  saveSeen(file, { '/x:s1': { updated: 1, hasRun: false } })
+  writeFileSync(`${file}.lock`, '') // a live holder: fresh mtime
+  const sleep = vi.spyOn(Atomics, 'wait')
+  try {
+    // false: App keys its identical-payload skip on this, so a skipped save is retried (#315).
+    expect(makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })).toBe(false)
+    expect(sleep).not.toHaveBeenCalled()
+  } finally {
+    sleep.mockRestore()
+  }
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 1, hasRun: false } })
+  expect(existsSync(`${file}.lock`)).toBe(true) // the holder's lock is not ours to remove
+})
+
+test('persistSeen breaks a stale lock, saves, and leaves no lock behind', () => {
+  const file = seenFile()
+  writeFileSync(`${file}.lock`, '')
+  const old = (Date.now() - 60_000) / 1000
+  utimesSync(`${file}.lock`, old, old)
+  expect(makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 9, hasRun: true } })).toBe(true)
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 9, hasRun: true } })
+  expect(existsSync(`${file}.lock`)).toBe(false)
+})
+
+test('persistSeen lets an equal-or-newer snapshot entry win over the file', () => {
+  const file = seenFile()
+  saveSeen(file, { '/x:s1': { updated: 4, hasRun: true } })
+  makePersistSeen({ saveSeen, seenFile: file })({ '/x:s1': { updated: 4, hasRun: false } })
+  expect(loadSeen(file)).toEqual({ '/x:s1': { updated: 4, hasRun: false } })
+})
+
+// #354: backends share directories. An opencode-only roster dropped every claude and copilot entry there.
+test('persistSeen prunes a key only when the backend that owns it listed the project', () => {
+  const file = seenFile()
+  const entry = (origin?: string) => ({ updated: 1, hasRun: true, ...(origin ? { origin } : {}) })
+  const all = { '/r:ses_1': entry(), '/r:c1': entry('claude'), '/r:p1': entry('copilot') }
+  const persistSeen = makePersistSeen({ saveSeen, seenFile: file })
+  saveSeen(file, all)
+  persistSeen({}, ['/r']) // opencode's listing
+  expect(Object.keys(loadSeen(file))).toEqual(['/r:c1', '/r:p1'])
+  saveSeen(file, all)
+  persistSeen({}, ['claude:/r'])
+  expect(Object.keys(loadSeen(file))).toEqual(['/r:ses_1', '/r:p1'])
+})
+
+test('persistSeen drops a damaged entry instead of failing on it at every save', () => {
+  const file = seenFile()
+  writeFileSync(file, JSON.stringify({ '/r:bad': null, '/r:worse': 'x', '/r:s1': { updated: 1, hasRun: true } }))
+  makePersistSeen({ saveSeen, seenFile: file })({ '/r:s2': { updated: 2, hasRun: true } }, ['/other'])
+  expect(Object.keys(loadSeen(file))).toEqual(['/r:s1', '/r:s2'])
+})
+
+// An older fleetview rewrites entries without `origin`; losing it would hand them to opencode's pruning.
+test('persistSeen keeps an origin that only one side of the merge knows', () => {
+  const file = seenFile()
+  saveSeen(file, { '/r:a': { updated: 1, hasRun: true, origin: 'claude' }, '/r:b': { updated: 9, hasRun: true } })
+  makePersistSeen({ saveSeen, seenFile: file })({ '/r:a': { updated: 5, hasRun: true }, '/r:b': { updated: 5, hasRun: false, origin: 'copilot' } })
+  expect(loadSeen(file)).toEqual({ '/r:a': { updated: 5, hasRun: true, origin: 'claude' }, '/r:b': { updated: 9, hasRun: true, origin: 'copilot' } })
 })
 
 test('persistSeen prunes keys for projects that listed this run but no longer have the key', () => {
   const seen = { '/repo/a:sOld': { updated: 1, hasRun: true }, '/repo/b:sB': { updated: 2, hasRun: true } }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({ '/repo/a:sNew': { updated: 10, hasRun: false } }, ['/repo/a'])
   expect(saved).toEqual([[
-    '/tmp/seen.json',
+    expect.stringMatching(/seen\.json$/),
     { '/repo/a:sNew': { updated: 10, hasRun: false }, '/repo/b:sB': { updated: 2, hasRun: true } },
   ]])
 })
@@ -1857,7 +2154,7 @@ test('port bind-fails on the configured port → falls back to the next free por
     isServerHealthy: (s: any) => Promise.resolve(s.port !== 4900), // 4900 never comes up; anything else does
     spawnServer: (s: any) => { spawnCalls.push(s.port); return 555 },
     saveServer: (file: any, s: any) => saved.push([file, s]),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {} as NodeJS.ProcessEnv,
     pollMs: 1,
     spawnSyncImpl: () => ({}),
@@ -1868,7 +2165,7 @@ test('port bind-fails on the configured port → falls back to the next free por
   expect(password).toMatch(/^[0-9a-f-]{36}$/)
   expect(result).toEqual({ ok: true, server: { host: '127.0.0.1', port: 4901, pid: 555, password } })
   expect(spawnCalls).toEqual([4900, 4901])
-  expect(saved.at(-1)).toEqual(['/tmp/s.json', { host: '127.0.0.1', port: 4901, pid: 555, password }])
+  expect(saved.at(-1)).toEqual([SERVER_FILE, { host: '127.0.0.1', port: 4901, pid: 555, password }])
 })
 
 test('port fallback exhausted (all 10 candidates unhealthy) → {ok:false, reason}', async () => {
@@ -1876,12 +2173,35 @@ test('port fallback exhausted (all 10 candidates unhealthy) → {ok:false, reaso
     isServerHealthy: () => Promise.resolve(false),
     spawnServer: () => 555,
     saveServer: () => {},
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     env: {},
     pollMs: 1,
     spawnSyncImpl: () => ({}),
   }
   expect(await makeEnsureServer(deps as any)(server)).toEqual({ ok: false, server, reason: 'server did not become healthy' })
+})
+
+// #354: the next pass starts from the record, so the last candidate's port must not stay in it.
+test.each([
+  ['a generated password goes with the failed pass', server, 'unreachable', { ...server, pid: null }],
+  ['a saved password nothing saw stays', { ...server, pid: 42, password: 'saved' }, 'unreachable', { ...server, pid: 42, password: 'saved' }],
+  ['a saved password a listener rejected stays burned', { ...server, pid: 42, password: 'saved' }, 'unauthorized', { ...server, pid: null }],
+])('a failed recovery keeps the recorded port: %s', async (_name, record, state, expected) => {
+  const saved: any[] = []
+  const deps = {
+    isServerHealthy: () => Promise.resolve(false),
+    probeServer: (s: any) => Promise.resolve(s.port === 4900 ? state : 'unreachable'),
+    spawnServer: () => 555,
+    processKill: () => {},
+    saveServer: (_file: any, s: any) => saved.push(s),
+    serverFile: SERVER_FILE,
+    env: {},
+    pollMs: 1,
+    warn: () => {},
+    spawnSyncImpl: () => ({}),
+  }
+  expect((await makeEnsureServer(deps as any)(record as any)).ok).toBe(false)
+  expect(saved.at(-1)).toEqual(expected)
 })
 
 test('persistSeen drops v1 repoId keys (never start with "/") unconditionally (F8)', () => {
@@ -1891,9 +2211,9 @@ test('persistSeen drops v1 repoId keys (never start with "/") unconditionally (F
   }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({})
-  expect(saved).toEqual([['/tmp/seen.json', { '/x:s2': { updated: 2, hasRun: true } }]])
+  expect(saved).toEqual([[expect.stringMatching(/seen\.json$/), { '/x:s2': { updated: 2, hasRun: true } }]])
 })
 
 test('persistSeen extracts projectKey via lastIndexOf, so a colon-bearing worktree still prunes correctly (Minor 4)', () => {
@@ -1901,9 +2221,9 @@ test('persistSeen extracts projectKey via lastIndexOf, so a colon-bearing worktr
   const seen = { '/repo:staging:sOld': { updated: 1, hasRun: true } }
   const saved: any[] = []
   const saveSeen = (file: any, map: any) => saved.push([file, map])
-  const persistSeen = makePersistSeen({ seen, saveSeen, seenFile: '/tmp/seen.json' })
+  const persistSeen = makePersistSeen({ loadSeen: () => seen, saveSeen, seenFile: seenFile() })
   persistSeen({}, ['/repo:staging']) // project listed fresh this run, key vanished → prune
-  expect(saved).toEqual([['/tmp/seen.json', {}]])
+  expect(saved).toEqual([[expect.stringMatching(/seen\.json$/), {}]])
 })
 
 test('--version prints the package.json version, not a hardcoded literal', () => {
@@ -2067,13 +2387,22 @@ function lsDeps(clientOverrides: any = {}) {
 
 test('ls seeds pending permissions, so a blocked session reports blocked with waitingFor', async () => {
   const { client, printed, opts, ensureServer } = lsDeps()
-  await listSessions({ command: 'ls', json: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
   expect(client.listPermissions).toHaveBeenCalledWith('/x/alpha')
   expect(client.listQuestions).toHaveBeenCalledWith('/x/alpha')
   const rows = JSON.parse(printed.join('\n'))
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({ id: 's1', state: 'blocked', waitingFor: 'permission prompt' })
   expect(rows[0].waitingSince).toBeGreaterThan(0)
+})
+
+// #253: the id `answer --request` takes comes from here.
+test('ls --json names the oldest pending permission by id and label', async () => {
+  const { printed, opts, ensureServer } = lsDeps({
+    listPermissions: vi.fn(() => Promise.resolve([{ id: 'p1', sessionID: 's1', permission: 'bash', patterns: ['git push'] }])),
+  })
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
+  expect(JSON.parse(printed.join('\n'))[0]).toMatchObject({ id: 's1', permissionId: 'p1', permissionLabel: 'bash git push' })
 })
 
 // A pending question is the other `waiting` path, and it reports a different reason.
@@ -2084,7 +2413,7 @@ test('ls seeds pending questions too, and reports input needed', async () => {
       Promise.resolve([{ id: 'q1', sessionID: 's1', questions: [{ question: 'merge?', header: 'merge', options: [] }] }]),
     ),
   })
-  await listSessions({ command: 'ls', json: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
   expect(JSON.parse(printed.join('\n'))[0]).toMatchObject({ id: 's1', state: 'blocked', waitingFor: 'input needed' })
 })
 
@@ -2102,7 +2431,7 @@ test('#45: ls reports a previously-errored session as failed, not done', async (
   opts.loadSeenImpl = () => ({
     '/x/alpha:s1': { updated: 2000, hasRun: true, stopped: false, error: 'APIError: No endpoints found that support tool use' },
   })
-  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, SERVER_FILE, opts)
   const rows = JSON.parse(printed.join('\n'))
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({ id: 's1', state: 'failed' })
@@ -2119,7 +2448,7 @@ test('#225: ls --all lists a roster session in a directory no opencode project n
     listPermissions: vi.fn(() => Promise.resolve([])),
   })
   opts.loadRosterImpl = () => ({ sessions: [{ worktree: '/x/unborn', id: 'ses_glob1' }] }) as any
-  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true, all: true } as any, ensureServer, SERVER_FILE, opts)
   expect(client.listSessions).toHaveBeenCalledWith('/x/unborn')
   expect(JSON.parse(printed.join('\n')).map((r: any) => r.id)).toEqual(['ses_glob1'])
 })
@@ -2148,7 +2477,7 @@ test('#107: ls --cwd resolves a relative path so it matches the roster', async (
     setExitCode: vi.fn(),
   }
   const ensureServer = vi.fn(() => Promise.resolve({ ok: true, server }))
-  await listSessions({ command: 'ls', json: true, cwd: 'sub-project' } as any, ensureServer, '/tmp/s.json', opts as any)
+  await listSessions({ command: 'ls', json: true, cwd: 'sub-project' } as any, ensureServer, SERVER_FILE, opts as any)
   const rows = JSON.parse(printed.join('\n'))
   expect(rows).toHaveLength(1)
   expect(rows[0].id).toBe('s1')
@@ -2159,7 +2488,7 @@ test('a failing pending read leaves the rest of the listing intact', async () =>
     listPermissions: vi.fn(() => Promise.reject(new Error('down'))),
     listQuestions: vi.fn(() => Promise.reject(new Error('down'))),
   })
-  await listSessions({ command: 'ls', json: true } as any, ensureServer, '/tmp/s.json', opts)
+  await listSessions({ command: 'ls', json: true } as any, ensureServer, SERVER_FILE, opts)
   const rows = JSON.parse(printed.join('\n'))
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({ id: 's1', state: 'working' })
@@ -2189,7 +2518,7 @@ const answerHarness = ({
   }
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => client),
     log: (m: any) => out.push(m),
     error: (m: any) => errs.push(m),
@@ -2210,15 +2539,66 @@ test('answer y/a/d map to the same replies the peek keys send', async () => {
     const h = answerHarness({ permissions: [pendingPermission] })
     await runAnswer({ command: 'answer', id: 'ses_abc1', reply }, h.deps)
     expect(h.client.respondPermission).toHaveBeenCalledWith('per_1', decision, '/x/repo')
-    expect(h.out).toEqual([`${decision} — ses_abc123`])
+    expect(h.out).toEqual([`${decision} — ses_abc123 per_1: bash`])
     expect(h.codes).toEqual([])
   }
+})
+
+// #253: the answer names the request it answered, and --request refuses a stale approval.
+test('answer prints the label it answered, and what `a` saves', async () => {
+  const h = answerHarness({ permissions: [{ ...pendingPermission, patterns: ['git push'], always: ['git push*'] }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'a' }, h.deps)
+  expect(h.out).toEqual(['always — ses_abc123 per_1: bash git push (saves git push*)'])
+})
+
+test('answer prints a multi-line label on one line, and survives a non-array `always`', async () => {
+  const h = answerHarness({ permissions: [{ ...pendingPermission, patterns: ['echo a\necho b'], always: 'echo*' }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'a' }, h.deps)
+  expect(h.out).toEqual(['always — ses_abc123 per_1: bash echo a⏎echo b'])
+  expect(h.codes).toEqual([])
+})
+
+test('answer --request refuses when the oldest pending permission is a different one', async () => {
+  const h = answerHarness({ permissions: [{ ...pendingPermission, id: 'per_2', patterns: ['rm -rf x'] }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'y', request: 'per_1' }, h.deps)
+  expect(h.client.respondPermission).not.toHaveBeenCalled()
+  expect(h.errs).toEqual(['per_1 is not the oldest pending permission on ses_abc123; nothing was answered. Oldest is per_2: bash rm -rf x'])
+  expect(h.codes).toEqual([1])
+  expect(h.out).toEqual([])
+})
+
+test('answer --request answers when it names the oldest pending permission', async () => {
+  const h = answerHarness({ permissions: [pendingPermission] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'y', request: 'per_1' }, h.deps)
+  expect(h.client.respondPermission).toHaveBeenCalledWith('per_1', 'once', '/x/repo')
+  expect(h.codes).toEqual([])
+})
+
+test('answer --request with a non-permission reply refuses', async () => {
+  const h = answerHarness({ questions: [pendingQuestion] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '1', request: 'per_1' }, h.deps)
+  expect(h.client.respondQuestion).not.toHaveBeenCalled()
+  expect(h.errs).toEqual(['--request only applies to a permission reply: y, a or d'])
+  expect(h.codes).toEqual([1])
 })
 
 test('answer only touches the permission raised for that session', async () => {
   const h = answerHarness({ permissions: [{ id: 'per_other', sessionID: 'ses_zzz', permission: 'bash' }, pendingPermission] })
   await runAnswer({ command: 'answer', id: 'ses_abc1', reply: 'y' }, h.deps)
   expect(h.client.respondPermission).toHaveBeenCalledWith('per_1', 'once', '/x/repo')
+})
+
+// #350
+test('answer only touches the question raised for that session', async () => {
+  const other = { ...pendingQuestion, id: 'que_other', sessionID: 'ses_zzz' }
+  const h = answerHarness({ questions: [other, pendingQuestion] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, h.deps)
+  expect(h.client.respondQuestion.mock.calls).toEqual([['que_1', [['merge']], '/x/repo']])
+
+  const none = answerHarness({ questions: [other] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, none.deps)
+  expect(none.client.respondQuestion).not.toHaveBeenCalled()
+  expect(none.errs).toEqual(['nothing is waiting on ses_abc123'])
 })
 
 test('answer y on a session waiting for a question says so instead of prompting with "y"', async () => {
@@ -2243,6 +2623,15 @@ test('a number picks that option of the pending question, one answer array per q
   await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, h.deps)
   expect(h.client.respondQuestion).toHaveBeenCalledWith('que_1', [['merge']], '/x/repo')
   expect(h.out).toEqual(['answered ses_abc123: merge'])
+})
+
+// #355: the reply carries one answer per question; a single pick would leave the rest unanswered.
+test('a number refuses a request that asks several questions and points to attach', async () => {
+  const h = answerHarness({ questions: [{ ...pendingQuestion, questions: [...pendingQuestion.questions, { question: 'push?', header: 'p', options: [{ label: 'yes', description: '' }] }] }] })
+  await runAnswer({ command: 'answer', id: 'ses_abc1', reply: '2' }, h.deps)
+  expect(h.client.respondQuestion).not.toHaveBeenCalled()
+  expect(h.errs).toEqual(['ses_abc123 asks 2 questions at once; fleetview attach ses_abc123 to answer them'])
+  expect(h.codes).toEqual([1])
 })
 
 test('an out-of-range option lists the real ones instead of answering', async () => {
@@ -2328,7 +2717,7 @@ const watchHarness = () => {
   const stop = vi.fn()
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => ({
       listProjects: () => Promise.resolve([{ id: '/x/repo', worktree: '/x/repo', repoPath: '/x/repo' }]),
       listSessions: () => Promise.resolve([{ id: 'ses_abc123', createdAt: 0 }]),
@@ -2337,7 +2726,7 @@ const watchHarness = () => {
       emit = (event: any) => onEvent('/x/repo', event)
       return { done: new Promise<void>((res) => { endStream = res }), stop }
     }),
-    log: (m: any) => out.push(m),
+    write: (text: any) => out.push(text),
     error: (m: any) => errs.push(m),
     setExitCode: (c: any) => codes.push(c),
   }
@@ -2346,7 +2735,7 @@ const watchHarness = () => {
   const opened = async () => {
     for (let i = 0; i < 100 && !deps.connect.mock.calls.length; i++) await new Promise((r) => setImmediate(r))
   }
-  return { out, errs, codes, deps, stop, opened, emit: (e: any) => emit(e), endStream: () => endStream() }
+  return { text: () => out.join(''), errs, codes, deps, stop, opened, emit: (e: any) => emit(e), endStream: () => endStream() }
 }
 
 const part = (text: string, id = 'prt_1') => ({
@@ -2362,7 +2751,7 @@ test('watch prints only the new tail of a growing text part', async () => {
   h.emit(part('Looking at the tests'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['Look', 'ing at the tests'])
+  expect(h.text()).toBe('Looking at the tests\n')
   expect(h.stop).toHaveBeenCalled() // or the SSE request keeps the process alive
 })
 
@@ -2375,7 +2764,7 @@ test('watch ignores other sessions on the same project stream', async () => {
   h.emit(part('mine'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['mine'])
+  expect(h.text()).toBe('mine\n')
 })
 
 test('watch skips reasoning parts and prints only the reply (#174)', async () => {
@@ -2386,7 +2775,84 @@ test('watch skips reasoning parts and prints only the reply (#174)', async () =>
   h.emit(part('1 2 3'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['1 2 3'])
+  expect(h.text()).toBe('1 2 3\n')
+})
+
+// #355
+test('watch keeps blank lines and starts another part on its own line', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  h.emit(part('one'))
+  h.emit(part('one\n\n'))
+  h.emit(part('one\n\ntwo'))
+  h.emit(part('three\n', 'prt_2'))
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('one\n\ntwo\nthree\n')
+})
+
+// opencode 1.x: a part is announced empty, grows by delta events, and is sent whole at its end.
+test('watch prints 1.x deltas as they arrive, once, and leaves reasoning and the prompt out', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  const update = (type: string, id: string, text: string, messageID = 'msg_a') =>
+    h.emit({ type: 'message.part.updated', properties: { sessionID: 'ses_abc123', part: { type, id, messageID, text } } })
+  const delta = (partID: string, text: string, field = 'text') =>
+    h.emit({ type: 'message.part.delta', properties: { sessionID: 'ses_abc123', messageID: 'msg_a', partID, field, delta: text } })
+  h.emit({ type: 'message.updated', properties: { sessionID: 'ses_abc123', info: { id: 'msg_u', role: 'user' } } })
+  update('text', 'prt_u', '', 'msg_u')
+  delta('prt_u', 'my prompt')
+  update('reasoning', 'prt_r', '')
+  delta('prt_r', 'thinking')
+  update('text', 'prt_a', '')
+  delta('prt_a', 'Hel')
+  expect(h.text()).toBe('Hel')
+  delta('prt_a', 'lo \n')
+  delta('prt_a', 'x', 'metadata')
+  update('text', 'prt_a', 'Hello') // whole, its end trimmed
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('Hello \n')
+})
+
+// Through the translator, so these are the events 2.x produces: two text blocks of one message.
+test('watch prints both text blocks of one 2.x message whole', async () => {
+  const h = watchHarness()
+  const done = runWatch({ command: 'watch', id: 'ses_abc1' }, h.deps as any)
+  await h.opened()
+  const translate = createV2Translator()
+  const send = (type: string, ordinal: number, body: object) =>
+    translate({ type, data: { sessionID: 'ses_abc123', assistantMessageID: 'msg_a', ordinal, ...body } }).forEach(h.emit)
+  send('session.text.delta', 0, { delta: 'Hm' })
+  send('session.text.delta', 0, { delta: 'm.' })
+  send('session.text.ended', 0, { text: 'Hmm.' })
+  send('session.text.delta', 1, { delta: 'Looking at' })
+  send('session.text.ended', 1, { text: 'Looking at tests' })
+  h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+  await done
+  expect(h.text()).toBe('Hmm.\nLooking at tests\n')
+})
+
+test('watch ends the line before an error message, and outlives a closed pipe', async () => {
+  const h = watchHarness()
+  const seq: string[] = []
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((s: any) => (seq.push(s), true))
+  const before = process.stdout.listeners('error')
+  try {
+    const done = runWatch({ command: 'watch', id: 'ses_abc1' }, { ...h.deps, write: undefined, error: (m: string) => seq.push(m) } as any)
+    await h.opened()
+    h.emit(part('partial'))
+    expect(() => process.stdout.emit('error', new Error('EPIPE'))).not.toThrow()
+    h.emit({ type: 'session.error', properties: { sessionID: 'ses_abc123', error: { name: 'APIError', data: { message: 'overloaded' } } } })
+    h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
+    await done
+    expect(seq).toEqual(['partial', '\n', 'error: APIError: overloaded'])
+  } finally {
+    stdout.mockRestore()
+    for (const l of process.stdout.listeners('error')) if (!before.includes(l)) process.stdout.off('error', l as () => void)
+  }
 })
 
 test('a shorter text under the same key is a new part, printed whole', async () => {
@@ -2397,7 +2863,7 @@ test('a shorter text under the same key is a new part, printed whole', async () 
   h.emit(part('short'))
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['a long first answer', 'short'])
+  expect(h.text()).toBe('a long first answer\nshort\n')
 })
 
 test('watch reports a failed turn and ends when the stream itself ends', async () => {
@@ -2473,7 +2939,7 @@ test('watch does not echo the user prompt back as output', async () => {
   h.emit({ type: 'message.part.updated', properties: { sessionID: 'ses_abc123', part: { type: 'text', id: 'prt_a', messageID: 'msg_a', text: '1 2 3' } } })
   h.emit({ type: 'session.status', properties: { sessionID: 'ses_abc123', status: { type: 'idle' } } })
   await done
-  expect(h.out).toEqual(['1 2 3'])
+  expect(h.text()).toBe('1 2 3\n')
 })
 
 // --- `fleetview status`: the header counts line for a prompt or tmux (#113.3) ---
@@ -2484,7 +2950,7 @@ const statusHarness = ({ sessions = [] as any[], statuses = {} as any, permissio
   const codes: any[] = []
   const deps = {
     ensureServer: vi.fn(() => Promise.resolve({ ok: true, server: { host: '127.0.0.1', port: 4900 } })),
-    serverFile: '/tmp/s.json',
+    serverFile: SERVER_FILE,
     createClient: vi.fn(() => ({
       listProjects: () => Promise.resolve([{ id: '/x/repo', worktree: '/x/repo', repoPath: '/x/repo' }]),
       listSessions: () => Promise.resolve(sessions),
@@ -2493,7 +2959,7 @@ const statusHarness = ({ sessions = [] as any[], statuses = {} as any, permissio
       listQuestions: () => Promise.resolve([]),
     })),
     loadSeenImpl: () => ({}),
-    seenFile: () => '/tmp/seen.json',
+    seenFile: () => expect.stringMatching(/seen\.json$/),
     log: (m: any) => out.push(m),
     error: (m: any) => errs.push(m),
     setExitCode: (c: any) => codes.push(c),
@@ -2518,9 +2984,11 @@ test('status exits 0 when a session awaits input and 1 when none does', async ()
   await runStatus({ command: 'status' }, quiet.deps as any)
   expect(quiet.codes).toEqual([1])
 
+  // busy, as opencode reports a permission-blocked session: an explicit idle clears pending (#48),
+  // in `status` as in the roster since they share seedDirectory (#263).
   const waiting = statusHarness({
     sessions: [{ id: 'ses_1', createdAt: 1 }],
-    statuses: { ses_1: { type: 'idle' } },
+    statuses: { ses_1: { type: 'busy' } },
     permissions: [{ id: 'per_1', sessionID: 'ses_1', permission: 'bash' }],
   })
   await runStatus({ command: 'status' }, waiting.deps as any)
@@ -2535,4 +3003,27 @@ test('status says why rather than printing counts when the server is unreachable
   expect(h.errs).toEqual([OPENCODE_MISSING])
   expect(h.codes).toEqual([1])
   expect(h.out).toEqual([])
+})
+
+// #279: ensureServer's lines print until the roster takes the screen, then go to its notice line
+// (queued until one is mounted) and to exit.log; what no roster showed is printed at the end.
+test('the roster notice sink prints before start, then logs and routes to the roster', () => {
+  const log = vi.fn()
+  const print = vi.fn()
+  const routed = makeRosterNotices({ log })
+  const warn = routed.sink(print)
+  warn('fleetview:', 'before the roster')
+  expect(print).toHaveBeenCalledWith('fleetview:', 'before the roster')
+  expect(log).not.toHaveBeenCalled()
+  routed.start()
+  warn('fleetview: queued')
+  expect(routed.notices.queued).toEqual(['fleetview: queued'])
+  const show = vi.fn()
+  routed.notices.show = show
+  warn('fleetview: shown')
+  expect(show).toHaveBeenCalledWith('fleetview: shown')
+  expect(log.mock.calls.map((c) => c[0])).toEqual(['fleetview: queued', 'fleetview: shown'])
+  expect(print).toHaveBeenCalledOnce()
+  expect(routed.leftovers()).toEqual(['fleetview: queued'])
+  expect(routed.leftovers()).toEqual([])
 })

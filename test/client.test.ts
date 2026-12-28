@@ -1,5 +1,7 @@
-import { beforeEach, test, expect, vi } from 'vitest'
-import { OpencodeClient, resetOpencodeApiMemo } from '../src/backends/opencode/client.ts'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterEach, beforeEach, test, expect, vi } from 'vitest'
+import { OpencodeClient, noteOpencodeApi, resetOpencodeApiMemo } from '../src/backends/opencode/client.ts'
 
 // Every test here shares a base URL, and the API-version answer is memoised per URL module-wide.
 beforeEach(resetOpencodeApiMemo)
@@ -50,6 +52,26 @@ test('renameSession PATCHes title; deleteSession DELETEs', async () => {
   )
   await c.deleteSession('s1')
   expect(fetchImpl).toHaveBeenCalledWith('http://127.0.0.1:4801/session/s1', expect.objectContaining({ method: 'DELETE' }))
+})
+
+// #337: 1.x's DELETE leaves a running turn going, so the turn is stopped first.
+test('deleteSession stops the session before it deletes it, and deletes nothing it could not stop', async () => {
+  const calls: string[] = []
+  const answering = (abortStatus: number) =>
+    vi.fn((url: string, init: any) => {
+      if (init.method) calls.push(`${init.method} ${new URL(url).pathname}`) // not the version probe
+      return url.includes('/abort') && abortStatus !== 200 ? Promise.resolve({ ok: false, status: abortStatus, text: () => Promise.resolve('no') }) : ok(true)
+    })
+  const run = async (abortStatus: number) => {
+    calls.length = 0
+    await new OpencodeClient('http://127.0.0.1:4801', answering(abortStatus) as any).deleteSession('s1')
+  }
+  await run(200)
+  expect(calls).toEqual(['POST /session/s1/abort', 'DELETE /session/s1'])
+  await run(404) // gone already, or a server without the route: the DELETE has the answer
+  expect(calls).toEqual(['POST /session/s1/abort', 'DELETE /session/s1'])
+  await expect(run(500)).rejects.toThrow(/500/)
+  expect(calls).toEqual(['POST /session/s1/abort'])
 })
 
 test('a session id is percent-encoded into the path so it cannot redirect the request', async () => {
@@ -189,7 +211,7 @@ test('sessionStatus GETs /session/status; returns sessionID→status map', async
 // The server exposes POST /session/:id/shell — arbitrary command execution — and fleetview spawns it
 // detached so it outlives fleetview. opencode supports basic auth; fleetview has to actually send it.
 test('requests carry basic auth when a server password is set', async () => {
-  const fetchImpl = vi.fn(() => ok({}))
+  const fetchImpl = vi.fn(() => ok([]))
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
   const saved = process.env.OPENCODE_SERVER_PASSWORD
   process.env.OPENCODE_SERVER_PASSWORD = 'hunter2'
@@ -204,7 +226,7 @@ test('requests carry basic auth when a server password is set', async () => {
 })
 
 test('no password means no authorization header, so an existing open server still works', async () => {
-  const fetchImpl = vi.fn(() => ok({}))
+  const fetchImpl = vi.fn(() => ok([]))
   const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
   const saved = process.env.OPENCODE_SERVER_PASSWORD
   delete process.env.OPENCODE_SERVER_PASSWORD
@@ -252,4 +274,102 @@ test('a failed request\'s error carries the body without control bytes, capped',
   expect(err.message.startsWith('POST /session/s1/abort → 500: boom ]52;c;ZXZpbA== ')).toBe(true)
   expect(err.message).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/)
   expect(err.message.length).toBeLessThan(600)
+})
+
+test('catalogue and project rows whose name holds a control byte are dropped', async () => {
+  const bad = 'x\u001b]8;;http://e\u0007'
+  const bodies: Record<string, unknown> = {
+    '/project': [{ id: 'a', worktree: '/a', sandboxes: ['/a/1', bad] }, { id: 'b', worktree: '/b\u009b' }],
+    '/agent': [{ name: 'build' }, { name: bad }],
+    '/command': [{ name: 'init' }, { name: bad }],
+  }
+  const fetchImpl = vi.fn((url: string) => ok(bodies[new URL(url).pathname] ?? null))
+  const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
+  expect(await c.listProjects()).toEqual([{ id: 'a', worktree: '/a', sandboxes: ['/a/1'] }])
+  expect(await c.listAgents()).toEqual([{ name: 'build' }])
+  expect(await c.listCommands()).toEqual([{ name: 'init' }])
+})
+
+test('a project answer that is not a list is an error, not an empty list', async () => {
+  for (const api of [1, 2] as const) {
+    noteOpencodeApi('http://127.0.0.1:4801', api)
+    const c = new OpencodeClient('http://127.0.0.1:4801', vi.fn(() => ok({ error: 'x' })) as any)
+    await expect(c.listProjects()).rejects.toThrow('not a list')
+  }
+})
+
+test('an answer that is not JSON is reported without quoting it', async () => {
+  const fetchImpl = vi.fn(() => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('\u001b[2J') }))
+  const c = new OpencodeClient('http://127.0.0.1:4801', fetchImpl as any)
+  const error = await c.listSessions('/a').then(() => null, (e: Error) => e)
+  expect(error?.message).toBe("GET /session: the server's answer is not JSON")
+})
+
+// --- #339: the shell route answers only when the command exits ---
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+const SHELL_URL = 'http://127.0.0.1:4801'
+
+test('1.x: a shell command still going after 10s counts as running, on a request with no deadline', async () => {
+  vi.useFakeTimers()
+  noteOpencodeApi(SHELL_URL, 1)
+  let answer: (res: any) => void = () => {}
+  const shellFetch = vi.fn((_url: string, _init: any) => new Promise((r) => { answer = r }))
+  const call = new OpencodeClient(SHELL_URL, vi.fn() as any, shellFetch as any).runShell('ses_1', 'npm test', '/x')
+  await vi.advanceTimersByTimeAsync(10_000)
+  const { running } = await call
+  expect(shellFetch.mock.calls[0][1].signal).toBeUndefined()
+  answer(await ok({ info: {} }))
+  expect(await running).toEqual({ info: {} })
+})
+
+test('1.x: a quick command, a refusal and a lost connection all settle the shell call itself', async () => {
+  noteOpencodeApi(SHELL_URL, 1)
+  const run = (shellFetch: any) => new OpencodeClient(SHELL_URL, vi.fn() as any, shellFetch).runShell('ses_1', 'ls')
+  expect(await run(() => ok({}))).toEqual({})
+  await expect(run(() => Promise.resolve({ ok: false, status: 400, text: async () => 'busy' }))).rejects.toMatchObject({ status: 400 })
+  await expect(run(() => Promise.reject(new Error('connect ECONNREFUSED')))).rejects.toThrow('ECONNREFUSED')
+})
+
+test('2.x: a shell call that times out is reported as unanswered; any other failure is reported', async () => {
+  noteOpencodeApi(SHELL_URL, 2)
+  const run = (error: Error) => new OpencodeClient(SHELL_URL, (() => Promise.reject(error)) as any).runShell('ses_1', 'npm test')
+  expect(await run(new DOMException('timed out', 'TimeoutError'))).toEqual({ unanswered: true })
+  await expect(run(new TypeError('fetch failed'))).rejects.toThrow('fetch failed')
+})
+
+test('1.x: a shell answer with a status no Response can hold rejects instead of crashing', async () => {
+  const server = createServer((_req, res) => res.writeHead(700).end('{}'))
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  noteOpencodeApi(url, 1)
+  try {
+    await expect(new OpencodeClient(url).runShell('ses_1', 'ls')).rejects.toThrow(RangeError)
+  } finally {
+    server.close()
+  }
+}, 5000)
+
+// The built-in fetch drops a request whose answer takes 5 minutes to start, which kills the command.
+test('1.x: by default the shell call does not go through the built-in fetch', async () => {
+  const seen: any[] = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    seen.push(req.method, req.url, req.headers['content-type'], body)
+    res.end('{}')
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  noteOpencodeApi(url, 1)
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('built-in fetch')))
+  try {
+    expect(await new OpencodeClient(url).runShell('ses_1', 'ls', '/x')).toEqual({})
+    expect(seen).toEqual(['POST', '/session/ses_1/shell?directory=%2Fx', 'application/json', '{"command":"ls","agent":"build"}'])
+  } finally {
+    server.close()
+  }
 })

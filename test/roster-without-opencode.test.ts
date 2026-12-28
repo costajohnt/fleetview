@@ -2,14 +2,16 @@
 import { test, expect, vi, afterEach } from 'vitest'
 import React from 'react'
 import { render as inkRender } from 'ink-testing-library'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { App } from '../src/app.ts'
+import { createLocalWorktree } from '../src/worktree.ts'
 import { createBackends, fallbackBackend, NO_AGENT_CLI, onPath } from '../src/backends/index.ts'
 import { OPENCODE_MISSING } from '../src/backends/opencode/server-manager.ts'
-import { claudeNormaliser, normaliseClaudeSessions } from '../src/backend-normalise.ts'
-import { tick, waitFor } from './helpers.ts'
+import { claudeNormaliser, normaliseClaudeSessions } from '../src/backends/claude/normalise.ts'
+import { listIn, tick, waitFor } from './helpers.ts'
 
 const live: any[] = []
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '')
@@ -44,12 +46,12 @@ const deadClient = () => {
 
 const fakeClaude = (sessions: any[] = []) => ({
   name: 'claude',
-  capabilities: { rename: false, delete: false, questions: false },
-  listSessions: vi.fn(async () => sessions),
+  capabilities: { rename: false, delete: false },
+  listSessionsIn: vi.fn(listIn(() => sessions)),
   dispatch: vi.fn(async ({ directory }: any) => ({ id: 'claude-9', directory })),
   prompt: vi.fn(async () => ({})),
   events: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),
-  attach: ({ id }: any) => ['claude', '--resume', id],
+  attach: ({ id }: any) => ({ argv: ['claude', '--resume', id], env: {}, survivesDetach: false }),
   abort: vi.fn(async () => ({})),
   rename: vi.fn(async () => ({})),
   delete: vi.fn(async () => ({})),
@@ -72,7 +74,10 @@ const mount = (overrides: Record<string, unknown> = {}) => {
       cwd: '/x/alpha',
       roster: { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }] },
       persistRoster: vi.fn(),
+      persistSeen: vi.fn(),
       dirExistsImpl: () => true,
+      fetchPullRequestsImpl: async () => ({ prs: [], reason: null }),
+      branchOfImpl: async () => null,
       onAction: vi.fn(),
       ...overrides,
     } as any),
@@ -93,6 +98,18 @@ test('the roster renders claude sessions and never touches the opencode server',
   expect(lastFrame()).not.toContain('unreachable')
   for (const call of Object.values(client)) expect(call).not.toHaveBeenCalled()
   expect(ensureServerImpl).not.toHaveBeenCalled()
+})
+
+// #360: the roster re-read has its own call on this path, and without it a `fleetview add` or `bg` from
+// another terminal never shows.
+test('a member another terminal adds shows up without opencode', async () => {
+  let disk: any = null
+  const persistRoster = Object.assign(vi.fn(), { reload: () => disk })
+  const { lastFrame, claude } = mount({ roster: { groupBy: 'state', sessions: [] }, persistRoster, projectPollMs: 20 })
+  await waitFor(() => claude.events.mock.calls.length > 0)
+  expect(lastFrame()).not.toContain('claude work')
+  disk = { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'c1', addedAt: 1, backend: 'claude' }], collapsed: [] }
+  await waitFor(() => lastFrame().includes('claude work'))
 })
 
 test('an unprefixed dispatch lands on claude in the launch directory', async () => {
@@ -164,4 +181,53 @@ test('onPath finds an executable on PATH and ignores a non-executable one', () =
 
 test('createBackends without a server builds no opencode adapter', () => {
   expect(Object.keys(createBackends()).sort()).toEqual(['claude', 'copilot'])
+})
+
+// #354: nothing else re-renders an idle roster here, so its row ages used to stand still.
+test('row ages move on with no key pressed and nothing happening', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: 1_800_000_000_000 })
+  try {
+    const { lastFrame } = mount({ projectPollMs: 20, prPollMs: 30_000 })
+    const age = () => lastFrame().split('\n').find((l) => l.includes('claude work'))
+    await vi.waitFor(() => expect(age()).toContain('now'), { timeout: 5000 })
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    await vi.waitFor(() => expect(age()).toContain('5m'), { timeout: 5000 })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// The save says which backend listed what, so another backend's entries in the same directory stay.
+test('the seen save names claude as the lister, and never opencode, even after a dispatch', async () => {
+  const persistSeen = vi.fn((_snapshot: any, _listed: string[]) => true)
+  const { stdin, lastFrame, claude } = mount({ persistSeen })
+  await waitFor(() => lastFrame().includes('claude work'))
+  await submit(stdin, 'fix the tests')
+  await waitFor(() => claude.dispatch.mock.calls.length > 0)
+  await waitFor(() => persistSeen.mock.calls.some(([snapshot]) => snapshot['/x/alpha:claude-9']))
+  const [snapshot, listed] = persistSeen.mock.calls.at(-1)!
+  expect(listed).toEqual(['claude:/x/alpha'])
+  expect(snapshot['/x/alpha:c1'].origin).toBe('claude')
+})
+
+// ^o on a worktree whose membership is gone: no member and no project record names its repository.
+test('^o in a fleetview-made worktree records the repository the worktree itself names', async () => {
+  vi.stubEnv('XDG_DATA_HOME', realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-o-data-'))))
+  try {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'fleetview-o-repo-')))
+    const g = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'ignore' })
+    g('init', '-q', '-b', 'main')
+    g('commit', '-q', '--allow-empty', '-m', 'init')
+    const wt = createLocalWorktree(repo, 'fix it')
+    const persistRoster = vi.fn()
+    const { stdin, lastFrame } = mount({ cwd: wt, roster: { groupBy: 'state', sessions: [], collapsed: [] }, persistRoster })
+    await waitFor(() => lastFrame().includes('awaiting input'))
+    stdin.write('\x02') // browse
+    await waitFor(() => lastFrame().includes('claude work'))
+    stdin.write('\x0f')
+    await waitFor(() => persistRoster.mock.calls.length > 0)
+    expect(persistRoster.mock.calls[0][0].sessions).toEqual([expect.objectContaining({ worktree: wt, id: 'c1', backend: 'claude', repo })])
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })

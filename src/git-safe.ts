@@ -25,6 +25,7 @@ const OVERRIDES = [
   // be cleared, because the danger is not only a hostile `core.hooksPath` — the repository's own
   // `.git/hooks` is reached with no config entry at all, and only redirecting the path escapes it.
   ['core.hooksPath', '/dev/null'],
+  ['status.showUntrackedFiles', 'normal'], // `no` hides new files from `status` and `worktree remove`, which then delete them (#338)
   ['core.pager', 'cat'], // only reachable when stdout is a tty, which ours never is, but free to close
 ]
 
@@ -42,33 +43,43 @@ export const GIT_SAFE_ARGS = OVERRIDES.flatMap(([key, value]) => ['-c', `${key}=
 // for it to execute. The cost is that LFS files land as pointers in a worktree fleetview makes, and
 // `status` may call an LFS file modified, which only keeps a worktree that could have gone. Throws
 // when the config cannot be read, so callers fail closed.
-export function gitFilterOverrides(dir: string, run = execFileSync) {
+// git 2.54 added hooks defined in config (`hook.<name>.command`), which `core.hooksPath` does not
+// reach. They are listed the same way and disabled by name.
+export function gitCommandOverrides(dir: string, run = execFileSync) {
   let out = ''
   try {
-    out = run('git', [...GIT_SAFE_ARGS, '-C', dir, 'config', '--name-only', '--get-regexp', '^filter\\.'], {
+    out = run('git', [...GIT_SAFE_ARGS, '-C', dir, 'config', '--name-only', '--get-regexp', '^(filter|hook)\\.'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     })
   } catch (err) {
-    // 1 with nothing printed is "no filter keys"; anything else is unknown, so refuse.
+    // 1 with nothing printed is "no such keys"; anything else is unknown, so refuse.
     const { status, stdout } = err as { status?: number; stdout?: string }
     if (status !== 1 || stdout) throw err
   }
   const drivers = new Set<string>()
+  const hooks = new Set<string>()
   for (const key of out.split('\n')) {
     const dot = key.lastIndexOf('.')
-    if (dot <= 'filter'.length) continue // blank line, or `filter.<var>` with no subsection: no driver
+    const section = key.slice(0, key.indexOf('.'))
+    if (dot <= section.length) continue // blank line, or `filter.<var>` with no subsection: no driver
     // An empty subsection (`[filter ""]`, listed as `filter..clean`) is a real driver `filter=` selects.
-    const driver = key.slice('filter.'.length, dot)
-    // `-c` splits at the first `=`, so a driver named `a=b` cannot be overridden: refuse it outright.
-    if (driver.includes('=')) throw new Error(`unoverridable git filter driver name: ${driver}`)
-    drivers.add(driver)
+    const name = key.slice(section.length + 1, dot)
+    // `-c` splits at the first `=`, so one named `a=b` cannot be overridden: refuse it outright. Nor
+    // can one whose bytes are not UTF-8: it decodes to U+FFFD, and `-c` would name something else.
+    if (/[=\ufffd]/.test(name)) throw new Error(`unoverridable git ${section} name: ${name}`)
+    ;(section === 'hook' ? hooks : drivers).add(name)
   }
-  return [...drivers].flatMap((d) => ['clean', 'smudge', 'process', 'required'].flatMap((v) => ['-c', `filter.${d}.${v}=${v === 'required' ? 'false' : ''}`]))
+  return [...hooks].flatMap((h) => ['-c', `hook.${h}.enabled=false`]).concat([...drivers].flatMap((d) => ['clean', 'smudge', 'process', 'required'].flatMap((v) => ['-c', `filter.${d}.${v}=${v === 'required' ? 'false' : ''}`])))
 }
 
+// In a partial clone, `status` and `reset` fetch a missing object, through a command or URL the
+// repository's config names. Nothing fleetview runs needs a transport, so none is allowed (`none` is
+// no protocol's name): git fails instead, and the caller falls back.
+const NO_TRANSPORT = { GIT_ALLOW_PROTOCOL: 'none' }
+
 // Belt to the braces above for git-lfs, should anything still reach it: no download on checkout.
-export const gitFilterSafeEnv = (env = process.env) => ({ ...env, GIT_LFS_SKIP_SMUDGE: '1' })
+export const gitFilterSafeEnv = (env = process.env) => ({ ...env, ...NO_TRANSPORT, GIT_LFS_SKIP_SMUDGE: '1' })
 
 // gh-path-only additions to the list above. The denylist's safety argument ("neither key fires on
 // status/rev-parse/rev-list") was proven for fleetview's own commands, but gh's internal git
@@ -92,6 +103,7 @@ const GIT_CONFIG_PARAMETERS = [...OVERRIDES, ...GH_ONLY_OVERRIDES].map(([key, va
 // else is in it, and git resolves duplicate keys last-one-wins, so ours still outrank theirs.
 export const gitSafeEnv = (env = process.env) => ({
   ...env,
+  ...NO_TRANSPORT,
   GIT_CONFIG_PARAMETERS: env.GIT_CONFIG_PARAMETERS
     ? `${env.GIT_CONFIG_PARAMETERS} ${GIT_CONFIG_PARAMETERS}`
     : GIT_CONFIG_PARAMETERS,

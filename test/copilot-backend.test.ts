@@ -1,6 +1,7 @@
 import { test, expect, vi } from 'vitest'
 import { waitForExpect } from './helpers.ts'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCopilotBackend } from '../src/backends/copilot/index.ts'
@@ -30,8 +31,8 @@ function harness({ pid = 4242, noPid = false, killImpl = vi.fn(), psImpl, now }:
   const backend = createCopilotBackend({
     spawnImpl,
     killImpl,
-    // A pid that always looks like the process its lock claims, so abort tests exercise the signal
-    // path; the recycled-pid refusals inject their own psImpl below.
+    // A live copilot whose argv names no session. abort() only signals a pid whose argv carries the
+    // session id, so a test that needs the signal path injects a psImpl that does.
     psImpl: psImpl ?? (() => ({ startedAt: Date.now(), command: 'copilot' })),
     stateDir,
     logDir,
@@ -56,8 +57,8 @@ function writeSession(stateDir: string, id: string, cwd: string, { pid, events }
 test("copilot declares what it cannot do rather than inheriting opencode's answers", () => {
   const { backend } = harness()
   expect(backend.name).toBe('copilot')
-  expect(backend.capabilities).toEqual({ rename: false, delete: false, questions: false })
-  expect([backend.fork, backend.listMessages, backend.shell]).toEqual([undefined, undefined, undefined])
+  expect(backend.capabilities).toEqual({ rename: false, delete: false, savedReplies: false, serverDispatch: false })
+  expect([backend.fork, backend.listMessages, backend.shell, backend.respondPermission, backend.respondQuestion]).toEqual([undefined, undefined, undefined, undefined, undefined])
 })
 
 // The id is minted, not read back: in JSON mode copilot only announces it on the final `result`
@@ -156,23 +157,85 @@ test('prompt resumes the session in place', async () => {
 // -C is applied as a chdir before anything else; the pty host's cwd is fleetview's, not the
 // session's, so without it a resume lands in the wrong repository.
 test('attach argv resumes the session in its own directory', () => {
-  expect(harness().backend.attach({ id: 'abc-123', directory: '/repo/alpha' })).toEqual(['copilot', '-C', '/repo/alpha', '--resume=abc-123'])
+  vi.stubEnv('OPENCODE_SERVER_PASSWORD', 'secret')
+  try {
+    const spec = harness().backend.attach({ id: 'abc-123', directory: '/repo/alpha' })
+    expect(spec.argv).toEqual(['copilot', '-C', '/repo/alpha', '--resume=abc-123'])
+    // #50: the attached copilot never sees the opencode server password.
+    expect(spec.env.OPENCODE_SERVER_PASSWORD).toBeUndefined()
+    expect(spec.env.PATH).toBe(process.env.PATH)
+    expect(spec.survivesDetach).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
-test("listSessions reads the directory's sessions off disk", async () => {
+test("listSessionsIn reads the directory's sessions off disk", async () => {
   const { backend, stateDir } = harness()
   writeSession(stateDir, 'here', '/repo/alpha')
   writeSession(stateDir, 'there', '/repo/beta')
-  expect((await backend.listSessions('/repo/alpha')).map((s: any) => s.id)).toEqual(['here'])
+  expect((await backend.listSessionsIn(['/repo/alpha'])).get('/repo/alpha')!.map((s: any) => s.id)).toEqual(['here'])
 })
 
 // The node wrapper and the native binary it execs are two processes; killing the wrapper alone was
 // verified to leave the native one running and the session still locked.
 test('abort signals the whole process group of a run fleetview started', async () => {
-  const { backend, killImpl } = harness({ pid: 777 })
+  const { backend, killImpl } = harness({ pid: 777, psImpl: () => ({ startedAt: Date.now(), command: 'copilot --session-id session-1 -p go' }) })
   await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
-  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: true })
+  expect(await backend.abort('session-1', '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(-777, 'SIGTERM')
+})
+
+// #337: signalled is not exited. A run stopped before copilot wrote its lock has only this pid to
+// say it is still there, and its worktree must not go until it is not.
+test('a run that was told to stop still counts as live until its process is gone', async () => {
+  let alive = true
+  const killImpl = vi.fn(() => {
+    if (!alive) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+  })
+  const psImpl = () => (alive ? { startedAt: 1, command: 'copilot --session-id session-1' } : null)
+  const spawnImpl = vi.fn(() => ({ pid: 4242, on: vi.fn(), unref: vi.fn() })) as any
+  const backend = createCopilotBackend({ spawnImpl, killImpl, psImpl, stateDir: mkdtempSync(join(tmpdir(), 'fleetview-copilot-')), logDir: mkdtempSync(join(tmpdir(), 'fleetview-copilot-')), randomUUIDImpl: () => 'session-1' })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  expect(await backend.abort('session-1', '/repo/alpha')).toMatchObject({ aborted: true })
+  expect(() => backend.attach({ id: 'session-1', directory: '/repo/alpha' })).toThrow('still working')
+  alive = false
+  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: false })
+  expect(backend.attach({ id: 'session-1', directory: '/repo/alpha' }).argv).toContain('--resume=session-1')
+})
+
+// The pid of a run this process started is remembered until the row is removed, which can be long
+// after the run ended. By then the OS may have handed the pid to something else, and a group signal
+// to it would kill that instead.
+test('abort does not signal a pid it started once that now belongs to another process', async () => {
+  const { backend, killImpl } = harness({ pid: 777, psImpl: () => ({ startedAt: Date.now(), command: 'vim notes.txt' }) })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  expect(await backend.abort('session-1', '/repo/alpha')).toEqual({ aborted: false })
+  expect(killImpl).not.toHaveBeenCalled()
+})
+
+// The wrapper fleetview spawned can be gone while the native binary it started runs on. The lock names
+// that one; the old group id is left alone, since by now it could be anyone's.
+test('abort goes to the lock, not the old group, when the pid it started has no process left', async () => {
+  const { backend, killImpl, stateDir } = harness({ pid: 777, psImpl: (pid: number) => (pid === 555 ? { startedAt: 0, command: 'copilot --session-id session-1' } : null) })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  writeSession(stateDir, 'session-1', '/repo/alpha', { pid: 555 })
+  expect(await backend.abort('session-1', '/repo/alpha')).toMatchObject({ aborted: true })
+  expect(killImpl.mock.calls).toEqual([[555, 'SIGTERM']])
+})
+
+// A pid that now belongs to something else is refused, but the lock still names the process that
+// holds the session, and that one is stopped.
+test('abort falls back to the lock when the pid it started no longer names the run', async () => {
+  const { backend, killImpl, stateDir } = harness({
+    pid: 777,
+    psImpl: (pid: number) => ({ startedAt: Date.now(), command: pid === 555 ? 'copilot --resume=session-1' : 'vim notes.txt' }),
+  })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  writeSession(stateDir, 'session-1', '/repo/alpha', { pid: 555 })
+  expect(await backend.abort('session-1', '/repo/alpha')).toMatchObject({ aborted: true })
+  expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
+  expect(killImpl).not.toHaveBeenCalledWith(-777, 'SIGTERM')
 })
 
 // Started by another fleetview run or by the user: the lock names the native process, which is not a
@@ -182,7 +245,7 @@ test('abort falls back to the pid in the lock file for a session it did not star
   // now the only identity abort accepts for a pid it did not spawn itself.
   const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now(), command: 'copilot --resume=foreign' }) })
   writeSession(stateDir, 'foreign', '/repo/alpha', { pid: 555 })
-  expect(await backend.abort('foreign', '/repo/alpha')).toEqual({ aborted: true })
+  expect(await backend.abort('foreign', '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
 })
 
@@ -196,17 +259,17 @@ test('abort refuses a lock whose pid was recycled by another process', async () 
   expect(killImpl).not.toHaveBeenCalled()
 })
 
-// A right-class process born inside the old one-minute slack window used to be accepted with no id
-// in its argv — the recycled-pid window the guard now closes by refusing anything unverifiable.
-test('abort refuses a copilot born at the lock time when its argv does not name the session', async () => {
-  const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now(), command: 'copilot' }) })
+// `copilot` typed by hand in the session's worktree names no session. It was there when the lock was
+// written, so it is probably the holder: too uncertain to signal, too likely to call gone (#337).
+test('abort neither signals nor writes off a copilot as old as its lock whose argv does not name the session', async () => {
+  const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now() + 30_000, /* ps's clock may have been stepped since the lock */ command: 'copilot' }) })
   writeSession(stateDir, 'foreign', '/repo/alpha', { pid: 555 })
-  expect(await backend.abort('foreign', '/repo/alpha')).toEqual({ aborted: false })
+  await expect(backend.abort('foreign', '/repo/alpha')).rejects.toThrow('pid 555 may be its run')
   expect(killImpl).not.toHaveBeenCalled()
 })
 
 test('abort refuses a lock whose pid is not a copilot', async () => {
-  const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now(), command: 'Safari' }) })
+  const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now() + 600_000, command: 'Safari' }) })
   writeSession(stateDir, 'crashed', '/repo/alpha', { pid: 555 })
   expect(await backend.abort('crashed', '/repo/alpha')).toEqual({ aborted: false })
   expect(killImpl).not.toHaveBeenCalled()
@@ -224,7 +287,7 @@ test('abort of a lock whose process is gone is a no-op without ever signalling',
 test('abort still signals when ps cannot answer', async () => {
   const { backend, killImpl, stateDir } = harness({ psImpl: () => 'unavailable' })
   writeSession(stateDir, 'foreign', '/repo/alpha', { pid: 555 })
-  expect(await backend.abort('foreign', '/repo/alpha')).toEqual({ aborted: true })
+  expect(await backend.abort('foreign', '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
 })
 
@@ -369,7 +432,7 @@ test('abort does not repoint events at the transcript for a run this process sta
 test('abort trusts a lock whose pid argv names the session, whatever the clock says', async () => {
   const { backend, killImpl, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now() + 3 * 60 * 60 * 1000, command: 'copilot --resume=stepped -p go' }) })
   writeSession(stateDir, 'stepped', '/repo/alpha', { pid: 555 })
-  expect(await backend.abort('stepped', '/repo/alpha')).toEqual({ aborted: true })
+  expect(await backend.abort('stepped', '/repo/alpha')).toMatchObject({ aborted: true })
   expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
 })
 
@@ -528,17 +591,42 @@ test('a lock whose pid answers EPERM still counts as running', async () => {
   expect(onEvent.mock.calls[0][1]).toMatchObject({ sessionId: 'shared', status: 'working' })
 })
 
-// ESRCH from either kill path means the run already ended; the other two backends answer
-// `aborted: false` there, and this one used to throw instead.
+// ESRCH from either kill path means the run ended before the signal landed; the other two
+// backends answer `aborted: false` there, and this one used to throw instead.
 test('aborting a run whose process already exited is a no-op, not a rejection', async () => {
   const killImpl = vi.fn(() => {
     throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
   })
-  const { backend, stateDir } = harness({ killImpl })
+  // No usable ps, so the identity check passes and both kill paths are reached.
+  const { backend, stateDir } = harness({ killImpl, psImpl: () => 'unavailable' })
   const ref = await backend.dispatch({ prompt: 'x', directory: '/repo/alpha' })
   await expect(backend.abort(ref.id, '/repo/alpha')).resolves.toEqual({ aborted: false })
+  expect(killImpl).toHaveBeenCalledWith(-4242, 'SIGTERM')
   writeSession(stateDir, 'foreign-dead', '/repo/alpha', { pid: 555 })
   await expect(backend.abort('foreign-dead', '/repo/alpha')).resolves.toEqual({ aborted: false })
+  expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
+})
+
+// Past the identity check, ESRCH is the only expected failure; EPERM is a real one and must say so.
+test('a group signal refused with EPERM rejects instead of reading as nothing to stop (#281)', async () => {
+  const killImpl = vi.fn(() => {
+    throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  })
+  const { backend } = harness({ killImpl, psImpl: () => 'unavailable' })
+  const ref = await backend.dispatch({ prompt: 'x', directory: '/repo/alpha' })
+  await expect(backend.abort(ref.id, '/repo/alpha')).rejects.toThrow('EPERM')
+  // The pid is kept: a retry signals the same group again instead of falling through to the lock.
+  await expect(backend.abort(ref.id, '/repo/alpha')).rejects.toThrow('EPERM')
+  expect(killImpl.mock.calls.filter((c: any) => c[0] === -4242)).toHaveLength(2)
+})
+
+test('the lock path also rejects on EPERM rather than reading as nothing to stop (#281)', async () => {
+  const killImpl = vi.fn(() => {
+    throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  })
+  const { backend, stateDir } = harness({ killImpl, psImpl: () => 'unavailable' })
+  writeSession(stateDir, 'foreign-live', '/repo/alpha', { pid: 555 })
+  await expect(backend.abort('foreign-live', '/repo/alpha')).rejects.toThrow('EPERM')
 })
 
 // A positional read ends wherever the file did — routinely mid-character once a session prints an
@@ -617,5 +705,81 @@ test('a tail whose session vanished is pruned, so a returning session re-folds a
     sub?.stop()
     await sub?.done
     vi.useRealTimers()
+  }
+})
+
+// #337: a crash leaves its lock beside the next run's, and either can come first in the directory.
+test('a stale lock does not hide the live one, whichever is listed first', async () => {
+  for (const [stale, live] of [[111, 999], [999, 111]]) {
+    const { backend, killImpl, stateDir } = harness({ psImpl: (pid: number) => (pid === live ? { startedAt: 0, command: 'copilot --resume=two' } : null) })
+    const dir = writeSession(stateDir, 'two', '/repo/alpha', { pid: stale })
+    writeFileSync(join(dir, `inuse.${live}.lock`), String(live))
+    expect(() => backend.attach({ id: 'two', directory: '/repo/alpha' })).toThrow('still working')
+    expect(await backend.abort('two', '/repo/alpha')).toMatchObject({ aborted: true })
+    expect(killImpl.mock.calls).toEqual([[live, 'SIGTERM']])
+  }
+})
+
+// Resumed elsewhere since: the first ask has to reach that run, not only forget the old one.
+test('our own finished run does not hide a newer lock', async () => {
+  const killImpl = vi.fn((pid: number) => {
+    if (pid === -777) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+  })
+  const { backend, stateDir } = harness({ pid: 777, killImpl, psImpl: (pid: number) => ({ startedAt: 0, command: pid === 555 ? 'copilot --resume=session-1' : 'copilot --session-id session-1' }) })
+  await backend.dispatch({ prompt: 'go', directory: '/repo/alpha' })
+  writeSession(stateDir, 'session-1', '/repo/alpha', { pid: 555 })
+  expect(await backend.abort('session-1', '/repo/alpha')).toMatchObject({ aborted: true })
+  expect(killImpl).toHaveBeenCalledWith(555, 'SIGTERM')
+})
+
+test('a crashed session whose pid another program now has reads as failed, not working', async () => {
+  const { backend, stateDir } = harness({ psImpl: () => ({ startedAt: Date.now() + 600_000, command: 'vim notes.txt' }) })
+  writeSession(stateDir, 'crashed', '/repo/alpha', { pid: 99, events: SAID('was working') })
+  const onEvent = vi.fn()
+  const sub = backend.events({ directory: '/repo/alpha' }, { onEvent })
+  await waitForExpect(() => expect(onEvent).toHaveBeenCalled())
+  sub.stop()
+  await sub.done
+  expect(onEvent.mock.calls[0][1]).toMatchObject({ sessionId: 'crashed', status: 'failed' })
+})
+
+// #343: copilot's state is machine-wide, so N subscribed directories must not each read all of it.
+test('every subscription and listing of one turn, and every poll, share one scan of the state directory', async () => {
+  const { backend, stateDir } = harness()
+  const dirs = ['/repo/a', '/repo/b', '/repo/c']
+  dirs.forEach((d, i) => writeSession(stateDir, `s${i}`, d))
+  let scans = 0
+  const readdir = fs.readdirSync
+  const spy = vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any, ...rest: any[]) => {
+    if (p === stateDir) scans++
+    return (readdir as any)(p, ...rest)
+  }) as any)
+  syncBuiltinESMExports()
+  const online = vi.fn()
+  const seen = new Set<string>()
+  const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+  try {
+    const subs = dirs.map((directory) => backend.events({ directory }, { onOnline: online, onEvent: (dir) => seen.add(dir) }))
+    const byDir = await backend.listSessionsIn(dirs)
+    expect(online).toHaveBeenCalledTimes(3)
+    expect(dirs.map((d) => byDir.get(d)?.map((s) => s.id))).toEqual([['s0'], ['s1'], ['s2']])
+    expect(scans).toBe(1)
+    // One timer polls for all three, and a poll reads what is on disk then, not the first scan.
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1)
+    dirs.forEach((d, i) => writeSession(stateDir, `late${i}`, d, { events: `${JSON.stringify({ type: 'result', exitCode: 0 })}\n` }))
+    await waitForExpect(() => expect([...seen].sort()).toEqual(dirs))
+    // The last one out stops the timer; until then the others keep polling.
+    subs[0].stop()
+    seen.clear()
+    writeSession(stateDir, 'later', '/repo/c', { events: `${JSON.stringify({ type: 'result', exitCode: 0 })}\n` })
+    await waitForExpect(() => expect([...seen]).toEqual(['/repo/c']))
+    subs.forEach((s) => s.stop())
+    const after = scans
+    await new Promise((r) => setTimeout(r, 40))
+    expect(scans).toBe(after)
+  } finally {
+    setIntervalSpy.mockRestore()
+    spy.mockRestore()
+    syncBuiltinESMExports()
   }
 })

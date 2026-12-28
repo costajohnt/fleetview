@@ -1,6 +1,7 @@
 import React from 'react'
 import { test, expect, vi, afterEach } from 'vitest'
 import { waitFor } from './helpers.ts'
+import { pressUntil } from './app-helpers.ts'
 import { render } from 'ink-testing-library'
 import { App } from '../src/app.ts'
 
@@ -42,6 +43,7 @@ test('^x^x says so when the session is deleted but its worktree could not be rem
     serverReady: true,
     roster: { groupBy: 'state', sessions: [{ worktree: wt, id: 's9', addedAt: 1 }] },
     persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
     dirExistsImpl: () => true,
     worktreeSafetyImpl: vi.fn(() => ({ removable: true, reason: null })),
   }
@@ -50,10 +52,58 @@ test('^x^x says so when the session is deleted but its worktree could not be rem
   const frame = () => stripAnsi(instance.lastFrame() ?? '')
   await waitFor(() => frame().includes('in the worktree'))
   instance.stdin.write('\x18')
-  await new Promise((r) => setTimeout(r, 50))
+  await waitFor(() => frame().includes('again to delete'))
   instance.stdin.write('\x18')
   await waitFor(() => client.removeWorktree.mock.calls.length > 0)
   expect(client.deleteSession).toHaveBeenCalledWith('s9', wt)
   expect(client.removeWorktree).toHaveBeenCalledWith(wt, repo)
   await waitFor(() => frame().includes('session deleted, but its worktree could not be removed'))
+})
+
+// #259 item 5: a group delete that takes every session of a worktree removes the worktree once,
+// after the last one. Each sibling used to still count the other from the render snapshot.
+test('^x^x on a group holding every session of a worktree removes the worktree after the last delete', async () => {
+  const client = {
+    listProjects: vi.fn(() =>
+      Promise.resolve([
+        { id: 'a-1', worktree: repo, vcs: 'git', sandboxes: [wt], time: { created: 1, updated: 1000 } },
+        { id: 'a-2', worktree: wt, vcs: 'git', sandboxes: [], time: { created: 2, updated: 2000 } },
+      ]),
+    ),
+    listSessions: vi.fn((dir: string) =>
+      Promise.resolve(dir === wt ? [{ id: 's9', title: 'first', time: { updated: Date.now() } }, { id: 's10', title: 'second', time: { updated: Date.now() - 1 } }] : []),
+    ),
+    deleteSession: vi.fn(() => Promise.resolve({})),
+    removeWorktree: vi.fn(() => Promise.resolve({})),
+    listMessages: vi.fn(() => Promise.resolve([])),
+    sessionStatus: vi.fn(() => Promise.resolve({})),
+    listPermissions: vi.fn(() => Promise.resolve([])),
+    listQuestions: vi.fn(() => Promise.resolve([])),
+    abortSession: vi.fn(() => Promise.resolve({})),
+  }
+  const deps = {
+    server,
+    client,
+    connectEventsImpl: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),
+    ensureServerImpl: vi.fn(() => Promise.resolve({ ok: true, server })),
+    serverReady: true,
+    roster: { groupBy: 'state', sessions: [{ worktree: wt, id: 's9', addedAt: 1 }, { worktree: wt, id: 's10', addedAt: 2 }] },
+    persistRoster: vi.fn(),
+    persistSeen: vi.fn(),
+    dirExistsImpl: () => true,
+    worktreeSafetyImpl: vi.fn(() => ({ removable: true, reason: null })),
+  }
+  const instance = render(React.createElement(App as any, { ...deps, onAction: vi.fn() }))
+  live.push(instance)
+  const frame = () => stripAnsi(instance.lastFrame() ?? '')
+  await waitFor(() => frame().includes('first') && frame().includes('second'))
+  instance.stdin.write('\x02') // browse: grouped by project
+  await waitFor(() => frame().includes('add/remove'))
+  await pressUntil(instance.stdin, '\x1B[A', () => frame().includes('▾ expanded')) // up onto the group header
+  instance.stdin.write('\x18')
+  await waitFor(() => frame().includes('again to delete 2 sessions'))
+  instance.stdin.write('\x18')
+  await waitFor(() => client.deleteSession.mock.calls.length === 2 && client.removeWorktree.mock.calls.length > 0)
+  expect(client.removeWorktree).toHaveBeenCalledTimes(1)
+  expect(client.removeWorktree).toHaveBeenCalledWith(wt, repo)
 })

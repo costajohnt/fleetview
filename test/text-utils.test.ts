@@ -1,8 +1,38 @@
 import { describe, test, expect } from 'vitest'
-import { stripControl, truncateGraphemes, graphemes, stripEscapeResidue } from '../src/text-utils.ts'
+import { stripControl, truncateGraphemes, graphemes, stripEscapeResidue, osc8, stripInvisible, oneLine } from '../src/text-utils.ts'
 
 const ESC = String.fromCharCode(0x1b)
 const BEL = String.fromCharCode(0x07)
+
+describe('osc8', () => {
+  test('wraps an https URL as an OSC 8 hyperlink', () => {
+    const url = 'https://github.com/o/r/pull/1'
+    expect(osc8(url, '#1')).toBe(`${ESC}]8;;${url}${BEL}#1${ESC}]8;;${BEL}`)
+  })
+
+  test.each([['javascript:alert(1)'], ['file:///etc/passwd']])('returns plain text for %s', (url) => {
+    expect(osc8(url, 'link')).toBe('link')
+  })
+
+  test.each([
+    ['BEL', `https://x.test/${BEL}evil`],
+    ['U+009B', 'https://x.test/\u009Bevil'],
+  ])('returns plain text for a URL containing %s', (_label, url) => {
+    expect(osc8(url, 'link')).toBe('link')
+  })
+})
+
+describe('stripInvisible', () => {
+  test('drops a right-to-left override and a zero-width space', () => {
+    expect(stripInvisible('a‮b​c')).toBe('abc')
+  })
+})
+
+describe('oneLine', () => {
+  test('turns a newline into the return symbol and strips escapes and invisibles', () => {
+    expect(oneLine(`a${ESC}b${BEL}​c‮\nd`)).toBe('abc⏎d')
+  })
+})
 
 describe('stripControl', () => {
   test('drops an OSC clipboard-write escape a session title could carry', () => {

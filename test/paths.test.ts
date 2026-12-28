@@ -1,8 +1,8 @@
 import { test, expect } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, chmodSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, chmodSync, symlinkSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, fleetviewDir, noteExit } from '../src/paths.ts'
+import { atomicWrite, noteExit, plainObject, readJsonState, withFileLock, withFileLockIfFree } from '../src/paths.ts'
 
 test('atomicWrite creates the dir 0700, the file 0600, and leaves no tmp behind', () => {
   const dir = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state')
@@ -26,18 +26,6 @@ test('atomicWrite re-tightens a pre-existing world-readable file and dir', () =>
   expect(readFileSync(file, 'utf8')).toBe('new')
   expect(statSync(dir).mode & 0o777).toBe(0o700)
   expect(statSync(file).mode & 0o777).toBe(0o600)
-})
-
-test('fleetviewDir prefers the fresh dir, falls back to an existing legacy one', () => {
-  const parent = mkdtempSync(join(tmpdir(), 'fleetview-paths-'))
-  // Neither exists: fresh wins (a new install must not mint a roost dir).
-  expect(fleetviewDir(parent)).toBe(join(parent, 'fleetview'))
-  // Only legacy exists: keep reading it — a rename must not orphan anyone's state.
-  mkdirSync(join(parent, 'roost'))
-  expect(fleetviewDir(parent)).toBe(join(parent, 'roost'))
-  // Both exist: fresh wins.
-  mkdirSync(join(parent, 'fleetview'))
-  expect(fleetviewDir(parent)).toBe(join(parent, 'fleetview'))
 })
 
 // A crash or a signal is exactly when nobody is reading stderr — the tty may already be gone. The
@@ -73,4 +61,56 @@ test('noteExit does not append through a planted symlink, and re-tightens an exi
   writeFileSync(loose, '', { mode: 0o644 })
   noteExit('exited on SIGHUP', loose)
   expect(statSync(loose).mode & 0o777).toBe(0o600)
+})
+
+// #264: one corrupt-file policy for every state file.
+test('readJsonState: missing is null and nothing is set aside', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  expect(readJsonState(file, plainObject)).toBeNull()
+  expect(existsSync(`${file}.corrupt`)).toBe(false)
+})
+
+test.each([
+  ['bad JSON', '{"half": '],
+  ['JSON the validator rejects', '[]'],
+])('readJsonState: %s is set aside and null', (_label, contents) => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  writeFileSync(file, contents)
+  expect(readJsonState(file, plainObject)).toBeNull()
+  expect(readFileSync(`${file}.corrupt`, 'utf8')).toBe(contents)
+  expect(existsSync(file)).toBe(false)
+})
+
+test('readJsonState: valid content is returned and left in place', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  writeFileSync(file, '{"a":1}')
+  expect(readJsonState(file, plainObject)).toEqual({ a: 1 })
+  expect(existsSync(file)).toBe(true)
+})
+
+test('readJsonState throws a read error that is not ENOENT rather than setting the file aside', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleetview-paths-'))
+  expect(() => readJsonState(dir, plainObject)).toThrow() // EISDIR
+  expect(existsSync(`${dir}.corrupt`)).toBe(false)
+})
+
+test('withFileLockIfFree skips while another holder has the lock, and withFileLock releases it', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state.json')
+  expect(withFileLock(file, () => withFileLockIfFree(file, () => {}))).toBe(false)
+  expect(existsSync(`${file}.lock`)).toBe(false)
+  let ran = false
+  expect(withFileLockIfFree(file, () => { ran = true })).toBe(true)
+  expect(ran).toBe(true)
+})
+
+// #356: writeSync returns the number of bytes actually written and does not loop on a short
+// write, so ignoring its return value and proceeding to fsync+rename can produce a truncated
+// state file. writeFileSync calls writeAll internally, which loops until every byte is on disk.
+// ESM module namespaces are immutable so vi.spyOn cannot intercept a named import; this test
+// verifies the correctness invariant directly — the renamed file must contain all bytes written.
+test('atomicWrite fully writes the data before fsync and rename: no bytes are lost', () => {
+  const data = '{"a":1,"long":"' + 'z'.repeat(1000) + '"}'
+  const file = join(mkdtempSync(join(tmpdir(), 'fleetview-paths-')), 'state', 'thing.json')
+  atomicWrite(file, data)
+  expect(readFileSync(file, 'utf8')).toBe(data)
 })
