@@ -64,7 +64,7 @@ test('↑ from the first session lands on its header, and ⏎ collapses the grou
   await waitFor(() => lastFrame().includes('▾ expanded')) // the selected expanded header says so at its right edge
 
   stdin.write('\r')
-  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('completed') && l.includes('▸ collapsed')))
+  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('Completed') && l.includes('▸ collapsed')))
   expect(lastFrame()).not.toContain('fix tests') // sessions folded away
   expect(lastFrame()).toContain('(1)') // header still says how many
   expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ collapsed: ['state:completed'] }), expect.any(Array))
@@ -91,7 +91,7 @@ test('a collapsed group is restored from roster.json on the next run', async () 
   const deps = makeDeps()
   deps.roster = { ...deps.roster, collapsed: ['state:completed'] }
   const { lastFrame } = render(React.createElement(App as any, { ...deps, onAction: vi.fn() }))
-  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('completed') && l.includes('▸ collapsed')))
+  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('Completed') && l.includes('▸ collapsed')))
   expect(lastFrame()).not.toContain('fix tests')
 })
 

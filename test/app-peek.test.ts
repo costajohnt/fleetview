@@ -257,7 +257,7 @@ test('mount seeds live status + pending permissions per project via sessionStatu
   await waitFor(() => deps.client.sessionStatus.mock.calls.length > 0 && deps.client.listPermissions.mock.calls.length > 0)
   expect(deps.client.sessionStatus).toHaveBeenCalledWith('/x/alpha')
   expect(deps.client.listPermissions).toHaveBeenCalledWith('/x/alpha')
-  await waitFor(() => lastFrame().includes('needs input')) // seeded pending permission → waiting badge, pre-SSE
+  await waitFor(() => lastFrame().includes('Needs input')) // seeded pending permission → waiting badge, pre-SSE
 })
 
 // I1: GET /question mount seed — a question already pending at launch/reconnect must render
@@ -268,7 +268,7 @@ test('I1: mount seeds pending questions via listQuestions — seeded question sh
   const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => deps.client.listQuestions.mock.calls.length > 0)
   expect(deps.client.listQuestions).toHaveBeenCalledWith('/x/alpha')
-  await waitFor(() => lastFrame().includes('needs input'))
+  await waitFor(() => lastFrame().includes('Needs input'))
 })
 
 test('seeding tolerates sessionStatus/listPermissions failures — fleetview stays responsive', async () => {
@@ -309,9 +309,9 @@ test('I2: a permission applied live while the mount seed is still in flight surv
   expect(deps.client.listPermissions).toHaveBeenCalledWith('/x/alpha') // seed in flight, gated
   const onEvent = deps.connectEventsImpl.mock.calls[0][1].onEvent
   onEvent('/x/alpha', { type: 'permission.asked', properties: { sessionID: 's1', id: 'p1', permission: 'bash' } })
-  await waitFor(() => lastFrame().includes('needs input')) // event-fresh permission applied
+  await waitFor(() => lastFrame().includes('Needs input')) // event-fresh permission applied
   gate.resolve([]) // the seed's stale snapshot (captured before the live event) doesn't include p1
-  await waitFor(() => lastFrame().includes('needs input')) // must survive — it's event-fresh (__seq >= mark), not stale
+  await waitFor(() => lastFrame().includes('Needs input')) // must survive — it's event-fresh (__seq >= mark), not stale
 })
 
 test('onOnline reconnect resync also reseeds session status + permissions', async () => {
@@ -555,8 +555,8 @@ test('I1: respondPermission failure + listPermissions omits the entry (already a
   await tick()
   expect(lastFrame()).not.toContain('⚠ permission') // reconcile confirmed it's gone — no re-add
   stdin.write('\x1B[D') // back to roster — row must not be stuck "waiting"
-  await waitFor(() => sectionBody(lastFrame(), 'needs input').includes('a session is asking you something'))
-  expect(sectionBody(lastFrame(), 'needs input')).toContain('a session is asking you something') // not stuck under needs input
+  await waitFor(() => sectionBody(lastFrame(), 'Needs input').includes('a session is asking you something'))
+  expect(sectionBody(lastFrame(), 'Needs input')).toContain('a session is asking you something') // not stuck under needs input
 })
 
 // I1: the reconcile's listPermissions GET must capture its own seedMark() BEFORE issuing the GET
