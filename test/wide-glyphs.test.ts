@@ -44,8 +44,11 @@ test('a roster row with wide glyphs stays on one line with its age visible', () 
 })
 
 test('header lines with a wide directory name fit the width', () => {
-  const { lastFrame } = render(React.createElement(Header as any, { sessions: [], cwd: `/x/${wide}`, columns: 40 }))
-  for (const line of lines(lastFrame())) expect(stringWidth(line)).toBeLessThanOrEqual(40)
+  // 40 columns is the plain header, 60 the one with the mascot.
+  for (const columns of [40, 60]) {
+    const { lastFrame } = render(React.createElement(Header as any, { sessions: [], cwd: `/x/${wide}`, columns }))
+    for (const line of lines(lastFrame())) expect(stringWidth(line)).toBeLessThanOrEqual(columns)
+  }
 })
 
 test('a wide prompt scrolls inside the input box, caret at the end or mid-line', () => {
