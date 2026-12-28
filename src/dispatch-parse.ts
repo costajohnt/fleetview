@@ -232,7 +232,7 @@ export function applyFilter<T extends Session>(
       (s) =>
         (state === undefined || stateAliases(s.status ?? '').includes(state)) &&
         (agent === undefined || (agentOf(s) ?? '').startsWith(agent)) &&
-        (name === undefined || has(s.title) || has(promptOf(s))) &&
+        (!name || has(s.title) || has(promptOf(s))) &&
         // #113.5: an open pull request, whatever the session's state — the same predicate the row
         // badge and the completed-group fold already use, so the filter and the badges agree.
         (!openPr || hasOpenPr(s.prs)),

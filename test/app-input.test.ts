@@ -1086,3 +1086,17 @@ test('a dispatch runs in its own worktree, and the row still says the repository
   await waitFor(() => lastFrame().includes('dispatched into alpha'))
   expect(lastFrame()).not.toContain('/wt/alpha')
 })
+
+test('no suggestions while the input is a name filter', async () => {
+  const deps = withVocab(makeDeps())
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.client.listAgents.mock.calls.length > 0)
+  stdin.write('@rev') // the vocabulary is loaded once this suggests
+  await waitFor(() => lastFrame().includes('@reviewer'))
+  stdin.write('\x1B')
+  await waitFor(() => !lastFrame().includes('@rev'))
+  stdin.write('n:fix @rev')
+  await waitFor(() => lastFrame().includes('n:fix @rev'))
+  expect(lastFrame()).toContain('filtering')
+  expect(lastFrame()).not.toContain('@reviewer')
+})

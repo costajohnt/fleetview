@@ -330,4 +330,5 @@ test('combined filters must all match; n: ignores case and reads the title and f
   expect(ids('n:login')).toEqual(['a', 'b', 'c'])
   expect(ids('s:blocked n:login')).toEqual(['a', 'c'])
   expect(ids('n:login redirect')).toEqual(['a'])
+  expect(applyFilter([{ id: 'untitled' }], parseInput('n:').filter)).toHaveLength(1)
 })

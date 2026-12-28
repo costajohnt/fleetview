@@ -451,7 +451,8 @@ export function App({
     backends: hasOpencode ? Object.keys(backendRegistry) : [DEFAULT_BACKEND, ...Object.keys(backendRegistry)],
   }
   const parsed = parseInput(input, vocab)
-  const suggestions = suggestFor(input, vocab)
+  // None while filtering: `n:fix /mo` is a search, and Tab must not rewrite it.
+  const suggestions = parsed.kind === 'filter' ? null : suggestFor(input, vocab)
   // "Type in the dispatch input to filter instead of dispatching" — the list narrows as you type,
   // and Enter has nothing to dispatch.
   const activeFilter = parsed.kind === 'filter' ? parsed.filter : null
