@@ -1,7 +1,7 @@
 import React from 'react'
 import { Box, Text } from 'ink'
 import { StatusBadge, badgeLabel, stateLabel, stateColor, usePulse } from './status-badge.ts'
-import { truncateGraphemes, graphemes, osc8 } from '../text-utils.ts'
+import { truncateCells, cellWidth, osc8 } from '../text-utils.ts'
 import { prLabel, mostUrgentPr, prColor } from '../pull-requests.ts'
 
 import { theme } from './theme.ts'
@@ -41,12 +41,10 @@ function spanLabel(ms: number) {
 }
 
 // M3: budget left for the snippet after everything else in the row — marker, badge, title, the
-// optional project label, and the optional relative-time suffix — is measured, grapheme-safe
-// (text-utils), so a row never wraps past one physical terminal line regardless of `columns`.
-// ponytail: width is grapheme count per cell (matches peek.ts's wrapLines), not true wcwidth —
-// wide/emoji glyphs can still overrun by a cell or two; upgrade both together if that ever bites.
+// optional project label, and the optional relative-time suffix — is measured in terminal cells,
+// so a row never wraps past one physical terminal line regardless of `columns`.
 function snippetBudget(columns: number, fixedParts: string[]) {
-  const used = fixedParts.reduce((sum, p) => sum + graphemes(p).length, 0) + fixedParts.length // + one gap per part (N-1 internal + 1 leading into the snippet)
+  const used = fixedParts.reduce((sum, p) => sum + cellWidth(p), 0) + fixedParts.length // + one gap per part (N-1 internal + 1 leading into the snippet)
   return Math.max(0, columns - used - 2) // -2 for the snippet's own "— " prefix
 }
 
@@ -198,7 +196,7 @@ export function Roster({
         // Selection is a row highlight now, not a marker glyph (John's call): the whole line is
         // one Text so the background paints edge to edge, with the pieces nested inside it.
         const tail = line.collapsed ? '▸ collapsed' : headerSelected ? '▾ expanded' : ''
-        const pad = Math.max(1, columns - 2 - graphemes(line.text).length - graphemes(tail).length)
+        const pad = Math.max(1, columns - 2 - cellWidth(line.text) - cellWidth(tail))
         return React.createElement(
           Text,
           { key: line.key, backgroundColor: headerSelected ? theme.selectionBg : undefined, wrap: 'truncate' },
@@ -243,8 +241,8 @@ export function Roster({
       const prUrl = prBadge?.startsWith('#') ? prUrgent?.url : null // only a single PR links to one url
       // Padded to the full title column, not just truncated: every snippet then starts at the
       // same column, so the roster reads as title column | summary column, agent-view style.
-      const rawTitle = truncateGraphemes(s.title ?? '', titleBudget(columns))
-      const title = rawTitle + ' '.repeat(Math.max(0, titleBudget(columns) - graphemes(rawTitle).length))
+      const rawTitle = truncateCells(s.title ?? '', titleBudget(columns))
+      const title = rawTitle + ' '.repeat(Math.max(0, titleBudget(columns) - cellWidth(rawTitle)))
       // The predicate is what `.filter(Boolean)` already does at runtime — spelled out so the
       // budget math below sees strings rather than "string or the absent parts we just dropped".
       const fixedParts = [' ', badgeLabel(), title, timeText, prBadge, stateWord, backendTag, isMember ? '[roster]' : null].filter(
@@ -254,24 +252,24 @@ export function Roster({
       const budget = snippetBudget(columns, fixedParts) - (timeText ? 1 : 0) - (prBadge ? 1 : 0)
       // M3: below-zero budget means even the "— " prefix has no room — drop the snippet entirely
       // rather than render a bare "— " that pushes the row past `columns` anyway.
-      const snippetText = s.snippet && budget > 0 ? `— ${truncateGraphemes(s.snippet, budget)}` : null
+      const snippetText = s.snippet && budget > 0 ? `— ${truncateCells(s.snippet, budget)}` : null
       // One Text per row so a selection paints as a full-width highlight (no marker glyph): the
       // colored pieces nest inside, explicit single spaces replace Box gaps, and computed padding
       // replaces the flexGrow spacer.
       const leftLen =
-        2 + 1 + 1 + graphemes(title).length +
-        (stateWord ? graphemes(stateWord).length + 1 : 0) +
-        (backendTag ? graphemes(backendTag).length + 1 : 0) +
-        (snippetText ? graphemes(snippetText).length + 1 : 0) +
+        2 + 1 + 1 + cellWidth(title) +
+        (stateWord ? cellWidth(stateWord) + 1 : 0) +
+        (backendTag ? cellWidth(backendTag) + 1 : 0) +
+        (snippetText ? cellWidth(snippetText) + 1 : 0) +
         (isMember ? '[roster]'.length + 1 : 0)
       // The right cluster is `<#N> <age>` — either can be absent. Its visible width drives the pad,
       // so the OSC 8 escapes (zero width) around the label never shift the alignment.
       const rightText = [prBadge, timeText].filter(Boolean).join(' ')
-      const pad = rightText ? Math.max(1, columns - leftLen - graphemes(rightText).length) : 0
+      const pad = rightText ? Math.max(1, columns - leftLen - cellWidth(rightText)) : 0
       // The selection bar must span the whole terminal row, but Ink's backgroundColor covers only
       // the text extent — so a selected row pads its tail out to `columns`. Unselected rows skip
       // the padding and stay byte-identical to what they always were.
-      const endPad = isSelected ? Math.max(0, columns - leftLen - (rightText ? pad + graphemes(rightText).length : 0)) : 0
+      const endPad = isSelected ? Math.max(0, columns - leftLen - (rightText ? pad + cellWidth(rightText) : 0)) : 0
       return React.createElement(
         Text,
         { key: line.key, backgroundColor: isSelected ? theme.selectionBg : undefined, wrap: 'truncate' },
