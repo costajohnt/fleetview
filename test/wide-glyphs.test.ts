@@ -6,6 +6,7 @@ import { Roster } from '../src/ui/roster.ts'
 import { Header } from '../src/ui/header.ts'
 import { DispatchInput, tailOf } from '../src/ui/dispatch-input.ts'
 import { truncateCells, cellWidth } from '../src/text-utils.ts'
+import { move } from '../src/text-cursor.ts'
 
 // CJK and emoji take two terminal cells each, so a layout that counts characters overruns.
 const live: ReturnType<typeof inkRender>[] = []
@@ -61,4 +62,12 @@ test('a wide prompt scrolls inside the input box, caret at the end or mid-line',
     expect(box.findIndex((l) => l.includes('╰')) - box.findIndex((l) => l.includes('╭'))).toBe(2)
     for (const line of box) expect(stringWidth(line)).toBeLessThanOrEqual(40)
   }
+})
+
+test('↑/↓ keep the screen column between narrow and wide lines', () => {
+  const text = 'abcdef\n修复登录错误'
+  expect(move({ text, cursor: 4 }, 'down').cursor).toBe(text.indexOf('修') + 2)
+  expect(move({ text, cursor: text.indexOf('修') + 2 }, 'up').cursor).toBe(4)
+  // Column 3 falls inside the second glyph: the caret lands before it.
+  expect(move({ text, cursor: 3 }, 'down').cursor).toBe(text.indexOf('修') + 1)
 })
