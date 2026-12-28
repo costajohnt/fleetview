@@ -5,7 +5,7 @@
 // key handler can just read the answer from.
 //
 //   ! cmd            → a shell job instead of a session
-//   a:name / s:state → filter the list, don't dispatch
+//   a: / s: / n:     → filter the list, don't dispatch; space-separated terms must all match
 //   exit / quit      → close the view, same as /exit (only as the whole input)
 //   /command         → a command, some of which run in the view itself
 //   @name            → a subagent if one matches, else a repository, else a backend to run on
@@ -16,8 +16,9 @@
 import { hasOpenPr } from './pull-requests.ts'
 import type { PullRequest } from './types.ts'
 
-// A parsed filter (see parseInput / applyFilter). Every axis is optional; at most one is set.
-type Filter = { state?: string; agent?: string; url?: string; pr?: number; repo?: string; openPr?: boolean }
+// A parsed filter (see parseInput / applyFilter). Every axis is optional, and all the set ones must
+// match. Only `state`, `agent`, `name` and `openPr` can be set together.
+type Filter = { state?: string; agent?: string; name?: string; url?: string; pr?: number; repo?: string; openPr?: boolean }
 
 // The rendered row shape applyFilter reads. Sessions are a genuinely dynamic runtime shape assembled
 // elsewhere; only the fields the filters touch are named here.
@@ -39,7 +40,34 @@ const NO_ARG_VIEW_COMMANDS = new Set(['exit', 'quit'])
 // word must be the entire input, so `exit codes should be documented` is still a prompt.
 const BARE_EXIT_WORDS = new Set(['exit', 'quit'])
 
-const FILTER = /^(a|s):(\S*)$/
+const FILTER_TERM = /^([ans]):(.*)$/
+
+// Terms start with `a:`, `s:` or `n:`. A name has spaces in it, so plain words after `n:` are more
+// of the name; after `a:` or `s:` they make the input a prompt again (`s:working is broken`), as
+// does a second line. A repeated axis takes its last term.
+function parseFilter(text: string): Filter | null {
+  if (text.includes('\n')) return null
+  const filter: Filter = {}
+  let inName = false
+  for (const word of text.split(/\s+/)) {
+    const term = FILTER_TERM.exec(word)
+    if (!term) {
+      if (!inName) return null
+      filter.name = filter.name ? `${filter.name} ${word}` : word
+      continue
+    }
+    const [, axis, value] = term
+    inName = axis === 'n'
+    if (axis === 'n') filter.name = value
+    else if (axis === 'a') filter.agent = value
+    // #113.5: `s:pr` is not a state — it is agent view's "ready for review" view, which fleetview
+    // folds into completed rather than giving a fourth section. As a filter it costs one word of
+    // vocabulary and restores the list on demand. `s:review` reads the same intent, so both work.
+    else if (value === 'pr' || value === 'review') filter.openPr = true
+    else filter.state = value
+  }
+  return filter
+}
 
 // "`#<number>` or a PR URL — shows the session working on that pull request." Anchored on both ends
 // so a prompt that merely mentions an issue number is still a prompt: `fix issue #12 in the parser`
@@ -68,16 +96,8 @@ export function parseInput(
     return { kind: 'view-command', command: text.toLowerCase(), args: '' }
   }
 
-  const filter = FILTER.exec(text)
-  if (filter) {
-    const [, axis, value] = filter
-    if (axis === 'a') return { kind: 'filter', filter: { agent: value } }
-    // #113.5: `s:pr` is not a state — it is agent view's "ready for review" view, which fleetview
-    // folds into completed rather than giving a fourth section. As a filter it costs one word of
-    // vocabulary and restores the list on demand. `s:review` reads the same intent, so both work.
-    if (value === 'pr' || value === 'review') return { kind: 'filter', filter: { openPr: true } }
-    return { kind: 'filter', filter: { state: value } }
-  }
+  const filter = parseFilter(text)
+  if (filter) return { kind: 'filter', filter }
 
   // Agent view defines this as a filter and nothing else — filtering to that one row is the
   // selector, so there is no second jump-to-session mechanism to build.
@@ -197,23 +217,27 @@ export function applyFilter<T extends Session>(
   promptOf: (s: T) => string | undefined = () => undefined,
 ): T[] {
   if (!filter) return sessions
-  if (filter.state !== undefined) {
-    const want = filter.state === 'blocked' ? 'waiting' : filter.state
-    return sessions.filter((s) => stateAliases(s.status ?? '').includes(want))
-  }
-  if (filter.agent !== undefined) {
-    const want = filter.agent
-    return sessions.filter((s) => (agentOf(s) ?? '').startsWith(want))
-  }
   if (filter.url !== undefined) {
     // Only sessions dispatched from fleetview carry their first prompt (on the roster member);
     // that matches agent view, whose "first prompt" is the dispatch text too.
     const want = filter.url
     return sessions.filter((s) => (promptOf(s) ?? '').includes(want))
   }
-  // #113.5: an open pull request, whatever the session's state — the same predicate the row badge
-  // and the completed-group fold already use, so the filter and the badges can never disagree.
-  if (filter.openPr) return sessions.filter((s) => hasOpenPr(s.prs))
+  if (filter.pr === undefined) {
+    const state = filter.state === 'blocked' ? 'waiting' : filter.state
+    const { agent, openPr } = filter
+    const name = filter.name?.toLowerCase()
+    const has = (text: unknown) => typeof text === 'string' && text.toLowerCase().includes(name!)
+    return sessions.filter(
+      (s) =>
+        (state === undefined || stateAliases(s.status ?? '').includes(state)) &&
+        (agent === undefined || (agentOf(s) ?? '').startsWith(agent)) &&
+        (name === undefined || has(s.title) || has(promptOf(s))) &&
+        // #113.5: an open pull request, whatever the session's state — the same predicate the row
+        // badge and the completed-group fold already use, so the filter and the badges agree.
+        (!openPr || hasOpenPr(s.prs)),
+    )
+  }
   if (filter.pr !== undefined) {
     // A URL filter carries its owner/repo and must match the pull request's own URL, so two
     // repositories that both have a #5 can't answer for each other. A bare `#5` has no repository

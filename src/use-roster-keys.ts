@@ -135,6 +135,9 @@ export function rosterKey(s: RosterKeyState, ch: string, key: RosterKey): Roster
     // Return are indistinguishable here, which is why agent view documents it as needing
     // extended key reporting too.
     if (ch === 'j') return { type: 'insert', text: '\n' }
+    // "Ctrl+F: find sessions by name, same as the n: filter." Only from an empty input, so it never
+    // replaces a draft.
+    if (ch === 'f' && empty) return { type: 'setInput', value: 'n:' }
     // "Ctrl+G opens the dispatch prompt in $VISUAL or $EDITOR."
     if (ch === 'g') return { type: 'editor' }
     return null

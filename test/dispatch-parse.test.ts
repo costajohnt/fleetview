@@ -310,3 +310,24 @@ test('s:pr and s:review parse to the open-pull-request filter, not a state', () 
 test('the open-pull-request filter keeps every state, and only open pull requests', () => {
   expect(applyFilter(prRows, { openPr: true }).map((r) => r.id)).toEqual(['a', 'd'])
 })
+
+test('n: takes the words after it, and a:, s: and n: terms combine', () => {
+  expect(parseInput('n:fix login', vocab)).toEqual({ kind: 'filter', filter: { name: 'fix login' } })
+  expect(parseInput('s:blocked a:reviewer n:login', vocab)).toEqual({ kind: 'filter', filter: { state: 'blocked', agent: 'reviewer', name: 'login' } })
+  expect(parseInput('s:pr s:working', vocab)).toEqual({ kind: 'filter', filter: { openPr: true, state: 'working' } })
+  expect(parseInput('s:working a:x the parser', vocab).kind).toBe('dispatch')
+  expect(parseInput('n:login\nand then refactor it', vocab).kind).toBe('dispatch')
+})
+
+test('combined filters must all match; n: ignores case and reads the title and first prompt', () => {
+  const list = [
+    { id: 'a', status: 'waiting', title: 'Fix LOGIN redirect' },
+    { id: 'b', status: 'done', title: 'login cleanup' },
+    { id: 'c', status: 'waiting', title: 'untitled' },
+  ]
+  const promptOf = (s: any) => (s.id === 'c' ? 'the Login page is blank' : undefined)
+  const ids = (input: string) => applyFilter(list, parseInput(input).filter, undefined, promptOf).map((s) => s.id)
+  expect(ids('n:login')).toEqual(['a', 'b', 'c'])
+  expect(ids('s:blocked n:login')).toEqual(['a', 'c'])
+  expect(ids('n:login redirect')).toEqual(['a'])
+})
