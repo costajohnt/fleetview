@@ -53,19 +53,19 @@ const session = (id: string, title: string, status: string, over: Partial<Roster
 const groups = [
   {
     projectKey: 'state:waiting',
-    repoName: 'needs input',
+    repoName: 'Needs input',
     empty: true,
     sessions: [session('s1', 'fix the flaky tests', 'waiting', { snippet: 'should I delete the retry loop?' })],
   },
   {
     projectKey: 'state:running',
-    repoName: 'working',
+    repoName: 'Working',
     empty: true,
     sessions: [session('s2', 'port the parser', 'running', { snippet: 'rewriting tokenizer edge cases' })],
   },
   {
     projectKey: 'state:completed',
-    repoName: 'completed',
+    repoName: 'Completed',
     empty: true,
     sessions: [
       session('s3', 'update the readme', 'done', { ranForMs: 4 * 60_000, prs: [pr(7, 'MERGED')] }),

@@ -24,16 +24,16 @@ export const STATE_GROUPS = [
   // status. `match` reads the decoration set below (s.pinned), not roster state directly, so the
   // group model stays pure. Unlike the three status groups it has no placeholder — an empty
   // pinned section is noise, agent view hides it too.
-  { key: 'pinned', label: 'pinned', match: (s: RosterSession) => Boolean(s.pinned) },
+  { key: 'pinned', label: 'Pinned', match: (s: RosterSession) => Boolean(s.pinned) },
   // `hint` shows under an empty status section, agent view's "description under each" — the skeleton
   // is only worth its rows if it teaches a first-time user what the three sections mean.
-  { key: 'waiting', label: 'needs input', hint: 'a session is asking you something', match: (s: RosterSession) => s.status === 'waiting' },
-  { key: 'running', label: 'working', hint: 'a session is running right now', match: (s: RosterSession) => s.status === 'running' },
+  { key: 'waiting', label: 'Needs input', hint: 'a session is asking you something', match: (s: RosterSession) => s.status === 'waiting' },
+  { key: 'running', label: 'Working', hint: 'a session is running right now', match: (s: RosterSession) => s.status === 'running' },
   // #34: ghost rows (members whose session is gone server-side) land here too. They are finished in
   // every sense the user cares about, and `completed` is the section that already collects rows
   // nothing is going to happen to. `ghost` rather than a status test so FINISHED_STATUSES stays
   // exactly what session-store's `derive` can mint.
-  { key: 'completed', label: 'completed', hint: 'finished, failed, or stopped sessions land here', match: (s: RosterSession) => FINISHED_STATUSES.has(s.status) || Boolean(s.ghost) },
+  { key: 'completed', label: 'Completed', hint: 'finished, failed, or stopped sessions land here', match: (s: RosterSession) => FINISHED_STATUSES.has(s.status) || Boolean(s.ghost) },
 ]
 
 // "Completed sessions that don't fit on screen fold into a `… N more` row. Failures and sessions

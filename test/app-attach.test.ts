@@ -213,7 +213,7 @@ test('#34: a member whose session is gone renders a selectable row and ^x drops 
   // order rather than sectionBody, whose first `completed` match is the header's count line.
   const lines = lastFrame().split('\n')
   expect(lines.findIndex((l) => l.includes('phantom dispatch'))).toBeGreaterThan(
-    lines.findIndex((l) => l.trim() === 'completed'),
+    lines.findIndex((l) => l.trim() === 'Completed'),
   )
   stdin.write('\x18') // one press: there is no server call to confirm, only a membership to drop
   await waitFor(() => !lastFrame().includes('phantom dispatch'))
@@ -395,7 +395,7 @@ test('#49: a selected completed row that would fold away stays selected, and ^x 
     const headers = lines.map((l, i) => [l.trim(), i] as const).filter(([l]) => STATE_HEADERS.includes(l))
     return headers.filter(([, i]) => i < row).at(-1)?.[0]
   }
-  await waitFor(() => sectionOf('running job 0') === 'working' && sectionOf('finished job 5') === 'completed')
+  await waitFor(() => sectionOf('running job 0') === 'Working' && sectionOf('finished job 5') === 'Completed')
   // ↓ clamps at the last nav row, which is the oldest completed session — no need to count rows or
   // read the highlight out of the ANSI. Extra presses are idempotent at the clamp.
   for (let i = 0; i < 20; i++) {
@@ -506,7 +506,7 @@ test('#44: a member appended to roster.json externally appears on the next sync 
   // And s1 is still pinned (its own group, above the status sections), as the file says.
   const lines = lastFrame().split('\n')
   expect(lines.findIndex((l) => l.includes('fix tests'))).toBeGreaterThan(
-    lines.findIndex((l) => l.trim() === 'pinned'),
+    lines.findIndex((l) => l.trim() === 'Pinned'),
   )
 })
 
@@ -558,7 +558,7 @@ test('two running instances: a pin in each survives, and each shows the other\'s
   // A syncs on its own tick and shows both rows pinned: both under the pinned header.
   await waitFor(() => {
     const lines = ra.lastFrame().split('\n')
-    const header = lines.findIndex((l) => l.trim() === 'pinned')
+    const header = lines.findIndex((l) => l.trim() === 'Pinned')
     const next = lines.findIndex((l, i) => i > header && /^\s*\S/.test(l) && !l.includes('fix tests') && !l.includes('bg dispatch'))
     const rows = ['fix tests', 'bg dispatch'].map((t) => lines.findIndex((l) => l.includes(t)))
     return header >= 0 && rows.every((i) => i > header && (next < 0 || i < next))
