@@ -63,6 +63,7 @@ directory, the highlighted group wins over all of these.
 | `! npm test` | runs a shell job instead of starting a session |
 | `s:working`, `s:blocked` | filters the list instead of dispatching. Also `s:failed`, `s:idle`, and `a:name` by agent |
 | `n:login` | filters by name or first prompt, ignoring case. `^f` types `n:` for you. `a:`, `s:` and `n:` terms combine, and all must match: `s:blocked a:reviewer n:login` |
+| `⏎` on a filter | opens the first match, or whichever one ↑/↓ moved to. Collapsed groups open while a filter is typed |
 | `s:pr`, `s:review` | filters to sessions with an open pull request — the ready-for-review view, without a fourth section |
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |

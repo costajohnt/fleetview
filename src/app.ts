@@ -542,6 +542,9 @@ export function App({
     1 + // hints
     (serverDown ? 1 : 0)
   const maxRows = Math.max(1, termRows - chromeRows)
+  // A filter opens every group, so a match can't hide in a collapsed one; clearing it brings the
+  // saved folding back.
+  const collapsed = new Set(activeFilter ? [] : rosterState.collapsed ?? [])
   const groups =
     view === 'browse'
       ? browseGroups()
@@ -549,7 +552,7 @@ export function App({
         ? projectMemberGroups()
         : // #49: the fold must know what is selected, or it drops that row and the next key acts
           // on whatever the fallback below lands on — a running session the user never picked.
-          foldCompleted(stateGroups(), maxRows, selectedSessionRef.current, new Set(rosterState.collapsed ?? []))
+          foldCompleted(stateGroups(), maxRows, selectedSessionRef.current, collapsed)
   // The same groups without the fold/slice that fit them to the screen. deleteGroup ("^x on a header
   // deletes every session in the group") must act on all of them, not just the rows currently drawn:
   // the state view folds `completed` to `… N more` and browse caps each project at
@@ -561,7 +564,6 @@ export function App({
       : rosterState.groupBy === 'project'
         ? projectMemberGroups()
         : stateGroups()
-  const collapsed = new Set(rosterState.collapsed ?? [])
   const flat = flattenGroups(groups)
   // What ↑/↓ actually walks: group headers and sessions together, in screen order. Built from the
   // same helper the roster draws with, so navigation can never point at a row that isn't there.
@@ -625,6 +627,13 @@ export function App({
     if (holder && collapsed.has(holder.projectKey)) return toggleCollapsed(holder.projectKey)
     setPendingSelect(null)
   }, [pendingSelect, navRows])
+  // Typing a filter selects its first match, so ⏎ opens it; ↑/↓ from there pick another.
+  const filterText = activeFilter ? input.trim() : ''
+  useEffect(() => {
+    if (!filterText) return
+    const first = navRows.find((r) => r.type === 'session' && !r.session.ghost)
+    if (first) setSelectedKey(first.key)
+  }, [filterText])
   const selectedHeader = navRow?.type === 'header' ? navRow.projectKey : null
   const selectedHidden = navRow?.type === 'hidden' ? navRow.projectKey : null
   const found = flat.findIndex((row) => keyOf(row) === selectedKey)
@@ -980,8 +989,8 @@ export function App({
   // view or does nothing, so this is where agent view's overloaded input stops being overloaded.
   const submit = ({ thenAttach = false } = {}) => {
     if (parsed.kind === 'empty') return current ? attach(current) : undefined
-    // A filter is not a thing to submit — it is already narrowing the list as you type.
-    if (parsed.kind === 'filter') return
+    // A filter is not a thing to dispatch — ⏎ opens the selected match.
+    if (parsed.kind === 'filter') return current ? attach(current) : undefined
     if (parsed.kind === 'view-command') return runSlashCommand(parsed.command, parsed.args)
     if (!hasOpencode && (parsed.kind === 'shell' || parsed.backend === DEFAULT_BACKEND)) {
       return needsOpencode(parsed.kind === 'shell' ? '! shell dispatch' : '@opencode')

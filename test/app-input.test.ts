@@ -1100,3 +1100,27 @@ test('no suggestions while the input is a name filter', async () => {
   expect(lastFrame()).toContain('filtering')
   expect(lastFrame()).not.toContain('@reviewer')
 })
+
+test('⏎ on a filter opens the first match, even inside a collapsed group', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'fix tests', time: { updated: Date.now() } },
+      { id: 's2', title: 'login redirect', time: { updated: Date.now() - 1000 } },
+    ]),
+  )
+  deps.roster = {
+    groupBy: 'state',
+    sessions: ['s1', 's2'].map((id) => ({ worktree: '/x/alpha', id, addedAt: 1 })),
+    collapsed: ['state:completed'],
+  }
+  const onAction = vi.fn()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
+  await waitFor(() => lastFrame().includes('collapsed'))
+  await typeText(stdin, lastFrame, 'n:login')
+  await waitFor(() => lastFrame().includes('login redirect'))
+  stdin.write('\r')
+  await waitFor(() => onAction.mock.calls.length > 0)
+  expect(onAction.mock.calls[0][0]).toMatchObject({ type: 'enter', sessionId: 's2' })
+  expect(deps.client.createSession).not.toHaveBeenCalled()
+})
