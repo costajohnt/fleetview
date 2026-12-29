@@ -29,7 +29,8 @@ process only (`src/opencode-back-arrow.ts`). There is **nothing for the user to 
 opencode config is edited, so don't add `app_exit` to their `opencode.json`/`tui.json`.
 
 - Applies to opencode 1.15.10+ (1.x). Older releases check `app_exit` inside individual dialogs, where
-  a bound `left` would act on the dialog, and 2.x hasn't been checked; those detach with `ctrl+z`.
+  a bound `left` would act on the dialog, and 2.x reads its keybinds from a different file (`cli.json`, not
+  `tui.json`) so this doesn't reach it; those detach with `ctrl+z`.
 - A user's own `app_exit` is extended with `left`, not replaced; their own `OPENCODE_TUI_CONFIG` wins.
 - Opt out with `FLEETVIEW_NO_TUI_KEYBIND=1`. `FLEETVIEW_BACK_ARROW=1` (every `←` detaches) turns it off
   too, since the two fight over the key — leave that unset.
@@ -38,8 +39,9 @@ opencode config is edited, so don't add `app_exit` to their `opencode.json`/`tui
   couple of seconds. With text typed first, the same key must NOT return.
 
 Caveats to tell the user: it only covers opencode sessions — attached `claude`/`copilot` sessions
-detach with `ctrl+z` (or the all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord) — and `←` in a permission
-prompt hasn't been tested (it needs a live model turn).
+detach with `ctrl+z` (or the all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord). `←` inside an opencode
+permission prompt was checked on 1.18.4 only: it still moves between Allow once / Allow always / Reject and
+neither exits nor rejects. Other 1.x releases are version-gated by reading their source, not by running them.
 
 ## Working on this codebase
 

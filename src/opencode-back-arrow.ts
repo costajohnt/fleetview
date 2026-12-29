@@ -15,8 +15,9 @@
 // inside individual dialogs (a cancel, and a permission reject among them), where a bound `left`
 // would act on the dialog. By 1.14.46 those checks are gone, and 1.15.10 is the first release
 // examined that has the single global layer (enabled while the prompt is empty or unfocused) that
-// 1.18.4 has; 1.18.4 is the version this was exercised against. Anything older, 2.x, or a version
-// that can't be read gets the environment unchanged.
+// 1.18.4 has; 1.18.4 is the version this was exercised against (including `←` inside a permission
+// prompt, where it still just moves the selection). Anything older, 2.x (which reads `cli.json`, not
+// the TUI config), or a version that can't be read gets the environment unchanged.
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'

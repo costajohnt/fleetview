@@ -244,7 +244,7 @@ writing or changed, and a standalone `opencode` never sees it, so `←` there be
 
 It applies to opencode 1.15.10 and newer 1.x. Older releases check `app_exit` inside individual
 dialogs, where a bound `left` would act on the dialog (a permission prompt's reject among them), and
-2.x hasn't been checked, so neither gets it; they detach with `^z` as before. If you set your own
+2.x reads its keybinds from a different file, so neither gets it; they detach with `^z` as before. If you set your own
 `app_exit`, fleetview extends it with `left` rather than replacing it, and a `OPENCODE_TUI_CONFIG` you
 set yourself is left alone. `FLEETVIEW_NO_TUI_KEYBIND=1` turns it off, and leave `FLEETVIEW_BACK_ARROW`
 unset when using it — the two would fight over the same key.
