@@ -57,7 +57,7 @@ test('M4: successful stop on a heuristic-waiting session clears the heuristic â€
     properties: { sessionID: 's1', part: { type: 'text', messageID: 'm1', text: 'Should I proceed?' } },
   })
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
-  await waitFor(() => sectionBody(lastFrame(), 'needs input').includes('fix tests')) // heuristic engaged, row under needs input
+  await waitFor(() => sectionBody(lastFrame(), 'Needs input').includes('fix tests')) // heuristic engaged, row under needs input
   stdin.write('\x18')
   await waitFor(() => deps.client.abortSession.mock.calls.length > 0)
   expect(deps.client.abortSession).toHaveBeenCalledWith('s1', '/x/alpha')
@@ -66,7 +66,7 @@ test('M4: successful stop on a heuristic-waiting session clears the heuristic â€
   await waitFor(() => lastFrame().includes('stopped'))
   // The header text always shows now (empty categories keep their placeholder), so the proof the
   // row left waiting is that needs input falls back to its placeholder once the arm lapses.
-  await waitFor(() => sectionBody(lastFrame(), 'needs input').includes('a session is asking you something'), 5000)
+  await waitFor(() => sectionBody(lastFrame(), 'Needs input').includes('a session is asking you something'), 5000)
 })
 
 test('main: ^x on an idle session still stops it, and arms the delete', async () => {
@@ -111,7 +111,7 @@ test('a failed session renders red and lands in the completed group', async () =
   // ink strips colour outside a TTY, so the visible proof here is placement: a failed session
   // joins `completed`, per "Completed collects finished, failed, and stopped sessions together".
   // That it derives as `error` rather than `done` is covered directly in session-store.test.ts.
-  await waitFor(() => lastFrame().includes('completed'))
+  await waitFor(() => lastFrame().includes('Completed'))
 })
 
 // --- Phase 2: agent-view grouping ---
@@ -132,15 +132,15 @@ test('a first ^x holds the row in its section until the arm lapses, then lets it
     const headers = lines.map((l, i) => [l.trim(), i] as const).filter(([l]) => STATE_HEADERS.includes(l))
     return headers.filter(([, i]) => i < row).at(-1)?.[0]
   }
-  await waitFor(() => sectionOf('fix tests') === 'working')
+  await waitFor(() => sectionOf('fix tests') === 'Working')
   stdin.write('\x18')
   await waitFor(() => deps.client.abortSession.mock.calls.length > 0)
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } }) // what the server reports once the abort lands
   // Wait for the stop to have actually landed â€” that is the moment the row would otherwise be
   // re-sorted, and asserting any earlier proves nothing.
   await waitFor(() => lastFrame().includes('stopped "fix tests"'))
-  expect(sectionOf('fix tests')).toBe('working') // held where it was, not re-sorted under the cursor
-  await waitFor(() => sectionOf('fix tests') === 'completed', 5000) // arm lapsed, row settles
+  expect(sectionOf('fix tests')).toBe('Working') // held where it was, not re-sorted under the cursor
+  await waitFor(() => sectionOf('fix tests') === 'Completed', 5000) // arm lapsed, row settles
 }, 10000) // the arm window is real time (1s here via stopArmMs), so keep headroom over the default timeout
 
 test('stopping a session moves it under completed without losing the selection (second ^x still lands)', async () => {
@@ -148,7 +148,7 @@ test('stopping a session moves it under completed without losing the selection (
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
   stdin.write('\x18')
-  await waitFor(() => lastFrame().includes('completed')) // the row changed groups under the cursor
+  await waitFor(() => lastFrame().includes('Completed')) // the row changed groups under the cursor
   stdin.write('\x18')
   await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
   expect(deps.client.deleteSession).toHaveBeenCalledWith('s1', '/x/alpha')
@@ -187,14 +187,14 @@ test('the selection follows a session that changes state group, so a late second
   // old first-session fallback would jump to once s1 left `working`.
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's2', status: { type: 'busy' } } })
-  await waitFor(() => sectionOf('sleep 301 command') === 'working' && sectionOf('sleep 300 quietly') === 'working')
+  await waitFor(() => sectionOf('sleep 301 command') === 'Working' && sectionOf('sleep 300 quietly') === 'Working')
   // ^x until it lands: Node can drop the first stdin chunk (see pressUntil). Re-pressing is safe
   // while nothing is armed â€” an unarmed press only ever arms and stops.
   await pressUntil(stdin, '\x18', () => deps.client.abortSession.mock.calls.length > 0)
   expect(deps.client.abortSession).toHaveBeenCalledWith('s1', '/x/alpha')
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
   // Let the 2s arm window lapse: s1 is released into `completed`, which renames its row key.
-  await waitFor(() => sectionOf('sleep 300 quietly') === 'completed', 5000)
+  await waitFor(() => sectionOf('sleep 300 quietly') === 'Completed', 5000)
   const beforeSecond = deps.client.abortSession.mock.calls.length
   stdin.write('\x18') // second ^x, too late to confirm the delete â€” it must re-target s1, not s2
   await waitFor(() => deps.client.abortSession.mock.calls.length > beforeSecond || deps.client.deleteSession.mock.calls.length > 0)
@@ -204,7 +204,7 @@ test('the selection follows a session that changes state group, so a late second
   const late = [...deps.client.abortSession.mock.calls.slice(beforeSecond), ...deps.client.deleteSession.mock.calls]
   expect(late.length).toBeGreaterThan(0)
   expect(late.every((c: any[]) => c[0] === 's1')).toBe(true)
-  expect(sectionOf('sleep 301 command')).toBe('working') // the other session is untouched
+  expect(sectionOf('sleep 301 command')).toBe('Working') // the other session is untouched
 }, 15000) // the 2s arm window is real time
 
 test('@agent dispatches the session as that subagent and keeps it out of the prompt', async () => {

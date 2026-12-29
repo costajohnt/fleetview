@@ -448,10 +448,10 @@ test('empty roster in state grouping shows the three-category skeleton with plac
   const deps = makeDeps()
   deps.roster = { groupBy: 'state', sessions: [] }
   const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
-  await waitFor(() => lastFrame().includes('needs input'))
+  await waitFor(() => lastFrame().includes('Needs input'))
   const frame = lastFrame()
-  expect(frame).toContain('working')
-  expect(frame).toContain('completed')
+  expect(frame).toContain('Working')
+  expect(frame).toContain('Completed')
   // every empty category shows its description, not a bare "no items" (#91.1)
   expect(frame).toContain('a session is asking you something')
   expect(frame).toContain('a session is running right now')
@@ -496,7 +496,7 @@ test('state grouping orders needs input → working → completed with correct h
   // test is about the order of the group headers below it. Height comes from headerRows so the
   // wordmark growing the header can't silently re-include the summary line.
   const frame = lastFrame().split('\n').slice(headerRows(80)).join('\n')
-  const idx = ['needs input', 'working', 'completed'].map((label) => frame.indexOf(label))
+  const idx = ['Needs input', 'Working', 'Completed'].map((label) => frame.indexOf(label))
   expect(idx.every((i) => i !== -1), `missing group header in:\n${frame}`).toBe(true)
   expect(idx).toEqual([...idx].sort((a, b) => a - b))
 })
