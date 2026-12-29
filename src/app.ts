@@ -207,6 +207,8 @@ export function App({
   // This remembers which session the current selection means, so it can be re-resolved to whatever
   // key that session has now (#18).
   const selectedSessionRef = useRef<{ projectKey: string; id: string } | null>(null)
+  // The selection as it was before a filter moved it to `match`, for when the filter is cleared.
+  const beforeFilter = useRef<{ key: string | null; session: { projectKey: string; id: string } | null; match: string | null } | null>(null)
   const [view, setView] = useState('main') // main | browse
   // How many rows each browse project shows once its `… N more` line has been opened, in steps of
   // VISIBLE_PER_PROJECT (a project can hold thousands). Kept for as long as browse is open, so
@@ -627,11 +629,19 @@ export function App({
     if (holder && collapsed.has(holder.projectKey)) return toggleCollapsed(holder.projectKey)
     setPendingSelect(null)
   }, [pendingSelect, navRows])
-  // Typing a filter selects its first match, so ⏎ opens it; ↑/↓ from there pick another.
+  // Typing a filter selects its first match, so ⏎ opens it; ↑/↓ from there pick another. Clearing
+  // the filter puts the selection back, unless it was moved by hand or a match was opened.
   const filterText = activeFilter ? input.trim() : ''
   useEffect(() => {
-    if (!filterText) return
+    const before = beforeFilter.current
+    if (!filterText) {
+      beforeFilter.current = null
+      if (!before || before.match !== selectedKey) return
+      selectedSessionRef.current = before.session
+      return setSelectedKey(before.key)
+    }
     const first = navRows.find((r) => r.type === 'session' && !r.session.ghost)
+    beforeFilter.current = { key: selectedKey, session: selectedSessionRef.current, ...before, match: first?.key ?? selectedKey }
     if (first) setSelectedKey(first.key)
   }, [filterText])
   const selectedHeader = navRow?.type === 'header' ? navRow.projectKey : null
@@ -786,6 +796,7 @@ export function App({
     // commits at once, so it didn't; from a dispatch that awaited first (alt+enter) the commit came
     // after the re-assert, and the attached terminal stayed cooked: ^z echoed instead of detaching.
     attachedRef.current = true
+    beforeFilter.current = null // the opened session stays selected
     setAttached(true)
     setAttachStart({ start: () => startAttach(row, action) })
   }
