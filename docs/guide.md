@@ -62,6 +62,8 @@ directory, the highlighted group wins over all of these.
 | `/command args` | sent to a new session as its first prompt |
 | `! npm test` | runs a shell job instead of starting a session |
 | `s:working`, `s:blocked` | filters the list instead of dispatching. Also `s:failed`, `s:idle`, and `a:name` by agent |
+| `n:login` | filters by name or first prompt, ignoring case. `^f` types `n:` for you. `a:`, `s:` and `n:` terms combine, and all must match: `s:blocked a:reviewer n:login` |
+| `⏎` on a filter | opens the first match, or whichever one ↑/↓ moved to. Collapsed groups open while a filter is typed |
 | `s:pr`, `s:review` | filters to sessions with an open pull request — the ready-for-review view, without a fourth section |
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |
@@ -147,7 +149,7 @@ header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
 caret, ⌥← ⌥→ move it a word, ^a ^e to the start / end of the line) · ^z detach and come back ·
 ^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
-again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
+again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^f find by name · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
 

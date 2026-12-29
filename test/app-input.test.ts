@@ -1086,3 +1086,41 @@ test('a dispatch runs in its own worktree, and the row still says the repository
   await waitFor(() => lastFrame().includes('dispatched into alpha'))
   expect(lastFrame()).not.toContain('/wt/alpha')
 })
+
+test('no suggestions while the input is a name filter', async () => {
+  const deps = withVocab(makeDeps())
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.client.listAgents.mock.calls.length > 0)
+  stdin.write('@rev') // the vocabulary is loaded once this suggests
+  await waitFor(() => lastFrame().includes('@reviewer'))
+  stdin.write('\x1B')
+  await waitFor(() => !lastFrame().includes('@rev'))
+  stdin.write('n:fix @rev')
+  await waitFor(() => lastFrame().includes('n:fix @rev'))
+  expect(lastFrame()).toContain('filtering')
+  expect(lastFrame()).not.toContain('@reviewer')
+})
+
+test('⏎ on a filter opens the first match, even inside a collapsed group', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'fix tests', time: { updated: Date.now() } },
+      { id: 's2', title: 'login redirect', time: { updated: Date.now() - 1000 } },
+    ]),
+  )
+  deps.roster = {
+    groupBy: 'state',
+    sessions: ['s1', 's2'].map((id) => ({ worktree: '/x/alpha', id, addedAt: 1 })),
+    collapsed: ['state:completed'],
+  }
+  const onAction = vi.fn()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
+  await waitFor(() => lastFrame().includes('collapsed'))
+  await typeText(stdin, lastFrame, 'n:login')
+  await waitFor(() => lastFrame().includes('login redirect'))
+  stdin.write('\r')
+  await waitFor(() => onAction.mock.calls.length > 0)
+  expect(onAction.mock.calls[0][0]).toMatchObject({ type: 'enter', sessionId: 's2' })
+  expect(deps.client.createSession).not.toHaveBeenCalled()
+})

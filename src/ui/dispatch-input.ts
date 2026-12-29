@@ -20,7 +20,7 @@ import type { SuggestionList } from './view-types.ts'
 // `attachable` false: the dispatch goes to a process backend, whose headless run can't be attached
 // to until it finishes, so ⌥⏎ is not offered.
 export function hints({ empty, view, kind, attachable = true }: { empty: boolean; view: string; kind?: string; attachable?: boolean }) {
-  if (kind === 'filter') return 'filtering · esc clears'
+  if (kind === 'filter') return 'filtering · ⏎ open · esc clears'
   const verb = kind === 'shell' ? '⏎ run shell job' : attachable ? '⏎ dispatch · ⌥⏎ +attach' : '⏎ dispatch'
   const primary = empty ? '⏎ attach · space peek' : verb
   const fleetviewOnly = view === 'browse' ? '^o add/remove · ^b back' : '^b browse'
