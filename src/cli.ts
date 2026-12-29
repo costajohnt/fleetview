@@ -34,7 +34,6 @@ import { makeSharedPullRequests, defaultPrCacheFile, PR_POLL_MS } from './pr-cac
 import { noteExit, withFileLockIfFree } from './paths.ts'
 import { loadRoster, makePersistRoster, defaultRosterFile } from './roster-store.ts'
 import { attachPty } from './pty-host.ts'
-import { offerBackArrow, runSetup } from './setup-offer.ts'
 import { stripControl } from './text-utils.ts'
 import { parseArgs, resolveCwd, parseModel, USAGE } from './cli-args.ts'
 import type { ParsedArgs } from './cli-args.ts'
@@ -246,7 +245,6 @@ export async function main() {
   if (args.command === 'help') return console.log(USAGE)
   if (args.command === 'version') return console.log(VERSION)
 
-  if (args.command === 'setup') return runSetup({ undo: args.undo })
   if (args.command === 'bg') return runBg(args, { ensureServer: ensureServerForCommands, serverFile })
   // No ensureServer passed on purpose — `server` is the one command that must never spawn one.
   if (args.command === 'server') return runServer(args, { serverFile, probeServerImpl: probeServer, opencodeService: readOpencodeService })
@@ -339,10 +337,6 @@ async function runRoster(args: ParsedArgs, serverFile: string, launch: Launch = 
   // status line only appears when the connect is slow enough to notice.
   const slow = process.stdout.isTTY ? setTimeout(() => process.stderr.write('fleetview: starting the opencode server…\n'), 300) : undefined
   const first = await ensureServer(loadServer(serverFile) ?? DEFAULT_SERVER).finally(() => clearTimeout(slow))
-
-  // One-time offer to bind ← to "back to the roster" in opencode's config. Here, on the normal
-  // screen and before the alternate one goes up, because it asks a question and may print.
-  await offerBackArrow({ opencodeInstalled: !('reason' in first && first.reason === OPENCODE_MISSING) })
 
   // The roster owns the whole screen (alternate buffer), like every full-screen TUI: no shell
   // scrollback bleeding above the header, and quitting restores the terminal exactly as it was.
@@ -687,8 +681,9 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
     })
     // A detach is reported back to App with which session was left behind: the roster shows the
     // "moved to the background" notice on that row, and Esc can re-open it later. A CLEAN exit of
-    // a session that survives detach counts too: opencode's recommended `app_exit: left` keybind
-    // ends the attach client (fleetview sees 'exit', not a chord), yet the session keeps running
+    // a session that survives detach counts too: the `app_exit: left` keybind fleetview gives an
+    // opencode attach (opencode-back-arrow.ts) ends the attach client (fleetview sees 'exit', not a
+    // chord), yet the session keeps running
     // on the server — exactly "moved to the background". A dirty or instant exit stays an exit, so
     // real attach failures still surface through describeExit.
     const backgroundedCleanly =

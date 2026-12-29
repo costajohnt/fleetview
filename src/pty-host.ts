@@ -12,8 +12,8 @@
 // explicit: every left-arrow goes to fleetview, none reach opencode's TUI, because only opencode
 // knows whether its cursor is leftmost and it offers no hook to ask.
 //
-// The way to get the real behaviour is opencode's own keybind layer, which does know: binding `left`
-// to app_exit. opencode-keybind.ts edits that into the user's config and setup-offer.ts asks first.
+// For opencode the real behaviour comes from opencode's own keybind layer, which does know: binding
+// `left` to app_exit. opencode-back-arrow.ts hands that binding to the attach process fleetview spawns.
 
 export const DETACH = '\x1a' // Ctrl+Z
 

@@ -16,41 +16,30 @@ version of the parts an agent is usually asked to do.
    run the TypeScript directly).
 3. Verify: `fleetview --version` prints a version; `fleetview` opens the roster (needs a TTY —
    don't run it from a non-interactive shell to test, run `npm test` instead).
-4. Continue with the keybind section below — it is the part of setup users actually ask for.
+4. Continue with the section below — nothing to configure, but it says what to expect and how to
+   check it.
 
-## Configure ← to leave an attached session (recommended)
+## ← to leave an attached opencode session (automatic)
 
-Goal: while attached to a session, `←` on an **empty** prompt returns to the fleetview roster;
-`←` with text in the prompt keeps moving the cursor. fleetview cannot decide this itself (it
-can't see the prompt), so it is configured in opencode, whose keybind layer resolves keys by
-input context.
+While attached to an opencode session, `←` on an **empty** prompt returns to the fleetview roster;
+`←` with text in the prompt keeps moving the cursor. fleetview can't see the prompt, but opencode can,
+so fleetview binds `left` to opencode's `app_exit` for the `opencode attach` it launches: it writes a
+small TUI config to its state dir (`opencode-tui.json`) and sets `OPENCODE_TUI_CONFIG` to it on that
+process only (`src/opencode-back-arrow.ts`). There is **nothing for the user to configure** and no
+opencode config is edited, so don't add `app_exit` to their `opencode.json`/`tui.json`.
 
-1. Run `fleetview setup`. It adds `left` to `app_exit` in the user's opencode config
-   (`~/.config/opencode/opencode.jsonc` or `opencode.json`), keeping existing keybinds, and prints
-   what it changed. It only rewrites plain JSON: a config with comments or trailing commas is left
-   untouched (exit 1) and you merge the snippet in by hand, as in step 2. `fleetview setup --undo`
-   reverses it. The user is also offered this once, interactively, the first time the roster opens;
-   if they already answered that prompt, `setup` is still the way to change the answer.
-2. By hand (only if `setup` refused): merge — do not replace — this into the config, keeping any
-   existing `keybinds` entries and `app_exit`'s stock keys. `.jsonc` may contain comments, so edit
-   carefully and don't round-trip it through a strict JSON parser:
+- Applies to opencode 1.15.10+ (1.x). Older releases check `app_exit` inside individual dialogs, where
+  a bound `left` would act on the dialog, and 2.x hasn't been checked; those detach with `ctrl+z`.
+- A user's own `app_exit` is extended with `left`, not replaced; their own `OPENCODE_TUI_CONFIG` wins.
+- Opt out with `FLEETVIEW_NO_TUI_KEYBIND=1`. `FLEETVIEW_BACK_ARROW=1` (every `←` detaches) turns it off
+  too, since the two fight over the key — leave that unset.
+- Verify without a human: run `fleetview attach <session-id>` under a pty (the session's directory
+  must be a git repo), wait ~9s for the TUI, write `\x1b[D`, and confirm fleetview returns within a
+  couple of seconds. With text typed first, the same key must NOT return.
 
-   ```json
-   { "keybinds": { "app_exit": "ctrl+c,ctrl+d,<leader>q,left" } }
-   ```
-
-3. It applies from the next attach on opencode 1.x (the attach client reads it). If it doesn't take
-   effect, restart the opencode server: on opencode 2.x `opencode service restart`; on 1.x
-   `fleetview server stop`, then start `fleetview` once (it respawns the server).
-4. Verify without a human: spawn the attach command under a pty (on 2.x, which has no `attach`,
-   `opencode --server <server-url> -s <session-id> <dir>`; on 1.x
-   `opencode attach <server-url> -s <session-id> --dir <dir>`), wait ~5s for the TUI, write `\x1b[D`, and confirm the process exits within a
-   couple of seconds. With text typed first, the same key must NOT exit.
-
-Caveats to tell the user: this also makes standalone `opencode` exit on `←`-when-empty, and it
-only covers opencode sessions — attached `claude`/`copilot` sessions detach with `ctrl+z` (or the
-all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord, which should stay unset when the keybind is in
-use).
+Caveats to tell the user: it only covers opencode sessions — attached `claude`/`copilot` sessions
+detach with `ctrl+z` (or the all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord) — and `←` in a permission
+prompt hasn't been tested (it needs a live model turn).
 
 ## Working on this codebase
 

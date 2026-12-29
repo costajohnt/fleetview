@@ -223,49 +223,34 @@ shell command — it runs fire-and-forget on each transition with `FLEETVIEW_EVE
 `FLEETVIEW_SESSION_TITLE` and `FLEETVIEW_PROJECT` in its environment. A hook that fails is
 silent; a notifier never takes down the roster.
 
-Two chords come with caveats. `←`-on-an-empty-prompt detach isn't something fleetview can decide —
-it sits in front of opencode's TUI and can't tell whether its prompt is empty — so `←` is forwarded
-like any other key unless you set `FLEETVIEW_BACK_ARROW=1`, which trades **every** left-arrow for a
-way back. And `alt+1..9` is best-effort: it's byte-indistinguishable from Escape-then-digit, so a
-laggy link can misread an Escape in opencode as a switch; `FLEETVIEW_NO_ALT_SWITCH=1` turns it off.
-`^z` is unaffected either way: one unambiguous byte, or under the kitty keyboard protocol (which
-opencode's TUI switches on in terminals that speak it) one complete `CSI u` sequence, and fleetview
-reads both.
+Two chords come with caveats. `←` on an empty prompt works for opencode sessions on its own (see
+below), but fleetview can't decide it for `claude`/`copilot` — it sits in front of their TUIs and
+can't tell whether the prompt is empty — so there `←` goes to the session like any other key,
+unless you set `FLEETVIEW_BACK_ARROW=1`, which trades **every** left-arrow for a way back. And
+`alt+1..9` is best-effort: it's byte-indistinguishable from Escape-then-digit, so a laggy link can
+misread an Escape in opencode as a switch; `FLEETVIEW_NO_ALT_SWITCH=1` turns it off. `^z` is
+unaffected either way: one unambiguous byte, or under the kitty keyboard protocol (which opencode's
+TUI switches on in terminals that speak it) one complete `CSI u` sequence, and fleetview reads both.
 
-### `←` back on an empty prompt (recommended)
+### `←` back on an empty prompt (opencode)
 
-opencode itself knows whether its prompt is empty, and its keybind layer already resolves keys by
-input context (stock `ctrl+d`: exits on an empty prompt, deletes a character when there's text).
-Binding `left` to `app_exit` inherits that, which is exactly Claude Code agent view's back-arrow:
-`←` on an empty prompt ends the attach client and drops you back on the fleetview roster, `←` with
-text in the prompt just moves the cursor.
+While attached to an opencode session, `←` on an empty prompt drops you back on the fleetview
+roster, and `←` with text in the prompt just moves the cursor — Claude Code agent view's back-arrow.
+There is nothing to set up. opencode itself knows whether its prompt is empty (stock `ctrl+d` exits on
+an empty prompt and deletes a character otherwise), so fleetview binds `left` to opencode's
+`app_exit` for the `opencode attach` it launches, by pointing that process's `OPENCODE_TUI_CONFIG` at a
+small file in fleetview's state dir (`opencode-tui.json`). Your own opencode config isn't read for
+writing or changed, and a standalone `opencode` never sees it, so `←` there behaves as before.
 
-The first time the roster opens with opencode installed, fleetview offers to set this up: it names the
-file, asks `[y/N]`, and remembers the answer, so it asks once. Say no and it never asks again.
-`fleetview setup` does it on request and `fleetview setup --undo` takes it back out;
-`FLEETVIEW_NO_SETUP_PROMPT=1` silences the offer. It edits `~/.config/opencode/opencode.jsonc`
-(or `opencode.json`, created if neither exists) when that file is plain JSON, keeping its indent
-and writing through a symlink. A config with comments or trailing commas is never rewritten, since
-that would drop the comments: fleetview prints the snippet below for you to merge in instead.
+It applies to opencode 1.15.10 and newer 1.x. Older releases check `app_exit` inside individual
+dialogs, where a bound `left` would act on the dialog (a permission prompt's reject among them), and
+2.x hasn't been checked, so neither gets it; they detach with `^z` as before. If you set your own
+`app_exit`, fleetview extends it with `left` rather than replacing it, and a `OPENCODE_TUI_CONFIG` you
+set yourself is left alone. `FLEETVIEW_NO_TUI_KEYBIND=1` turns it off, and leave `FLEETVIEW_BACK_ARROW`
+unset when using it — the two would fight over the same key.
 
-To do it by hand, merge this into your opencode config, keeping any `keybinds` you already have:
-
-```jsonc
-{
-  "keybinds": {
-    "app_exit": "ctrl+c,ctrl+d,<leader>q,left"
-  }
-}
-```
-
-It applies from the next attach on opencode 1.x (checked on 1.18.4, where the attach client reads
-it). If `←` still does nothing after setup, restart the opencode server — `opencode service restart`
-on 2.x, `fleetview server stop` on 1.x — since 2.x may read keybinds there instead.
-
-Two things to know. This changes standalone `opencode` too: `←` on an empty prompt there exits the
-app. And it only covers opencode sessions — for attached `claude`/`copilot` sessions there is no
-equivalent hook, so detach stays `^z` (or the `FLEETVIEW_BACK_ARROW=1` chord). Leave
-`FLEETVIEW_BACK_ARROW` unset when using the keybind; the two would fight over the same key.
+Attached `claude`/`copilot` sessions have no equivalent hook, so they detach with `^z` (or the
+`FLEETVIEW_BACK_ARROW=1` chord).
 
 ## Mouse
 

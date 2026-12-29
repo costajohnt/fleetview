@@ -24,7 +24,7 @@ beforeEach(() => {
   noteOpencodeApi('http://127.0.0.1:4900', 1)
 })
 
-const backend = (client: any = fakeClient()) => createOpencodeBackend({ server, client })
+const backend = (client: any = fakeClient(), tuiEnv = (env: NodeJS.ProcessEnv) => env) => createOpencodeBackend({ server, client, tuiEnv })
 
 test('every call carries the directory through to the client', async () => {
   const client = fakeClient()
@@ -67,6 +67,20 @@ test('attach hands the client the full env and survives a detach', () => {
   const spec = backend().attach({ id: 's1', directory: '/x/alpha' })
   expect(spec.env).toBe(process.env)
   expect(spec.survivesDetach).toBe(true)
+})
+
+// ← back to the roster rides in the attach client's environment — and only a 1.x client's: 2.x's TUI
+// is untested for it, so it keeps exactly the environment it had.
+test('a 1.x attach gets the back-arrow environment, a 2.x attach does not', () => {
+  const tuiEnv = vi.fn((env: NodeJS.ProcessEnv) => ({ ...env, OPENCODE_TUI_CONFIG: '/state/opencode-tui.json' }))
+  const one = backend(fakeClient(), tuiEnv).attach({ id: 's1', directory: '/x/alpha' })
+  expect(one.env.OPENCODE_TUI_CONFIG).toBe('/state/opencode-tui.json')
+  expect(tuiEnv).toHaveBeenCalledWith(process.env)
+  noteOpencodeApi('http://127.0.0.1:4900', 2)
+  tuiEnv.mockClear()
+  const two = backend(fakeClient(), tuiEnv).attach({ id: 's1', directory: '/x/alpha' })
+  expect(two.env).toBe(process.env)
+  expect(tuiEnv).not.toHaveBeenCalled()
 })
 
 // opencode is the parity baseline, so every flag is true — the flags exist to describe the backends

@@ -20,7 +20,6 @@ screen-by-screen tour see the [guide](guide.md).
     fleetview rm <id>            delete it (keeps a worktree with uncommitted or unpushed work)
     fleetview bg "<prompt>"      dispatch a background session from the shell
                                  (--name, --agent, --model provider/model, --exec for a ! job)
-    fleetview setup [--undo]     make ← on an empty opencode prompt return to the roster
     fleetview server status      the opencode server: host, port, pid, health
     fleetview server stop        stop that server (sessions stop streaming until restart)
 
@@ -96,8 +95,8 @@ duplicate `id` (opencode's `ses_…` id is already `id`).
 | `FLEETVIEW_DEFAULT_PROJECT` | repository a bare dispatch lands in when nothing more specific applies, e.g. `~/repos/ui`. Beats the newest-updated project (which is otherwise whatever opencode touched last) and the highlighted row; the launch directory (its git repository, a `--cwd` path, or a project opencode knows) and a project-grouped highlighted row still win, and a path that no longer exists is skipped |
 | `FLEETVIEW_NO_ISOLATE=1` | dispatches edit the checkout directly instead of a per-session git worktree |
 | `FLEETVIEW_NO_ALT_SWITCH=1` | turn off `alt+1..9` quick-switch (recommended over SSH) |
-| `FLEETVIEW_BACK_ARROW=1` | make every `←` detach while attached, at the cost of that key inside the session (prefer the opencode `app_exit` keybind in the [guide](guide.md#-back-on-an-empty-prompt-recommended) for empty-prompt-only) |
-| `FLEETVIEW_NO_SETUP_PROMPT=1` | never offer the one-time `←`-back keybind setup at launch (`fleetview setup` still does it on request) |
+| `FLEETVIEW_BACK_ARROW=1` | make every `←` detach while attached, at the cost of that key inside the session. opencode sessions don't need it: they already go back on `←` from an empty prompt, see the [guide](guide.md#-back-on-an-empty-prompt-opencode) (and this turns that off, since the two fight over the key) |
+| `FLEETVIEW_NO_TUI_KEYBIND=1` | don't set `OPENCODE_TUI_CONFIG` on the `opencode attach` fleetview launches, which is what makes `←` on an empty prompt go back to the roster |
 | `FLEETVIEW_NO_MOUSE=1` | turn off mouse handling entirely |
 | `FLEETVIEW_REDUCED_MOTION=1` | hold the working animation still |
 | `FLEETVIEW_CONFIG_DIR` | where `server.json`, `roster.json` and the claude and copilot run logs live (default `~/.config/fleetview`) |
