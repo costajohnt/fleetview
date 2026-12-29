@@ -529,8 +529,8 @@ test('a waiting session with an open pull request stays under needs input — no
   const lines = lastFrame().split('\n')
   const rows = lines.map((l, i) => (l.includes('fix tests') ? i : -1)).filter((i) => i >= 0)
   expect(rows.length).toBe(1)
-  const waitingAt = lines.findIndex((l) => l.includes('needs input'))
-  const workingAt = lines.findIndex((l) => l.includes('working') && !l.includes('0 working'))
+  const waitingAt = lines.findIndex((l) => l.includes('Needs input'))
+  const workingAt = lines.findIndex((l) => l.includes('Working') && !l.includes('0 working'))
   expect(rows[0]).toBeGreaterThan(waitingAt)
   expect(rows[0]).toBeLessThan(workingAt)
   expect(lastFrame()).not.toContain('ready for review') // no group, no count — peek carries the PR
@@ -599,13 +599,13 @@ test('^t pins the selected session: pinned group on top, bold name, ^t again unp
   const deps = makeDeps()
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
-  expect(lastFrame()).not.toContain('pinned') // empty pinned group renders nothing
+  expect(lastFrame()).not.toContain('Pinned') // empty pinned group renders nothing
   stdin.write('\x14') // ^t
-  await waitFor(() => lastFrame().includes('pinned'))
+  await waitFor(() => lastFrame().includes('Pinned'))
   const lines = lastFrame().split('\n').slice(headerRows(80))
-  const pinnedAt = lines.findIndex((l) => l.includes('pinned'))
+  const pinnedAt = lines.findIndex((l) => l.includes('Pinned'))
   const rowAt = lines.findIndex((l) => l.includes('fix tests'))
-  const waitingAt = lines.findIndex((l) => l.includes('needs input'))
+  const waitingAt = lines.findIndex((l) => l.includes('Needs input'))
   expect(pinnedAt).toBeGreaterThanOrEqual(0)
   expect(rowAt).toBeGreaterThan(pinnedAt)
   expect(rowAt).toBeLessThan(waitingAt) // pinned sits above the status groups
@@ -616,7 +616,7 @@ test('^t pins the selected session: pinned group on top, bold name, ^t again unp
     [{ op: 'patch', worktree: '/x/alpha', id: 's1', set: { pinned: true }, unset: [] }],
   )
   stdin.write('\x14') // ^t again — unpin
-  await waitFor(() => !lastFrame().includes('pinned'))
+  await waitFor(() => !lastFrame().includes('Pinned'))
 })
 
 test('shift+down moves the selected row within its group and the order persists as ranks', async () => {
@@ -727,7 +727,7 @@ test('the header count survives a filter that hides the blocked session', async 
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('1 awaiting input'))
   stdin.write('s:working') // a filter the blocked session cannot match
-  await waitFor(() => !sectionBody(lastFrame(), 'needs input').includes('fix tests'))
+  await waitFor(() => !sectionBody(lastFrame(), 'Needs input').includes('fix tests'))
   expect(lastFrame()).toContain('1 awaiting input') // still true of the fleet
 })
 

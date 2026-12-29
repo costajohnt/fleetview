@@ -140,11 +140,11 @@ test('a click split across two stdin reads still lands as one click', async () =
   const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
 
-  const headerRow = lastFrame().split('\n').findIndex((l: any) => l.trim() === 'completed') + 1
+  const headerRow = lastFrame().split('\n').findIndex((l: any) => l.trim() === 'Completed') + 1
   stdin.write('\x1b[<0;5')
   await new Promise((r) => setTimeout(r, 10))
   stdin.write(`;${headerRow}M`)
-  await waitFor(() => lastFrame().split('\n').some((l: any) => l.includes('completed (2)') && l.includes('▸ collapsed')))
+  await waitFor(() => lastFrame().split('\n').some((l: any) => l.includes('Completed (2)') && l.includes('▸ collapsed')))
   expect(lastFrame()).toContain('describe a task') // the tail was not typed into the input
 })
 
@@ -165,9 +165,9 @@ test('a click on a group header collapses it, and clicks are never typed into th
   await waitFor(() => lastFrame().includes('fix tests'))
 
   // trim-exact: the header summary row also contains the word "completed"
-  const headerRow = lastFrame().split('\n').findIndex((l: any) => l.trim() === 'completed') + 1
+  const headerRow = lastFrame().split('\n').findIndex((l: any) => l.trim() === 'Completed') + 1
   stdin.write(`\x1b[<0;5;${headerRow}M`)
-  await waitFor(() => lastFrame().split('\n').some((l: any) => l.includes('completed (2)') && l.includes('▸ collapsed')))
+  await waitFor(() => lastFrame().split('\n').some((l: any) => l.includes('Completed (2)') && l.includes('▸ collapsed')))
   expect(lastFrame()).not.toContain('fix tests')
   expect(lastFrame()).toContain('describe a task') // input untouched — no [<0;… garbage typed
 })

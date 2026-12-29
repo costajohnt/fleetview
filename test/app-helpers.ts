@@ -36,7 +36,7 @@ export const project = { id: 'a-1', worktree: '/x/alpha', vcs: 'git', time: { cr
 // with a bare .includes() — the header word X is always present. This returns just the lines of
 // one category's body (everything after its header, up to the next category header), so a test can
 // assert what a category does or doesn't contain.
-export const STATE_HEADERS = ['needs input', 'working', 'completed']
+export const STATE_HEADERS = ['Needs input', 'Working', 'Completed']
 export function sectionBody(frame: string, label: string) {
   const lines = frame.split('\n')
   const start = lines.findIndex((l) => l.includes(label))
