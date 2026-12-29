@@ -1124,3 +1124,60 @@ test('⏎ on a filter opens the first match, even inside a collapsed group', asy
   expect(onAction.mock.calls[0][0]).toMatchObject({ type: 'enter', sessionId: 's2' })
   expect(deps.client.createSession).not.toHaveBeenCalled()
 })
+
+// Three sessions, the third selected by hand.
+const thirdSelected = async (roster = {}) => {
+  const deps = makeDeps()
+  const now = Date.now()
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'fix tests', time: { updated: now } },
+      { id: 's2', title: 'login redirect', time: { updated: now - 1000 } },
+      { id: 's3', title: 'write docs', time: { updated: now - 2000 } },
+    ]),
+  )
+  deps.roster = { groupBy: 'state', sessions: ['s1', 's2', 's3'].map((id) => ({ worktree: '/x/alpha', id, addedAt: 1 })), collapsed: [], ...roster }
+  const onAction = vi.fn()
+  const view = render(React.createElement(App, { ...deps, onAction }))
+  await waitFor(() => view.lastFrame().includes('write docs'))
+  const press = async (key: string) => {
+    view.stdin.write(key)
+    await new Promise((r) => setTimeout(r, 60))
+  }
+  await press('\x1B[B')
+  await press('\x1B[B')
+  const opened = async () => {
+    await waitFor(() => onAction.mock.calls.length > 0)
+    return onAction.mock.calls[0][0].sessionId
+  }
+  return { press, opened, onAction }
+}
+
+test.each(['n:login', 'n:nothing', 's:idle', '\x06'])('clearing the filter %j selects the row that was selected before it', async (filter) => {
+  const { press, opened } = await thirdSelected()
+  await press(filter)
+  await press('\x1B')
+  await press('\x1B[C')
+  expect(await opened()).toBe('s3')
+})
+
+test('clearing a filter keeps a row picked with ↑/↓', async () => {
+  const { press, opened } = await thirdSelected()
+  await press('s:idle')
+  await press('\x1B[B')
+  await press('\x1B')
+  await press('\x1B[C')
+  expect(await opened()).toBe('s2')
+})
+
+test('a match opened from a filter stays selected once the filter is cleared', async () => {
+  const { press, opened, onAction } = await thirdSelected()
+  onAction.mockImplementation(() => Promise.resolve())
+  await press('n:login')
+  await press('\r')
+  expect(await opened()).toBe('s2')
+  onAction.mockClear()
+  await press('\x03') // clears the input; Esc would too, but is ignored right after a detach
+  await press('\x1B[C')
+  expect(await opened()).toBe('s2')
+})
