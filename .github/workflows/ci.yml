@@ -74,10 +74,26 @@ jobs:
           node -e "import('node-pty').then((p) => new Promise((ok, fail) => p.spawn('/bin/sh', ['-c', 'exit 0'], {}).onExit(({ exitCode }) => (exitCode === 0 ? ok() : fail(new Error('pty child exited ' + exitCode)))))).then(() => console.log('node-pty ok'), (e) => { console.error(e); process.exit(1) })"
       # Visual regression: previews are committed; a UI change must update them in the same PR,
       # which makes the change reviewable as a before/after diff.
-      - run: npm run preview && git diff --exit-code docs/previews
+      - name: Check previews are up to date
+        run: |
+          npm run preview
+          dirty=$(git status --porcelain -- docs/previews)
+          if [ -n "$dirty" ]; then
+            echo "$dirty"
+            git diff -- docs/previews
+            exit 1
+          fi
       # Same contract for the README/site screenshots. `npm run shots` (no --shoot) rewrites only
       # the HTML from the same components, so this catches a UI change that never made it into the
       # committed images — the case that shipped a help.html a release behind its own key list.
       # The PNGs are not checked: they need a Chrome binary and are not byte-reproducible across
       # renderers, so the HTML is the reviewable artifact and the images are regenerated with it.
-      - run: npm run shots && git diff --exit-code docs/images/*.html
+      - name: Check screenshot HTML is up to date
+        run: |
+          npm run shots
+          dirty=$(git status --porcelain -- 'docs/images/*.html')
+          if [ -n "$dirty" ]; then
+            echo "$dirty"
+            git diff -- 'docs/images/*.html'
+            exit 1
+          fi
