@@ -23,25 +23,36 @@ version of the parts an agent is usually asked to do.
 
 While attached to an opencode session, `←` on an **empty** prompt returns to the fleetview roster;
 `←` with text in the prompt keeps moving the cursor. fleetview can't see the prompt, but opencode can,
-so fleetview binds `left` to opencode's `app_exit` for the `opencode attach` it launches: it writes a
-small TUI config to its state dir (`opencode-tui.json`) and sets `OPENCODE_TUI_CONFIG` to it on that
-process only (`src/opencode-back-arrow.ts`). There is **nothing for the user to configure** and no
-opencode config is edited, so don't add `app_exit` to their `opencode.json`/`tui.json`.
+so fleetview binds `left` to opencode's exit key for the one `opencode` client it launches
+(`src/opencode-back-arrow.ts`), through opencode's own override for that process. There is **nothing
+for the user to configure** and no opencode config is edited, so don't add `app_exit`/`app.exit` to
+their `opencode.json`/`tui.json`/`cli.json`.
 
-- Applies to opencode 1.15.10+ (1.x). Older releases check `app_exit` inside individual dialogs, where
-  a bound `left` would act on the dialog, and 2.x reads its keybinds from a different file (`cli.json`, not
-  `tui.json`) so this doesn't reach it; those detach with `ctrl+z`.
-- A user's own `app_exit` is extended with `left`, not replaced; their own `OPENCODE_TUI_CONFIG` wins.
+- **1.x (1.15.10+):** sets `OPENCODE_TUI_CONFIG` to a small file in fleetview's state dir
+  (`opencode-tui.json`), binding `app_exit`.
+- **2.x (2.2.0+):** sets `OPENCODE_CLI_CONFIG_CONTENT` to a one-key JSON overlay binding `app.exit`,
+  merged by opencode over the user's `cli.json`; nothing is written. The name matters: 2.x ignores the
+  old `app_exit` spelling silently. Don't use `OPENCODE_CONFIG_DIR` for this — in 2.x it *replaces* the
+  config directory (the user's own `cli.json` would stop applying).
+- Older releases (1.x before 1.15.10 check the key inside individual dialogs; 2.0/2.1 have no build to
+  check) and unknown versions get the environment untouched and detach with `ctrl+z`. The version comes
+  from `opencode --version` of the binary that will run (`1.18.4` on 1.x, `opencode v2.7.0` on 2.x).
+- A user's own exit keys are extended with `left`, not replaced, whatever shape they wrote (string, array,
+  object); one who already binds `left`, or sets the override variable themselves, gets nothing added.
 - Opt out with `FLEETVIEW_NO_TUI_KEYBIND=1`. `FLEETVIEW_BACK_ARROW=1` (every `←` detaches) turns it off
   too, since the two fight over the key — leave that unset.
 - Verify without a human: run `fleetview attach <session-id>` under a pty (the session's directory
-  must be a git repo), wait ~9s for the TUI, write `\x1b[D`, and confirm fleetview returns within a
-  couple of seconds. With text typed first, the same key must NOT return.
+  must be a git repo, and the opencode needs a provider configured or it opens a "connect a provider"
+  dialog, where `←` correctly does nothing), wait ~15s for the TUI, write `\x1b[D`, and confirm fleetview
+  returns within a couple of seconds (exit code 0). With text typed first, the same key must NOT return.
 
 Caveats to tell the user: it only covers opencode sessions — attached `claude`/`copilot` sessions
-detach with `ctrl+z` (or the all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord). `←` inside an opencode
-permission prompt was checked on 1.18.4 only: it still moves between Allow once / Allow always / Reject and
-neither exits nor rejects. Other 1.x releases are version-gated by reading their source, not by running them.
+detach with `ctrl+z` (or the all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord). It was exercised on
+1.18.4 and on 2.2.0, 2.3.2, 2.6.7 and 2.7.0; other releases are gated by version, not by having been
+run. Inside opencode's permission prompt `←` still just moves the selection (checked on each of those
+releases). On 2.7.0 it doesn't dismiss a question form and the model/settings/status/plugins/session/
+agent dialogs ignore it, but two read-only screens treat it as a way out: it closes the diff viewer and
+leaves the usage-statistics screen.
 
 ## Working on this codebase
 

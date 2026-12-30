@@ -21,8 +21,8 @@ const OPENCODE_CAPABILITIES = {
 
 // The client is passed in rather than built here: fleetview already holds one per server for the
 // opencode-only calls, and a second one would mean two auth headers and two timeouts to keep in step.
-// `tuiEnv` is a seam for tests: what an opencode 1.x attach adds to the environment depends on the
-// opencode installed on the machine running them.
+// `tuiEnv` is a seam for tests: what an attach adds to the environment depends on the opencode
+// installed on the machine running them.
 export function createOpencodeBackend({
   server,
   client,
@@ -57,11 +57,12 @@ export function createOpencodeBackend({
     respondPermission: (requestID, reply, directory) => client.respondPermission(requestID, reply, directory),
     respondQuestion: (requestID, answers, directory) => client.respondQuestion(requestID, answers, directory),
     // The attach client authenticates with the server password, so it gets the full env; the
-    // session lives on the server, so leaving the client loses nothing. On a 1.x client that also
-    // gets ← wired to "back to the roster" (opencode-back-arrow.ts); 2.x's TUI is untested for it.
+    // session lives on the server, so leaving the client loses nothing. The client also gets ← wired to
+    // "back to the roster" (opencode-back-arrow.ts), by whichever override its version has — that
+    // follows the binary that will run, not the server, so it is not decided by the API probed here.
     attach: (session) => {
-      const argv = attachArgv(session) // throws first for an unprobed server, so the API is known below
-      return { argv, env: knownOpencodeApi(url) === 1 ? tuiEnv(process.env) : process.env, survivesDetach: true }
+      const argv = attachArgv(session) // throws first for an unprobed server
+      return { argv, env: tuiEnv(process.env), survivesDetach: true }
     },
     abort: (id, directory) => client.abortSession(id, directory),
     rename: (id, title, directory) => client.renameSession(id, title, directory),

@@ -237,17 +237,34 @@ TUI switches on in terminals that speak it) one complete `CSI u` sequence, and f
 While attached to an opencode session, `←` on an empty prompt drops you back on the fleetview
 roster, and `←` with text in the prompt just moves the cursor — Claude Code agent view's back-arrow.
 There is nothing to set up. opencode itself knows whether its prompt is empty (stock `ctrl+d` exits on
-an empty prompt and deletes a character otherwise), so fleetview binds `left` to opencode's
-`app_exit` for the `opencode attach` it launches, by pointing that process's `OPENCODE_TUI_CONFIG` at a
-small file in fleetview's state dir (`opencode-tui.json`). Your own opencode config isn't read for
-writing or changed, and a standalone `opencode` never sees it, so `←` there behaves as before.
+an empty prompt and deletes a character otherwise), so fleetview binds `left` to opencode's exit key
+for the one `opencode attach` it launches, through opencode's own override for that process. Your
+opencode config is never written, and a standalone `opencode` never sees the override, so `←` there
+behaves as before.
 
-It applies to opencode 1.15.10 and newer 1.x. Older releases check `app_exit` inside individual
-dialogs, where a bound `left` would act on the dialog (a permission prompt's reject among them), and
-2.x reads its keybinds from a different file, so neither gets it; they detach with `^z` as before. If you set your own
-`app_exit`, fleetview extends it with `left` rather than replacing it, and a `OPENCODE_TUI_CONFIG` you
-set yourself is left alone. `FLEETVIEW_NO_TUI_KEYBIND=1` turns it off, and leave `FLEETVIEW_BACK_ARROW`
-unset when using it — the two would fight over the same key.
+| opencode | How it is handed over |
+|---|---|
+| 1.15.10 and newer 1.x | `OPENCODE_TUI_CONFIG`, pointing at a small file in fleetview's state dir (`opencode-tui.json`) |
+| 2.2.0 and newer 2.x | `OPENCODE_CLI_CONFIG_CONTENT`, a one-key JSON overlay merged over your `cli.json`; no file is written |
+
+Older releases don't get it and detach with `^z` as before: through 1.14 opencode checks its exit key
+inside individual dialogs, where a bound `left` would act on the dialog (a permission prompt's reject
+among them), and the 2.0 and 2.1 releases have no build to check it on. The same goes for a release
+newer than the ones it was exercised on (1.18.4; 2.2.0, 2.3.2, 2.6.7 and 2.7.0), should one change how
+its keybinds work: an override that opencode rejects is ignored, so the worst case is that `←` does
+nothing special.
+
+If you set your own exit keys (`app_exit` in 1.x, `app.exit` in 2.x), fleetview extends them with `left`
+rather than replacing them, and the rest of your keybinds are untouched. If you have already bound
+`left` yourself, or set the override variable yourself (`OPENCODE_TUI_CONFIG`, or
+`OPENCODE_CLI_CONFIG_CONTENT` on 2.x), fleetview adds nothing. `FLEETVIEW_NO_TUI_KEYBIND=1` turns it
+off, and leave `FLEETVIEW_BACK_ARROW` unset when using it — the two would fight over the same key.
+
+`←` still does what the screen it is on needs: in a permission prompt it moves between Allow once,
+Allow always and Reject instead of leaving or rejecting, and a question form isn't dismissed by it.
+Other dialogs with a search box (models, settings, sessions, agents and so on) ignore it too. On
+2.7.0 two read-only screens have no use for the key and treat it as a way out: `←` closes the diff
+viewer, and leaves the usage-statistics screen (which, attached, brings you back to the roster).
 
 Attached `claude`/`copilot` sessions have no equivalent hook, so they detach with `^z` (or the
 `FLEETVIEW_BACK_ARROW=1` chord).

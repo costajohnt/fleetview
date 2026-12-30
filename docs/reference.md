@@ -96,7 +96,7 @@ duplicate `id` (opencode's `ses_…` id is already `id`).
 | `FLEETVIEW_NO_ISOLATE=1` | dispatches edit the checkout directly instead of a per-session git worktree |
 | `FLEETVIEW_NO_ALT_SWITCH=1` | turn off `alt+1..9` quick-switch (recommended over SSH) |
 | `FLEETVIEW_BACK_ARROW=1` | make every `←` detach while attached, at the cost of that key inside the session. opencode sessions don't need it: they already go back on `←` from an empty prompt, see the [guide](guide.md#-back-on-an-empty-prompt-opencode) (and this turns that off, since the two fight over the key) |
-| `FLEETVIEW_NO_TUI_KEYBIND=1` | don't set `OPENCODE_TUI_CONFIG` on the `opencode attach` fleetview launches, which is what makes `←` on an empty prompt go back to the roster |
+| `FLEETVIEW_NO_TUI_KEYBIND=1` | don't set `OPENCODE_TUI_CONFIG` (1.x) or `OPENCODE_CLI_CONFIG_CONTENT` (2.x) on the `opencode` attach fleetview launches, which is what makes `←` on an empty prompt go back to the roster |
 | `FLEETVIEW_NO_MOUSE=1` | turn off mouse handling entirely |
 | `FLEETVIEW_REDUCED_MOTION=1` | hold the working animation still |
 | `FLEETVIEW_CONFIG_DIR` | where `server.json`, `roster.json` and the claude and copilot run logs live (default `~/.config/fleetview`) |

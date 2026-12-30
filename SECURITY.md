@@ -77,12 +77,15 @@ What it does touch:
 - **State and logs** live under `~/.config/fleetview`, `~/.local/state/fleetview`,
   and the backends' own dirs, created `0o700`/`0o600` — they may contain prompts
   and output, so they are not world-readable.
-- **An opencode attach gets `OPENCODE_TUI_CONFIG`.** To make `←` on an empty prompt go back
-  to the roster, fleetview writes `opencode-tui.json` (a keybind only, `0o600`) in its state
-  dir and sets that variable on the `opencode attach` it spawns, on opencode 1.15.10+ and
-  never when you set your own. opencode loads a TUI config, plugin entries included, so
-  anything that can write that file can run code in the attach client — but anything that can
-  write to your state dir already runs as you. fleetview never edits opencode's own config.
+- **An opencode attach gets an override for one keybind.** To make `←` on an empty prompt go
+  back to the roster, fleetview sets one variable on the opencode client it spawns, and never
+  when you have set your own. On opencode 1.15.10+ that is `OPENCODE_TUI_CONFIG`, pointing at
+  `opencode-tui.json` (a keybind only, `0o600`) in its state dir. opencode loads a TUI config,
+  plugin entries included, so anything that can write that file can run code in the attach
+  client — but anything that can write to your state dir already runs as you. On opencode
+  2.2.0+ it is `OPENCODE_CLI_CONFIG_CONTENT`, a JSON overlay of that single keybind: nothing is
+  written to disk, and it holds only key names (your own exit keys, copied from your `cli.json`,
+  plus `left`). fleetview never edits opencode's own config.
 
 ### Known limits of the server-ownership check
 
