@@ -1150,7 +1150,7 @@ const thirdSelected = async (roster = {}) => {
     await waitFor(() => onAction.mock.calls.length > 0)
     return onAction.mock.calls[0][0].sessionId
   }
-  return { press, opened, onAction }
+  return { press, opened, onAction, lastFrame: view.lastFrame }
 }
 
 test.each(['n:login', 'n:nothing', 's:idle', '\x06'])('clearing the filter %j selects the row that was selected before it', async (filter) => {
@@ -1171,13 +1171,21 @@ test('clearing a filter keeps a row picked with ↑/↓', async () => {
 })
 
 test('a match opened from a filter stays selected once the filter is cleared', async () => {
-  const { press, opened, onAction } = await thirdSelected()
+  const { press, opened, onAction, lastFrame } = await thirdSelected()
   onAction.mockImplementation(() => Promise.resolve())
   await press('n:login')
   await press('\r')
   expect(await opened()).toBe('s2')
   onAction.mockClear()
-  await press('\x03') // clears the input; Esc would too, but is ignored right after a detach
+  // ^C clears the input; Esc would too, but is ignored right after a detach. Pressed again while the
+  // filter is still there, because the first key after a detach can be dropped (see pressUntil). A
+  // second apart, because ^C on an empty input quits when it comes twice.
+  const cleared = () => lastFrame().includes('write docs') // the filter hides it, and the frame is empty while attached
+  for (let i = 0; i < 10 && !cleared(); i++) {
+    await press('\x03')
+    await waitFor(cleared, 1000).catch(() => {})
+  }
+  expect(cleared()).toBe(true)
   await press('\x1B[C')
   expect(await opened()).toBe('s2')
 })
