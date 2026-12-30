@@ -10,6 +10,7 @@ const render = (...args: Parameters<typeof inkRender>) => {
   return { ...instance, lastFrame: () => stripAnsi(instance.lastFrame() ?? '') }
 }
 import { Roster, flattenGroups, windowLines, relTime, ageLabel } from '../src/ui/roster.ts'
+import { foldCompleted } from '../src/state-groups.ts'
 import { theme } from '../src/ui/theme.ts'
 
 const openPr = (number: number, over: Record<string, any> = {}) => ({
@@ -69,6 +70,32 @@ test('shows hidden count when a group has capped sessions', () => {
 test('windowLines: list shorter than the window renders in full, no indicators', () => {
   const lines = ['a', 'b', 'c']
   expect(windowLines(lines, 1, 20)).toEqual({ slice: lines, above: 0, below: 0 })
+})
+
+test('windowLines: exact fit (list length === maxRows) shows all lines with no indicators', () => {
+  const lines = Array.from({ length: 16 }, (_, i) => `l${i}`)
+  expect(windowLines(lines, 0, 16)).toEqual({ slice: lines, above: 0, below: 0 })
+})
+
+test('Roster: folded completed group fitting maxRows renders all lines including "… N more"', () => {
+  const completed = {
+    projectKey: 'state:completed',
+    repoName: 'completed',
+    sessions: Array.from({ length: 20 }, (_, i) => ({
+      projectKey: '/x/a',
+      id: `s${i}`,
+      title: `session ${i}`,
+      status: 'done',
+    })),
+  }
+  const folded = foldCompleted([completed], 16)
+  const frame = render(
+    React.createElement(Roster, { groups: folded, selected: 0, offlineProjects: new Set(), maxRows: 16 }),
+  ).lastFrame()
+  const lines = frame.split('\n')
+  expect(lines).toHaveLength(16)
+  expect(frame).toContain(`… ${folded[0].hidden} more`)
+  expect(frame).not.toMatch(/↓ \d+ more/)
 })
 
 test('windowLines: exact fit (list length === maxRows - 2) shows no indicators', () => {
