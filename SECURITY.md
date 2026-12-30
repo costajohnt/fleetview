@@ -66,8 +66,9 @@ What it does touch:
 - **Hostile-repo hardening:** `git`/`gh` invocations run with `-c` /
   `GIT_CONFIG_PARAMETERS` overrides (`src/git-safe.ts`) so a malicious
   `.git/config` or `.git/hooks` in a directory the server reports can't achieve
-  code execution during PR polling or worktree checks. They run with every git
-  transport disabled (`GIT_ALLOW_PROTOCOL`), so a partial clone that is missing
+  code execution during PR polling or worktree checks. They never fetch:
+  lazy fetches, every git transport, `fetch.bundleURI` and the credential
+  commands are all turned off, so a partial clone that is missing
   objects gets no isolated worktree rather than a fetch. Every configured git
   filter driver (any scope, including a global `filter.lfs`) is blanked for the
   worktree commands, so LFS files land as pointer files in worktrees fleetview

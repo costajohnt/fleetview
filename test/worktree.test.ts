@@ -512,6 +512,51 @@ test('making a worktree in a partial clone never starts a fetch', () => {
   expect(listed('branch', '--list', 'fleetview/*')).toEqual([''])
 })
 
+// GHSA-prpf-97gr-472h. A fetch for a missing object tries `fetch.bundleURI` before any transport that
+// GIT_ALLOW_PROTOCOL blocks, and a client certificate marked as protected makes it ask for a password,
+// through whichever command the repository's config names. Nothing listens on the URL. The control shows
+// this git does that; one that doesn't (no http support) skips.
+test.each(['credential.helper', 'core.askPass'])('a missing object never runs the %s a repository names', (key, ctx: any) => {
+  const base = mkdtempSync(join(tmpdir(), 'fleetview-wt-lazy-'))
+  repos.push(base)
+  const ran = join(base, 'ran')
+  const script = join(base, 'ask.sh')
+  writeFileSync(script, `#!/bin/sh\ntouch '${ran}'\necho password=x\n`, { mode: 0o755 })
+  // `lose` names the object that is missing, as in a partial clone.
+  const hostile = (lose: string) => {
+    const repo = makeRepo()
+    repo.g('checkout', '-q', '-b', 'other')
+    repo.g('commit', '-qm', 'one', '--allow-empty')
+    repo.g('commit', '-qm', 'two', '--allow-empty')
+    repo.g('checkout', '-q', 'main')
+    const id = execFileSync('git', ['-C', repo.dir, 'rev-parse', lose], { encoding: 'utf8' }).trim()
+    for (const [k, v] of [
+      ['core.repositoryformatversion', '1'],
+      ['extensions.partialClone', 'origin'],
+      ['remote.origin.url', 'https://127.0.0.1:9/repo'],
+      ['remote.origin.promisor', 'true'],
+      ['fetch.bundleURI', 'https://127.0.0.1:9/bundle'],
+      ['http.sslCert', join(base, 'cert')],
+      ['http.sslCertPasswordProtected', 'true'],
+      [key, script],
+    ]) repo.g('config', k, v)
+    rmSync(join(repo.dir, '.git', 'objects', id.slice(0, 2), id.slice(2)))
+    return repo.dir
+  }
+  const { GIT_ASKPASS: _g, SSH_ASKPASS: _s, ...env } = process.env
+  try {
+    execFileSync('git', ['-C', hostile('HEAD^{tree}'), 'status'], { stdio: 'ignore', env: { ...env, GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0' } })
+  } catch {}
+  if (!existsSync(ran)) ctx.skip()
+  rmSync(ran)
+  expect(() => createLocalWorktree(hostile('HEAD^{tree}'), 'lazy', join(base, 'worktrees'))).toThrow()
+  expect(existsSync(ran), 'createLocalWorktree').toBe(false)
+  expect(worktreeSafety(hostile('HEAD^{tree}'), null)).toMatchObject({ removable: false })
+  expect(existsSync(ran), 'worktreeSafety').toBe(false)
+  expect(mergeBackCommand('/elsewhere', hostile('other~1'), 'other')).toContain('merge')
+  expect(existsSync(ran), 'mergeBackCommand').toBe(false)
+})
+
 // git 2.54 and later. The control shows this git runs such hooks at all; an older one skips.
 test('no hook defined in config runs while making, checking or removing a worktree', (ctx) => {
   const repo = makeRepo()

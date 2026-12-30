@@ -10,7 +10,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { GIT_SAFE_ARGS, gitSafeEnv } from './git-safe.ts'
+import { GIT_SAFE_ARGS, gitNoFetchEnv, gitSafeEnv } from './git-safe.ts'
 import { theme } from './ui/theme.ts'
 import { isRecord } from './types.ts'
 import type { PullRequest, PrStatus } from './types.ts'
@@ -134,7 +134,7 @@ function reasonFor(err: NodeJS.ErrnoException & { stderr?: unknown }, dir: strin
 // froze for half a second per refresh (#344).
 // `dir` is server-supplied, so its repository-local config is hostile input; `-c` outranks it.
 const gitRead = async (dir: string, args: string[], run: typeof execFileAsync) =>
-  (await run('git', [...GIT_SAFE_ARGS, '-C', dir, ...args], { encoding: 'utf8', timeout: 15000 })).stdout.trim()
+  (await run('git', [...GIT_SAFE_ARGS, '-C', dir, ...args], { encoding: 'utf8', timeout: 15000, env: gitNoFetchEnv() })).stdout.trim()
 
 // The owner in the directory's `origin` URL (https, ssh or scp form), or null when it can't be read.
 export async function originOwner(dir: string, run = execFileAsync) {
