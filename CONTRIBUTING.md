@@ -7,12 +7,23 @@ Agent view is the specification — when in doubt about how something should
 behave, that is the answer, and where fleetview diverges it says so in a comment
 or the README.
 
+## Finding something to work on
+
+- [`good first issue`](https://github.com/costajohnt/fleetview/labels/good%20first%20issue): small, with the
+  file, the cause and the expected result written down.
+- [`help wanted`](https://github.com/costajohnt/fleetview/labels/help%20wanted): larger, or needs some digging.
+
+Comment on the issue before you start, so two people don't do the same work. If part of it is unclear, ask
+there. For something larger that has no issue yet, open one first.
+
 ## Setup
 
 Prereqs: **Node 24+**. The test suite needs no agent CLI; running fleetview itself needs at least one
 of [opencode](https://opencode.ai), `claude` or `copilot` on your `PATH`.
 
-    git clone https://github.com/costajohnt/fleetview.git
+Fork the repository, then:
+
+    git clone https://github.com/YOUR_USERNAME/fleetview.git
     cd fleetview && npm install && npm link
     fleetview
 
@@ -50,7 +61,8 @@ diff. The previews are byte-deterministic (fixed clock, `FORCE_COLOR`,
   shape is genuinely dynamic, use `unknown` and narrow it. `any` fails
   `test/no-any.test.ts` unless the file is listed there with a reason.
 - **Small PRs, one concern each.** Branch, open a PR, squash-merge. `main` is
-  protected: both CI checks have to pass.
+  protected: both CI checks have to pass. On your first pull request CI waits
+  until a maintainer approves the run.
 - **Leave a runnable check behind.** Non-trivial logic gets a vitest test. Test
   frames are ANSI-stripped before matching; two stdin writes in one chunk read
   as a single keypress, so tick between them.
