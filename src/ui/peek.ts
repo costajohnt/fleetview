@@ -216,7 +216,7 @@ export function Peek({
       const stopped = isAbortError(m?.info?.error)
       const err = stopped ? null : errorLabel(m?.info?.error)
       // The assistant speaks as the row's backend (#233: claude rows read their transcript too).
-      const label = role === 'assistant' && backend ? `${backend}:` : role ? ROLE_LABEL[role] ?? `${role}:` : 'message:'
+      const label = role === 'assistant' && backend ? `${backend}:` : role ? ROLE_LABEL[role] ?? `${stripControl(String(role))}:` : 'message:'
       const rows: PeekRow[] = [{ text: label, dim: true }]
       if (body || !(err || stopped)) rows.push({ text: body })
       if (stopped) rows.push({ text: 'stopped', dim: true })

@@ -1,19 +1,12 @@
 import { test, expect } from 'vitest'
-import { GIT_SAFE_ARGS, gitSafeEnv, gitCommandOverrides } from '../src/git-safe.ts'
+import { GIT_SAFE_ARGS, gitFilterSafeEnv, gitNoFetchEnv, gitSafeEnv, gitCommandOverrides } from '../src/git-safe.ts'
 
-// The denylist's safety proof ("neither key fires on status/rev-parse/rev-list") covers fleetview's
-// own git commands, not gh's unenumerable internal git subprocesses — so the gh path clears
-// credential.helper and core.sshCommand outright, while the argv form must keep the user's global
-// helpers working for their own remotes.
-test('the gh environment clears credential.helper and core.sshCommand; own-git argv does not', () => {
-  const params = gitSafeEnv({}).GIT_CONFIG_PARAMETERS
-  expect(params).toContain("'credential.helper='")
-  expect(params).toContain("'core.sshCommand='")
-  expect(params).toContain("'core.fsmonitor='") // the shared denylist rides along on the gh path too
-  const argv = GIT_SAFE_ARGS.join(' ')
-  expect(argv).not.toContain('credential.helper')
-  expect(argv).not.toContain('core.sshCommand')
-  expect(argv).toContain('core.fsmonitor=')
+// GHSA-prpf-97gr-472h: git starts a fetch by itself for a missing object, and that fetch can run a
+// credential command. Every environment fleetview hands git or gh turns it off.
+test('no git or gh call may fetch or prompt', () => {
+  for (const env of [gitNoFetchEnv({}), gitFilterSafeEnv({}), gitSafeEnv({})]) {
+    expect(env).toMatchObject({ GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: 'none', GIT_TERMINAL_PROMPT: '0' })
+  }
 })
 
 // Appended, not assigned: a user's own GIT_CONFIG_PARAMETERS survives, and git resolves duplicate
@@ -34,6 +27,10 @@ test('GIT_SAFE_ARGS carries each override as its own -c pair', () => {
     '-c', 'core.hooksPath=/dev/null',
     '-c', 'status.showUntrackedFiles=normal',
     '-c', 'core.pager=cat',
+    '-c', 'fetch.bundleURI=',
+    '-c', 'credential.helper=',
+    '-c', 'core.askPass=',
+    '-c', 'core.sshCommand=',
   ])
 })
 
@@ -41,7 +38,7 @@ test('gitSafeEnv encodes the overrides single-quoted and space-separated', () =>
   const env = gitSafeEnv({})
   expect(env.GIT_ALLOW_PROTOCOL).toBe('none')
   expect(env.GIT_CONFIG_PARAMETERS).toBe(
-    "'core.fsmonitor=' 'core.hooksPath=/dev/null' 'status.showUntrackedFiles=normal' 'core.pager=cat' 'credential.helper=' 'core.sshCommand='",
+    "'core.fsmonitor=' 'core.hooksPath=/dev/null' 'status.showUntrackedFiles=normal' 'core.pager=cat' 'fetch.bundleURI=' 'credential.helper=' 'core.askPass=' 'core.sshCommand='",
   )
 })
 
@@ -50,7 +47,7 @@ test('gitSafeEnv encodes the overrides single-quoted and space-separated', () =>
 test('gitSafeEnv appends after an existing value, preserving a space-containing override', () => {
   const env: Record<string, string | undefined> = gitSafeEnv({ GIT_CONFIG_PARAMETERS: "'user.name=John Costa'", PATH: '/usr/bin' })
   expect(env.GIT_CONFIG_PARAMETERS).toBe(
-    "'user.name=John Costa' 'core.fsmonitor=' 'core.hooksPath=/dev/null' 'status.showUntrackedFiles=normal' 'core.pager=cat' 'credential.helper=' 'core.sshCommand='",
+    "'user.name=John Costa' 'core.fsmonitor=' 'core.hooksPath=/dev/null' 'status.showUntrackedFiles=normal' 'core.pager=cat' 'fetch.bundleURI=' 'credential.helper=' 'core.askPass=' 'core.sshCommand='",
   )
   expect(env.PATH).toBe('/usr/bin') // the rest of the env passes through
 })
