@@ -245,12 +245,12 @@ behaves as before.
 | opencode | How it is handed over |
 |---|---|
 | 1.15.10 and newer 1.x | `OPENCODE_TUI_CONFIG`, pointing at a small file in fleetview's state dir (`opencode-tui.json`) |
-| 2.2.0 and newer 2.x | `OPENCODE_CLI_CONFIG_CONTENT`, a one-key JSON overlay merged over your `cli.json`; no file is written |
+| 2.0.6 and newer 2.x | `OPENCODE_CLI_CONFIG_CONTENT`, a one-key JSON overlay merged over your `cli.json`; no file is written |
 
 Older releases don't get it and detach with `^z` as before: through 1.14 opencode checks its exit key
 inside individual dialogs, where a bound `left` would act on the dialog (a permission prompt's reject
-among them), and the 2.0 and 2.1 releases have no build to check it on. The same goes for a release
-newer than the ones it was exercised on (1.18.4; 2.2.0, 2.3.2, 2.6.7 and 2.7.0), should one change how
+among them), and 2.0.5 and older 2.x don't read the override at all. The same goes for a release
+newer than the ones it was exercised on (1.18.4; 2.0.6, 2.1.0, 2.1.4, 2.2.0, 2.3.2, 2.6.7 and 2.7.0), should one change how
 its keybinds work: an override that opencode rejects is ignored, so the worst case is that `←` does
 nothing special.
 
@@ -262,9 +262,9 @@ off, and leave `FLEETVIEW_BACK_ARROW` unset when using it — the two would figh
 
 `←` still does what the screen it is on needs: in a permission prompt it moves between Allow once,
 Allow always and Reject instead of leaving or rejecting, and a question form isn't dismissed by it.
-Other dialogs with a search box (models, settings, sessions, agents and so on) ignore it too. On
-2.7.0 two read-only screens have no use for the key and treat it as a way out: `←` closes the diff
-viewer, and leaves the usage-statistics screen (which, attached, brings you back to the roster).
+Other dialogs with a search box (models, settings, sessions, agents and so on) ignore it too. On 2.x
+two read-only screens have no use for the key and treat it as a way out: `←` closes the diff viewer,
+and leaves the usage-statistics screen (which, attached, brings you back to the roster).
 
 Attached `claude`/`copilot` sessions have no equivalent hook, so they detach with `^z` (or the
 `FLEETVIEW_BACK_ARROW=1` chord).

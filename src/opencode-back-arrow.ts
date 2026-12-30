@@ -21,13 +21,14 @@
 // opencode checked it inside individual dialogs (a cancel, and a permission reject among them), where
 // a bound `left` would act on the dialog. By 1.14.46 those checks are gone, and 1.15.10 is the first
 // release examined that has the single global layer (enabled while the prompt is empty or unfocused)
-// that 1.18.4 has. 2.x: 2.2.0 is the oldest release with the overlay (2.0.x and 2.1.x have no
-// runnable build to check). The behaviour was exercised on 1.18.4 and on 2.2.0, 2.3.2, 2.6.7 and
-// 2.7.0, including `←` inside a permission prompt, where it still just moves the selection (on 2.7.0
-// also the question form, which it doesn't dismiss, and a handful of dialogs). Anything older, or a
-// version that can't be read, gets the environment unchanged; and a 2.x that rejects the overlay
-// ignores it (checked on 2.7.0: a wrong name, a wrong value and malformed JSON all leave the TUI
-// starting normally with its default keys).
+// that 1.18.4 has. 2.x: 2.0.6 is the first tag whose source reads the overlay (2.0.5 and older don't,
+// and the app.exit layer is the same from 2.0.0 on). The behaviour was exercised on release builds of
+// 1.18.4, 2.2.0, 2.3.2, 2.6.7 and 2.7.0, and on 2.0.6, 2.1.0 and 2.1.4 run from source (those tags
+// have no release binaries), including `←` inside a permission prompt, where it still just moves the
+// selection, and the question form, which it doesn't dismiss, plus the command-palette dialogs.
+// Anything older, or a version that can't be read, gets the environment unchanged; and a 2.x that
+// rejects the overlay ignores it (checked on 2.7.0: a wrong name, a wrong value and malformed JSON all
+// leave the TUI starting normally with its default keys).
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -35,14 +36,14 @@ import { join } from 'node:path'
 import { atomicWrite, stateDir } from './paths.ts'
 
 export const BACK_KEY = 'left'
-// opencode's stock binding (the same through 1.14.30 … 1.19.6, and as `app.exit` in 2.2.0 … 2.7.0): a
+// opencode's stock binding (the same through 1.14.30 … 1.19.6, and as `app.exit` in 2.0.0 … 2.7.0): a
 // binding replaces the list rather than extending it, so the stock keys have to be restated for
 // `left` to be added to them.
 export const STOCK_APP_EXIT = 'ctrl+c,ctrl+d,<leader>q'
 
 export type Version = [number, number, number]
 const MIN_1X: Version = [1, 15, 10]
-const MIN_2X: Version = [2, 2, 0]
+const MIN_2X: Version = [2, 0, 6]
 
 // `opencode --version` prints "1.18.4" on 1.x and "opencode v2.7.0" on 2.x. A prerelease or snapshot
 // ("0.0.0-dev-…", "1.18.4-beta") is not a release anyone checked, so it does not parse.

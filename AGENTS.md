@@ -30,12 +30,12 @@ their `opencode.json`/`tui.json`/`cli.json`.
 
 - **1.x (1.15.10+):** sets `OPENCODE_TUI_CONFIG` to a small file in fleetview's state dir
   (`opencode-tui.json`), binding `app_exit`.
-- **2.x (2.2.0+):** sets `OPENCODE_CLI_CONFIG_CONTENT` to a one-key JSON overlay binding `app.exit`,
+- **2.x (2.0.6+):** sets `OPENCODE_CLI_CONFIG_CONTENT` to a one-key JSON overlay binding `app.exit`,
   merged by opencode over the user's `cli.json`; nothing is written. The name matters: 2.x ignores the
   old `app_exit` spelling silently. Don't use `OPENCODE_CONFIG_DIR` for this — in 2.x it *replaces* the
   config directory (the user's own `cli.json` would stop applying).
-- Older releases (1.x before 1.15.10 check the key inside individual dialogs; 2.0/2.1 have no build to
-  check) and unknown versions get the environment untouched and detach with `ctrl+z`. The version comes
+- Older releases (1.x before 1.15.10 check the key inside individual dialogs; 2.0.5 and older don't read
+  the overlay at all) and unknown versions get the environment untouched and detach with `ctrl+z`. The version comes
   from `opencode --version` of the binary that will run (`1.18.4` on 1.x, `opencode v2.7.0` on 2.x).
 - A user's own exit keys are extended with `left`, not replaced, whatever shape they wrote (string, array,
   object); one who already binds `left`, or sets the override variable themselves, gets nothing added.
@@ -47,12 +47,16 @@ their `opencode.json`/`tui.json`/`cli.json`.
   returns within a couple of seconds (exit code 0). With text typed first, the same key must NOT return.
 
 Caveats to tell the user: it only covers opencode sessions — attached `claude`/`copilot` sessions
-detach with `ctrl+z` (or the all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord). It was exercised on
-1.18.4 and on 2.2.0, 2.3.2, 2.6.7 and 2.7.0; other releases are gated by version, not by having been
-run. Inside opencode's permission prompt `←` still just moves the selection (checked on each of those
-releases). On 2.7.0 it doesn't dismiss a question form and the model/settings/status/plugins/session/
-agent dialogs ignore it, but two read-only screens treat it as a way out: it closes the diff viewer and
-leaves the usage-statistics screen.
+detach with `ctrl+z` (or the all-left-arrows `FLEETVIEW_BACK_ARROW=1` chord). It was exercised on release
+builds of 1.18.4 and 2.2.0, 2.3.2, 2.6.7 and 2.7.0, and on 2.0.6, 2.1.0 and 2.1.4 run from source (those
+tags have no release binaries, and only 2.1.4 was driven through `fleetview attach`); other releases are
+gated by version, not by having been run. fleetview's own 2.x server support was written against 2.3.2,
+so the roster itself is verified from there. Inside opencode's permission prompt `←` still just moves
+the selection (checked on every build above), and it doesn't dismiss a question form (checked on 2.0.6,
+2.1.0, 2.1.4 and 2.7.0). The model/settings/status/plugins/session/agent dialogs ignore it on 2.0.6,
+2.1.0, 2.1.4, 2.2.0, 2.3.2, 2.6.7 and 2.7.0, but two read-only screens treat it as a way out: it closes
+the diff viewer (checked on 2.0.6, 2.1.4 and 2.7.0) and leaves the usage-statistics screen (checked on
+those same seven).
 
 ## Working on this codebase
 

@@ -83,7 +83,7 @@ What it does touch:
   `opencode-tui.json` (a keybind only, `0o600`) in its state dir. opencode loads a TUI config,
   plugin entries included, so anything that can write that file can run code in the attach
   client — but anything that can write to your state dir already runs as you. On opencode
-  2.2.0+ it is `OPENCODE_CLI_CONFIG_CONTENT`, a JSON overlay of that single keybind: nothing is
+  2.0.6+ it is `OPENCODE_CLI_CONFIG_CONTENT`, a JSON overlay of that single keybind: nothing is
   written to disk, and it holds only key names (your own exit keys, copied from your `cli.json`,
   plus `left`). fleetview never edits opencode's own config.
 

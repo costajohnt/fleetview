@@ -39,9 +39,9 @@ test('release versions parse, in the two spellings `opencode --version` uses', (
   for (const bad of ['', 'opencode', 'opencode2 v0.0.0-beta-19271', '1.18', '0.0.0-dev-202611170722', '1.18.4-beta', '2.8.0-rc.1', 'opencode v2.7']) expect(parseVersion(bad), bad).toBeNull()
 })
 
-test('the version floors: 1.15.10 and later 1.x, 2.2.0 and later 2.x, nothing else', () => {
-  const yes = ['1.15.10', '1.15.11', '1.16.0', '1.18.4', '1.19.6', '1.99.0', '2.2.0', '2.2.7', '2.3.2', '2.6.7', '2.7.0', '2.99.0']
-  const no = ['1.15.9', '1.14.46', '1.14.30', '1.2.15', '1.0.0', '2.0.0', '2.0.32', '2.1.4', '2.1.99', '3.0.0', '0.0.0']
+test('the version floors: 1.15.10 and later 1.x, 2.0.6 and later 2.x, nothing else', () => {
+  const yes = ['1.15.10', '1.15.11', '1.16.0', '1.18.4', '1.19.6', '1.99.0', '2.0.6', '2.0.7', '2.0.32', '2.1.0', '2.1.4', '2.2.0', '2.2.7', '2.3.2', '2.6.7', '2.7.0', '2.99.0']
+  const no = ['1.15.9', '1.14.46', '1.14.30', '1.2.15', '1.0.0', '2.0.0', '2.0.4', '2.0.5', '3.0.0', '0.0.0']
   for (const v of yes) expect(supportsBackArrow(parseVersion(v)), v).toBe(true)
   for (const v of no) expect(supportsBackArrow(parseVersion(v)), v).toBe(false)
   expect(supportsBackArrow(null)).toBe(false)
@@ -50,7 +50,8 @@ test('the version floors: 1.15.10 and later 1.x, 2.2.0 and later 2.x, nothing el
 test('each major takes its binding its own way', () => {
   expect(mechanism([1, 18, 4])).toBe('tui-file')
   expect(mechanism([2, 7, 0])).toBe('cli-content')
-  expect(mechanism([2, 1, 4])).toBeNull()
+  expect(mechanism([2, 1, 4])).toBe('cli-content')
+  expect(mechanism([2, 0, 5])).toBeNull()
   expect(mechanism(null)).toBeNull()
 })
 
@@ -160,7 +161,7 @@ test('the file is rewritten only when its content changes', () => {
 })
 
 test('versions outside the checked range get the environment back untouched', () => {
-  for (const v of ['1.15.9', '1.2.15', '2.1.4', '2.0.0', '3.0.0', '0.0.0', null]) {
+  for (const v of ['1.15.9', '1.2.15', '2.0.5', '2.0.0', '3.0.0', '0.0.0', null]) {
     const r = rig(v)
     const env = { PATH: '/bin' }
     expect(withBackArrow(env, r.deps), String(v)).toBe(env)
