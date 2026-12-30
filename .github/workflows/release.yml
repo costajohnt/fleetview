@@ -61,3 +61,15 @@ jobs:
       # No npm upgrade: node 24 bundles npm >= 11.5.1, which is all trusted publishing needs, and
       # `npm@latest` is both unpinned supply chain and what broke the node-pty gyp build here.
       - run: npm publish ./fleetview-*.tgz --provenance --access public
+
+  # A GitHub release for the tag. The generated notes list each pull request with its author, so
+  # outside contributors are credited.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
