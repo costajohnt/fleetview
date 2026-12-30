@@ -69,8 +69,8 @@ test('attach hands the client the full env and survives a detach', () => {
   expect(spec.survivesDetach).toBe(true)
 })
 
-// ← back to the roster rides in the attach client's environment — and only a 1.x client's: 2.x's TUI
-// is untested for it, so it keeps exactly the environment it had.
+// ← back to the roster rides in the attach client's environment, for either API: the client binary's
+// own version decides what it gets (opencode-back-arrow.ts), not the server's.
 test('an attach gets the back-arrow environment whichever API the server speaks', () => {
   // The client binary's own version picks the mechanism (opencode-back-arrow.ts), so both argv shapes
   // go through the same seam: 1.x's `attach` and 2.x's `--server`.
@@ -85,6 +85,17 @@ test('an attach gets the back-arrow environment whichever API the server speaks'
   expect(two.argv.slice(0, 2)).toEqual(['opencode', '--server'])
   expect(two.env.MARKER).toBe('on')
   expect(tuiEnv).toHaveBeenCalledWith(process.env)
+})
+
+// Working out that environment finds the client's version and may write a file, so building the spec
+// must not: dropGhost builds one only to learn whether an attach would be refused.
+test('an attach spec works out its environment only when it is read', () => {
+  const tuiEnv = vi.fn((env: NodeJS.ProcessEnv) => ({ ...env, MARKER: 'on' }))
+  const spec = backend(fakeClient(), tuiEnv).attach({ id: 's1', directory: '/x/alpha' })
+  expect(tuiEnv).not.toHaveBeenCalled()
+  expect(spec.argv.slice(0, 2)).toEqual(['opencode', 'attach'])
+  expect(spec.env.MARKER).toBe('on')
+  expect(tuiEnv).toHaveBeenCalledTimes(1)
 })
 
 // opencode is the parity baseline, so every flag is true — the flags exist to describe the backends

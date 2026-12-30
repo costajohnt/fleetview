@@ -29,7 +29,11 @@ const scratch = () => {
 afterEach(() => {
   while (made.length) rmSync(made.pop()!, { recursive: true, force: true })
 })
-const appExit = (text: string) => JSON.parse(text).keybinds.app_exit as string
+const appExit = (text: string) => JSON.parse(text).keybinds.app_exit as unknown
+const none: UserExit = { kind: 'none' }
+const value = (v: unknown): UserExit => ({ kind: 'value', value: v })
+// What tuiConfig writes for a user who bound `v`.
+const written = (v: unknown) => appExit(tuiConfig(value(v))!)
 
 test('release versions parse, in the two spellings `opencode --version` uses', () => {
   expect(parseVersion('1.18.4\n')).toEqual([1, 18, 4]) // 1.x prints it bare
@@ -60,43 +64,65 @@ test('a command that does not exist has no version, and does not throw', () => {
 })
 
 test('the generated TUI config is stock keys plus left, as opencode.ai/tui.json', () => {
-  const parsed = JSON.parse(tuiConfig(undefined))
+  const parsed = JSON.parse(tuiConfig(none)!)
   expect(parsed).toEqual({ $schema: 'https://opencode.ai/tui.json', keybinds: { app_exit: `${STOCK_APP_EXIT},left` } })
-  expect(tuiConfig(undefined).endsWith('\n')).toBe(true)
+  expect(tuiConfig(none)!.endsWith('\n')).toBe(true)
 })
 
 test("a user's own app_exit is extended, not replaced, and left is never listed twice", () => {
-  expect(appExit(tuiConfig('ctrl+q'))).toBe('ctrl+q,left')
-  expect(appExit(tuiConfig(' ctrl+q , ctrl+d '))).toBe('ctrl+q,ctrl+d,left')
-  expect(appExit(tuiConfig('ctrl+c,left'))).toBe('ctrl+c,left')
+  expect(written('ctrl+q')).toBe('ctrl+q,left')
+  expect(written(' ctrl+q , ctrl+d ')).toBe('ctrl+q,ctrl+d,left')
+  expect(tuiConfig(value('ctrl+c,left'))).toBeNull() // already bound: nothing to add
   // An explicitly empty list means no exit keys at all; adding left must not resurrect the stock ones.
-  expect(appExit(tuiConfig(''))).toBe('left')
+  expect(written('')).toBe('left')
   // "none" turns exit keys off; it is not a key called none.
-  expect(appExit(tuiConfig('none'))).toBe('left')
-  expect(appExit(tuiConfig('ctrl+q,none'))).toBe('ctrl+q,left')
+  expect(written('none')).toBe('left')
+  expect(written('ctrl+q,none')).toBe('ctrl+q,left')
+})
+
+// opencode 1.18.4 takes these shapes too (each checked live: the keys they name exit, the stock ones
+// stop), so a 1.x user who wrote one must not have it replaced by the stock keys.
+test("a 1.x app_exit that is an array, an object or false is extended in the shape it was written", () => {
+  expect(written(['ctrl+q'])).toEqual(['ctrl+q', 'left'])
+  expect(written(['ctrl+q', { key: 'ctrl+d', preventDefault: true }])).toEqual(['ctrl+q', { key: 'ctrl+d', preventDefault: true }, 'left'])
+  expect(written({ key: 'ctrl+q' })).toEqual([{ key: 'ctrl+q' }, 'left'])
+  expect(written(false)).toBe('left') // turned off: left alone, the stock keys stay off
+  expect(tuiConfig(value(['ctrl+q', 'left']))).toBeNull()
+  expect(tuiConfig(value({ key: 'left' }))).toBeNull()
+  expect(tuiConfig(value({ name: 'left' }))).toBeNull()
+  expect(tuiConfig(value(7))).toBeNull() // not a binding at all: not built on
+  expect(tuiConfig({ kind: 'unreadable' })).toBeNull()
 })
 
 test('userAppExit finds the keybind where opencode keeps it, tui.json before the file it migrates from', () => {
   const dir = scratch()
-  expect(userAppExit(dir)).toBeUndefined()
+  expect(userAppExit(dir)).toEqual(none)
   writeFileSync(join(dir, 'opencode.json'), '{"keybinds":{"app_exit":"ctrl+o"}}')
-  expect(userAppExit(dir)).toBe('ctrl+o')
+  expect(userAppExit(dir)).toEqual(value('ctrl+o'))
   writeFileSync(join(dir, 'tui.json'), '{"keybinds":{"app_exit":"ctrl+t"}}')
-  expect(userAppExit(dir)).toBe('ctrl+t')
+  expect(userAppExit(dir)).toEqual(value('ctrl+t'))
+})
+
+test('userAppExit returns the binding in the shape it was written', () => {
+  const dir = scratch()
+  for (const v of [['ctrl+q'], { key: 'ctrl+q' }, false, 'ctrl+q']) {
+    writeFileSync(join(dir, 'tui.json'), JSON.stringify({ keybinds: { app_exit: v } }))
+    expect(userAppExit(dir)).toEqual(value(v))
+  }
 })
 
 test('userAppExit reads JSONC and ignores a commented-out binding', () => {
   const dir = scratch()
   writeFileSync(join(dir, 'tui.jsonc'), '{\n  // "app_exit": "ctrl+x"\n  /* "app_exit": "ctrl+y" */\n  "keybinds": { "app_exit": "ctrl+z" }, // mine\n}\n')
-  expect(userAppExit(dir)).toBe('ctrl+z')
+  expect(userAppExit(dir)).toEqual(value('ctrl+z'))
   writeFileSync(join(dir, 'tui.jsonc'), '{\n  // "app_exit": "ctrl+x"\n}\n')
-  expect(userAppExit(dir)).toBeUndefined()
+  expect(userAppExit(dir)).toEqual(none)
 })
 
 test('userAppExit is not fooled by a // inside a string, or by a key that merely contains the name', () => {
   const dir = scratch()
   writeFileSync(join(dir, 'tui.json'), '{"$schema":"https://opencode.ai/tui.json","note":"x /* y */ z","keybinds":{"app_exit_other":"ctrl+n","app_exit":"ctrl+k",}}')
-  expect(userAppExit(dir)).toBe('ctrl+k')
+  expect(userAppExit(dir)).toEqual(value('ctrl+k'))
 })
 
 test('opencodeConfigDir honours XDG_CONFIG_HOME and falls back to ~/.config/opencode', () => {
@@ -145,6 +171,30 @@ test("it extends the user's own app_exit and never touches their config", () => 
   expect(appExit(readFileSync(r.file, 'utf8'))).toBe('ctrl+q,left')
   expect(readFileSync(join(r.dir, 'tui.jsonc'), 'utf8')).toBe(theirs)
   expect(existsSync(join(r.dir, 'opencode.json'))).toBe(false)
+})
+
+test("whatever shape the user wrote their 1.x app_exit in, it reaches the file extended and their config is untouched", () => {
+  for (const [written, expected] of [
+    ['["ctrl+q"]', ['ctrl+q', 'left']],
+    ['{"key":"ctrl+q"}', [{ key: 'ctrl+q' }, 'left']],
+    ['false', 'left'],
+  ] as const) {
+    const r = rig()
+    const theirs = `{"keybinds":{"app_exit":${written}}}`
+    writeFileSync(join(r.dir, 'tui.json'), theirs)
+    const out = withBackArrow({}, r.deps)
+    expect(out.OPENCODE_TUI_CONFIG, written).toBe(r.file)
+    expect(appExit(readFileSync(r.file, 'utf8')), written).toEqual(expected)
+    expect(readFileSync(join(r.dir, 'tui.json'), 'utf8')).toBe(theirs)
+  }
+})
+
+test('a 1.x user who already binds left gets no override at all', () => {
+  const r = rig()
+  writeFileSync(join(r.dir, 'tui.json'), '{"keybinds":{"app_exit":["ctrl+q","left"]}}')
+  const env = {}
+  expect(withBackArrow(env, r.deps)).toBe(env)
+  expect(existsSync(r.file)).toBe(false)
 })
 
 test('the file is rewritten only when its content changes', () => {

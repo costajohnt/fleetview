@@ -60,9 +60,18 @@ export function createOpencodeBackend({
     // session lives on the server, so leaving the client loses nothing. The client also gets ← wired to
     // "back to the roster" (opencode-back-arrow.ts), by whichever override its version has — that
     // follows the binary that will run, not the server, so it is not decided by the API probed here.
+    // The environment is worked out when it is read, not when the spec is built: finding the version
+    // runs `opencode --version` and may write a file, and callers that only ask whether an attach would
+    // be refused (dropGhost) never read it.
     attach: (session) => {
       const argv = attachArgv(session) // throws first for an unprobed server
-      return { argv, env: tuiEnv(process.env), survivesDetach: true }
+      return {
+        argv,
+        get env() {
+          return tuiEnv(process.env)
+        },
+        survivesDetach: true,
+      }
     },
     abort: (id, directory) => client.abortSession(id, directory),
     rename: (id, title, directory) => client.renameSession(id, title, directory),

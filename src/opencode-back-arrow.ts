@@ -145,27 +145,28 @@ function readJsonc(path: string): Record<string, unknown> | null | undefined {
   return isRecord(parsed) ? parsed : null
 }
 
-// The user's own `app_exit` on 1.x, if they set one. A TUI config given through the variable is merged
-// over theirs, so a plain `stock + left` would silently replace the keys they chose; extending what
-// they have keeps those. tui.json is where opencode keeps keybinds now and opencode.json is where it
-// migrates them from, so the first that sets one wins.
+// What the user has bound to exit on 1.x, in whatever shape they wrote it (a string, an array, an
+// object, or `false`). A TUI config given through the variable is merged over theirs, so a plain
+// `stock + left` would silently replace the keys they chose; extending what they have keeps those.
+// tui.json is where opencode keeps keybinds now and opencode.json is where it migrates them from, so
+// the first that sets one wins.
 const USER_FILES = ['tui.jsonc', 'tui.json', 'opencode.jsonc', 'opencode.json']
-export function userAppExit(dir: string): string | undefined {
+export function userAppExit(dir: string): UserExit {
   for (const name of USER_FILES) {
     const keybinds = readJsonc(join(dir, name))?.keybinds
     const value = isRecord(keybinds) ? keybinds.app_exit : undefined
-    if (typeof value === 'string') return value
+    if (value !== undefined) return { kind: 'value', value }
   }
-  return undefined
+  return { kind: 'none' }
 }
 
 // "none" in a list disables that entry rather than being a key called none.
 const keyList = (value: string) => value.split(',').map((k) => k.trim()).filter((k) => k && k !== 'none')
 
-export function tuiConfig(userExit: string | undefined): string {
-  const keys = userExit === undefined ? keyList(STOCK_APP_EXIT) : keyList(userExit)
-  if (!keys.includes(BACK_KEY)) keys.push(BACK_KEY)
-  return `${JSON.stringify({ $schema: 'https://opencode.ai/tui.json', keybinds: { app_exit: keys.join(',') } }, null, 2)}\n`
+// The TUI config fleetview hands 1.x, or null when there is nothing to add (see extendedExit).
+export function tuiConfig(user: UserExit): string | null {
+  const exit = extendedExit(user)
+  return exit === null ? null : `${JSON.stringify({ $schema: 'https://opencode.ai/tui.json', keybinds: { app_exit: exit } }, null, 2)}\n`
 }
 
 // What the user has bound to exit on 2.x. A cli.json wins; with none, the tui.json that 2.x migrates
@@ -233,6 +234,7 @@ export function withBackArrow(env: NodeJS.ProcessEnv, deps: BackArrowDeps = {}):
       if (env.OPENCODE_TUI_CONFIG) return env
       const { dir = opencodeConfigDir(env), file = join(stateDir(), 'opencode-tui.json') } = deps
       const text = tuiConfig(userAppExit(dir))
+      if (text === null) return env
       let current: string | undefined
       try {
         current = readFileSync(file, 'utf8')
