@@ -106,8 +106,8 @@ export function windowLines<T>(lines: readonly T[], selectedIdx: number, maxRows
     const start = Math.min(Math.max(0, selectedIdx), Math.max(0, lines.length - size))
     return { slice: lines.slice(start, start + size), above: 0, below: 0 }
   }
+  if (lines.length <= maxRows) return { slice: lines, above: 0, below: 0 }
   const size = Math.max(1, maxRows - 2)
-  if (lines.length <= size) return { slice: lines, above: 0, below: 0 }
   let start = Math.max(0, selectedIdx - Math.floor(size / 2))
   start = Math.min(start, lines.length - size)
   const end = start + size
