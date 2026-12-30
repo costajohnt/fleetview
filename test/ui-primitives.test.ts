@@ -114,7 +114,7 @@ test('summarise always shows the three-way count, zeros included', () => {
 
 test('the footer says what Enter will do with a shell job or a filter', () => {
   expect(hints({ empty: false, view: 'main', kind: 'shell' })).toContain('⏎ run shell job')
-  expect(hints({ empty: false, view: 'main', kind: 'filter' })).toBe('filtering · esc clears')
+  expect(hints({ empty: false, view: 'main', kind: 'filter' })).toBe('filtering · ⏎ open · esc clears')
 })
 
 test('summarise ignores pull requests — the counts line is status only', () => {

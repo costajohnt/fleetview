@@ -112,7 +112,7 @@ test('browsing sessions that are not roster members does not fire the hook for t
   stdin.write('\x02') // browse: s2 is now on screen
   await waitFor(() => lastFrame()!.includes('someone elses session'))
   stdin.write('\x02') // and back
-  await waitFor(() => lastFrame()!.includes('needs input'))
+  await waitFor(() => lastFrame()!.includes('Needs input'))
   // Same widened window as above: a spurious fire off the next poll's snapshot must get its chance
   // before the count is declared frozen.
   const polls = deps.client.listPermissions.mock.calls.length

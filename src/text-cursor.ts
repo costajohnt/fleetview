@@ -6,7 +6,7 @@
 // steps by grapheme (an emoji ZWJ sequence is one step), and word motion lands only next to
 // whitespace, which is itself a grapheme boundary.
 import type { Key } from 'ink'
-import { graphemes, truncateGraphemes } from './text-utils.ts'
+import { graphemes, truncateGraphemes, truncateCells, cellWidth } from './text-utils.ts'
 
 export type TextCursor = { readonly text: string; readonly cursor: number }
 
@@ -48,25 +48,25 @@ export const wordRight = (text: string, cursor: number): number => {
   return i
 }
 
-// ↑/↓ inside a multi-line prompt: to the same column (in graphemes) on the line above or below,
-// or the end of that line when it is shorter. On the first line ↑ goes to the start of the text and
+// ↑/↓ inside a multi-line prompt: to the same column (in terminal cells) on the line above or below,
+// or the end of that line when it is shorter. A column inside a wide glyph lands before it. On the first line ↑ goes to the start of the text and
 // on the last line ↓ to the end — the usual textarea fallback, so the key always visibly does
 // something. No remembered "goal column" across presses; the column is re-read from the caret.
 const lineMove = (text: string, cursor: number, dir: -1 | 1): number => {
   // slice().lastIndexOf, not lastIndexOf('\n', i): a negative start index clamps to 0 and finds a
   // leading newline, which put the first line's start (and the line above an empty first line) at 1.
   const lineStart = text.slice(0, cursor).lastIndexOf('\n') + 1
-  const column = graphemes(text.slice(lineStart, cursor)).length
+  const column = cellWidth(text.slice(lineStart, cursor))
   if (dir < 0) {
     if (lineStart === 0) return 0
     const prevStart = text.slice(0, lineStart - 1).lastIndexOf('\n') + 1
-    return prevStart + truncateGraphemes(text.slice(prevStart, lineStart - 1), column).length
+    return prevStart + truncateCells(text.slice(prevStart, lineStart - 1), column).length
   }
   const lineEnd = text.indexOf('\n', cursor)
   if (lineEnd < 0) return text.length
   const nextEnd = text.indexOf('\n', lineEnd + 1)
   const next = text.slice(lineEnd + 1, nextEnd < 0 ? text.length : nextEnd)
-  return lineEnd + 1 + truncateGraphemes(next, column).length
+  return lineEnd + 1 + truncateCells(next, column).length
 }
 
 export const move = (s: TextCursor, motion: Motion): TextCursor => {

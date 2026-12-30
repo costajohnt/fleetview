@@ -35,12 +35,12 @@ watching the directory you launched it in plus any directory already on the rost
 
 ## What you get
 
-**A live roster.** Sessions grouped by state — `needs input` on top, then `working`, then
-`completed` — with each row showing what the session is doing right now, streamed as it happens
+**A live roster.** Sessions grouped by state — `Needs input` on top, then `Working`, then
+`Completed` — with each row showing what the session is doing right now, streamed as it happens
 and never costing a model call. Open pull requests ride along as `#1234` labels, coloured by
 what needs attention.
 
-![A pinned group on top, a folded `… 3 more` line under working, and completed collapsed to its header and count](docs/images/groups.png)
+![A pinned group on top, a folded `… 3 more` line under Working, and Completed collapsed to its header and count](docs/images/groups.png)
 
 **Answer without attaching.** `space` peeks at a session: its recent output, whatever it's
 blocked on, and a reply input. A permission is `y`/`a`/`d`; a question is a numbered list you

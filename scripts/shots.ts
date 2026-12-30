@@ -171,19 +171,19 @@ scenes['browse'] = React.createElement(
 const stateGroups = [
   {
     projectKey: 'state:waiting',
-    repoName: 'needs input',
+    repoName: 'Needs input',
     empty: true,
     sessions: [session('s1', 'fix the flaky tests', 'waiting', { snippet: 'should I delete the retry loop?', pendingRequest: true })],
   },
   {
     projectKey: 'state:running',
-    repoName: 'working',
+    repoName: 'Working',
     empty: true,
     sessions: [session('s2', 'port the parser', 'running', { snippet: 'rewriting tokenizer edge cases' })],
   },
   {
     projectKey: 'state:completed',
-    repoName: 'completed',
+    repoName: 'Completed',
     empty: true,
     sessions: [
       session('s4', 'spike the importer', 'error', { ranForMs: 11 * 60_000 }),
@@ -195,7 +195,7 @@ const stateGroups = [
 // `completed` collapsed to its header and count, and the working group folded to a `… N more` line.
 const pinnedGroup = {
   projectKey: 'state:pinned',
-  repoName: 'pinned',
+  repoName: 'Pinned',
   sessions: [session('s0', 'ship the release notes', 'waiting', { pinned: true, snippet: 'which version should I tag?' })],
 }
 scenes['groups'] = React.createElement(
@@ -250,13 +250,13 @@ scenes['roster'] = React.createElement(
 const backendGroups = [
   {
     projectKey: 'state:waiting',
-    repoName: 'needs input',
+    repoName: 'Needs input',
     empty: true,
     sessions: [session('s1', 'fix the flaky tests', 'waiting', { snippet: 'should I delete the retry loop?', pendingRequest: true })],
   },
   {
     projectKey: 'state:running',
-    repoName: 'working',
+    repoName: 'Working',
     empty: true,
     sessions: [
       session('s2', 'port the parser', 'running', { snippet: 'rewriting tokenizer edge cases', backend: 'claude' }),
@@ -265,7 +265,7 @@ const backendGroups = [
   },
   {
     projectKey: 'state:completed',
-    repoName: 'completed',
+    repoName: 'Completed',
     empty: true,
     sessions: [session('s4', 'update the readme', 'done', { ranForMs: 4 * 60_000, backend: 'claude' })],
   },

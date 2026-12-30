@@ -207,6 +207,8 @@ export function App({
   // This remembers which session the current selection means, so it can be re-resolved to whatever
   // key that session has now (#18).
   const selectedSessionRef = useRef<{ projectKey: string; id: string } | null>(null)
+  // The selection as it was before a filter moved it to `match`, for when the filter is cleared.
+  const beforeFilter = useRef<{ key: string | null; session: { projectKey: string; id: string } | null; match: string | null } | null>(null)
   const [view, setView] = useState('main') // main | browse
   // How many rows each browse project shows once its `… N more` line has been opened, in steps of
   // VISIBLE_PER_PROJECT (a project can hold thousands). Kept for as long as browse is open, so
@@ -451,7 +453,8 @@ export function App({
     backends: hasOpencode ? Object.keys(backendRegistry) : [DEFAULT_BACKEND, ...Object.keys(backendRegistry)],
   }
   const parsed = parseInput(input, vocab)
-  const suggestions = suggestFor(input, vocab)
+  // None while filtering: `n:fix /mo` is a search, and Tab must not rewrite it.
+  const suggestions = parsed.kind === 'filter' ? null : suggestFor(input, vocab)
   // "Type in the dispatch input to filter instead of dispatching" — the list narrows as you type,
   // and Enter has nothing to dispatch.
   const activeFilter = parsed.kind === 'filter' ? parsed.filter : null
@@ -541,6 +544,9 @@ export function App({
     1 + // hints
     (serverDown ? 1 : 0)
   const maxRows = Math.max(1, termRows - chromeRows)
+  // A filter opens every group, so a match can't hide in a collapsed one; clearing it brings the
+  // saved folding back.
+  const collapsed = new Set(activeFilter ? [] : rosterState.collapsed ?? [])
   const groups =
     view === 'browse'
       ? browseGroups()
@@ -548,7 +554,7 @@ export function App({
         ? projectMemberGroups()
         : // #49: the fold must know what is selected, or it drops that row and the next key acts
           // on whatever the fallback below lands on — a running session the user never picked.
-          foldCompleted(stateGroups(), maxRows, selectedSessionRef.current, new Set(rosterState.collapsed ?? []))
+          foldCompleted(stateGroups(), maxRows, selectedSessionRef.current, collapsed)
   // The same groups without the fold/slice that fit them to the screen. deleteGroup ("^x on a header
   // deletes every session in the group") must act on all of them, not just the rows currently drawn:
   // the state view folds `completed` to `… N more` and browse caps each project at
@@ -560,7 +566,6 @@ export function App({
       : rosterState.groupBy === 'project'
         ? projectMemberGroups()
         : stateGroups()
-  const collapsed = new Set(rosterState.collapsed ?? [])
   const flat = flattenGroups(groups)
   // What ↑/↓ actually walks: group headers and sessions together, in screen order. Built from the
   // same helper the roster draws with, so navigation can never point at a row that isn't there.
@@ -624,6 +629,21 @@ export function App({
     if (holder && collapsed.has(holder.projectKey)) return toggleCollapsed(holder.projectKey)
     setPendingSelect(null)
   }, [pendingSelect, navRows])
+  // Typing a filter selects its first match, so ⏎ opens it; ↑/↓ from there pick another. Clearing
+  // the filter puts the selection back, unless it was moved by hand or a match was opened.
+  const filterText = activeFilter ? input.trim() : ''
+  useEffect(() => {
+    const before = beforeFilter.current
+    if (!filterText) {
+      beforeFilter.current = null
+      if (!before || before.match !== selectedKey) return
+      selectedSessionRef.current = before.session
+      return setSelectedKey(before.key)
+    }
+    const first = navRows.find((r) => r.type === 'session' && !r.session.ghost)
+    beforeFilter.current = { key: selectedKey, session: selectedSessionRef.current, ...before, match: first?.key ?? selectedKey }
+    if (first) setSelectedKey(first.key)
+  }, [filterText])
   const selectedHeader = navRow?.type === 'header' ? navRow.projectKey : null
   const selectedHidden = navRow?.type === 'hidden' ? navRow.projectKey : null
   const found = flat.findIndex((row) => keyOf(row) === selectedKey)
@@ -776,6 +796,7 @@ export function App({
     // commits at once, so it didn't; from a dispatch that awaited first (alt+enter) the commit came
     // after the re-assert, and the attached terminal stayed cooked: ^z echoed instead of detaching.
     attachedRef.current = true
+    beforeFilter.current = null // the opened session stays selected
     setAttached(true)
     setAttachStart({ start: () => startAttach(row, action) })
   }
@@ -979,8 +1000,8 @@ export function App({
   // view or does nothing, so this is where agent view's overloaded input stops being overloaded.
   const submit = ({ thenAttach = false } = {}) => {
     if (parsed.kind === 'empty') return current ? attach(current) : undefined
-    // A filter is not a thing to submit — it is already narrowing the list as you type.
-    if (parsed.kind === 'filter') return
+    // A filter is not a thing to dispatch — ⏎ opens the selected match.
+    if (parsed.kind === 'filter') return current ? attach(current) : undefined
     if (parsed.kind === 'view-command') return runSlashCommand(parsed.command, parsed.args)
     if (!hasOpencode && (parsed.kind === 'shell' || parsed.backend === DEFAULT_BACKEND)) {
       return needsOpencode(parsed.kind === 'shell' ? '! shell dispatch' : '@opencode')

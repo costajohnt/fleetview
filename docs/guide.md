@@ -12,8 +12,8 @@ Three lines of header: `fleetview` and its version, the dispatch model (`provide
 on a narrow terminal.
 
 A row is a state glyph, the session's name, what it's doing, and its age. No directory: sessions
-group by state (`pinned`, `needs input`, `working`, `completed` — an idle session that has
-never run folds into `completed`) and the header carries
+group by state (`Pinned`, `Needs input`, `Working`, `Completed` — an idle session that has
+never run folds into `Completed`) and the header carries
 what the row doesn't. `^s` switches to project grouping, which moves the state onto the row as a
 coloured word.
 
@@ -36,10 +36,10 @@ supports it. peek lists them all with their URLs.
 
 Group headers are rows too: `↑`/`↓` land on them, `⏎` collapses (the header keeps a count, and
 the choice persists), and `^x` deletes every session in the group — twice, like the per-session
-form. `completed` folds into a `… N more` line when the screen runs out; failures, sessions with
+form. `Completed` folds into a `… N more` line when the screen runs out; failures, sessions with
 an open pull request, and the row you have selected never fold.
 
-![A pinned group on top, a folded `… 3 more` line under working, and completed collapsed to its header and count](images/groups.png)
+![A pinned group on top, a folded `… 3 more` line under Working, and Completed collapsed to its header and count](images/groups.png)
 
 ## Dispatching
 
@@ -62,6 +62,8 @@ directory, the highlighted group wins over all of these.
 | `/command args` | sent to a new session as its first prompt |
 | `! npm test` | runs a shell job instead of starting a session |
 | `s:working`, `s:blocked` | filters the list instead of dispatching. Also `s:failed`, `s:idle`, and `a:name` by agent |
+| `n:login` | filters by name or first prompt, ignoring case. `^f` types `n:` for you. `a:`, `s:` and `n:` terms combine, and all must match: `s:blocked a:reviewer n:login` |
+| `⏎` on a filter | opens the first match, or whichever one ↑/↓ moved to. Collapsed groups open while a filter is typed |
 | `s:pr`, `s:review` | filters to sessions with an open pull request — the ready-for-review view, without a fourth section |
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |
@@ -147,7 +149,7 @@ header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
 caret, ⌥← ⌥→ move it a word, ^a ^e to the start / end of the line) · ^z detach and come back ·
 ^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
-again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
+again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^f find by name · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
 
@@ -159,7 +161,7 @@ Two keys are fleetview's own, with no agent-view equivalent: `^b` browses every 
 including ones started from opencode's own TUI, and `^o` adds or removes the selected one from
 the roster. That matters because the main list only shows sessions you dispatched from fleetview
 or added yourself; removing one from the roster doesn't stop it. A member whose session has gone
-for good (deleted elsewhere, or its worktree removed) still gets a dim row under `completed` so
+for good (deleted elsewhere, or its worktree removed) still gets a dim row under `Completed` so
 `^x` can drop it, rather than becoming an invisible entry you can only clear by editing
 `roster.json`. Several fleetviews (and `fleetview bg`, `add`, `rm`) can share one roster: each
 writes only what it changed, and a running roster picks up the others' additions, removals, pins
