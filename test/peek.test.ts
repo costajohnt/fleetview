@@ -34,6 +34,18 @@ test('wrapLines: an emoji string wraps without splitting a surrogate pair (M2)',
 
 // --- Peek: message bodies are untrusted terminal input (M12) ---
 
+test('Peek: escape sequences in a role the server made up are stripped', () => {
+  const frame = render(
+    React.createElement(Peek, {
+      target: { title: 't', projectKey: '/p' },
+      messages: [{ info: { role: '\x1b]8;;http://evil.example\x07tool' }, parts: [{ type: 'text', text: 'hi' }] }],
+      columns: 200,
+    }),
+  ).lastFrame()!
+  expect(frame).not.toContain('\x1b]8;;')
+  expect(frame).toContain('tool:')
+})
+
 test('Peek: escape sequences in a message body are stripped before render (M12)', () => {
   // OSC 8 hyperlink (Ink passes it through, so a model could render a spoofed clickable link) and a
   // DCS sequence, which Ink's tokenizer also lets reach the terminal.

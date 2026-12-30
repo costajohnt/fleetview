@@ -57,7 +57,7 @@ test('M4: successful stop on a heuristic-waiting session clears the heuristic �
     properties: { sessionID: 's1', part: { type: 'text', messageID: 'm1', text: 'Should I proceed?' } },
   })
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
-  await waitFor(() => sectionBody(lastFrame(), 'needs input').includes('fix tests')) // heuristic engaged, row under needs input
+  await waitFor(() => sectionBody(lastFrame(), 'Needs input').includes('fix tests')) // heuristic engaged, row under needs input
   stdin.write('\x18')
   await waitFor(() => deps.client.abortSession.mock.calls.length > 0)
   expect(deps.client.abortSession).toHaveBeenCalledWith('s1', '/x/alpha')
@@ -66,7 +66,7 @@ test('M4: successful stop on a heuristic-waiting session clears the heuristic �
   await waitFor(() => lastFrame().includes('stopped'))
   // The header text always shows now (empty categories keep their placeholder), so the proof the
   // row left waiting is that needs input falls back to its placeholder once the arm lapses.
-  await waitFor(() => sectionBody(lastFrame(), 'needs input').includes('a session is asking you something'), 5000)
+  await waitFor(() => sectionBody(lastFrame(), 'Needs input').includes('a session is asking you something'), 5000)
 })
 
 test('main: ^x on an idle session still stops it, and arms the delete', async () => {
@@ -111,7 +111,7 @@ test('a failed session renders red and lands in the completed group', async () =
   // ink strips colour outside a TTY, so the visible proof here is placement: a failed session
   // joins `completed`, per "Completed collects finished, failed, and stopped sessions together".
   // That it derives as `error` rather than `done` is covered directly in session-store.test.ts.
-  await waitFor(() => lastFrame().includes('completed'))
+  await waitFor(() => lastFrame().includes('Completed'))
 })
 
 // --- Phase 2: agent-view grouping ---
@@ -132,15 +132,15 @@ test('a first ^x holds the row in its section until the arm lapses, then lets it
     const headers = lines.map((l, i) => [l.trim(), i] as const).filter(([l]) => STATE_HEADERS.includes(l))
     return headers.filter(([, i]) => i < row).at(-1)?.[0]
   }
-  await waitFor(() => sectionOf('fix tests') === 'working')
+  await waitFor(() => sectionOf('fix tests') === 'Working')
   stdin.write('\x18')
   await waitFor(() => deps.client.abortSession.mock.calls.length > 0)
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } }) // what the server reports once the abort lands
   // Wait for the stop to have actually landed — that is the moment the row would otherwise be
   // re-sorted, and asserting any earlier proves nothing.
   await waitFor(() => lastFrame().includes('stopped "fix tests"'))
-  expect(sectionOf('fix tests')).toBe('working') // held where it was, not re-sorted under the cursor
-  await waitFor(() => sectionOf('fix tests') === 'completed', 5000) // arm lapsed, row settles
+  expect(sectionOf('fix tests')).toBe('Working') // held where it was, not re-sorted under the cursor
+  await waitFor(() => sectionOf('fix tests') === 'Completed', 5000) // arm lapsed, row settles
 }, 10000) // the arm window is real time (1s here via stopArmMs), so keep headroom over the default timeout
 
 test('stopping a session moves it under completed without losing the selection (second ^x still lands)', async () => {
@@ -148,7 +148,7 @@ test('stopping a session moves it under completed without losing the selection (
   const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests'))
   stdin.write('\x18')
-  await waitFor(() => lastFrame().includes('completed')) // the row changed groups under the cursor
+  await waitFor(() => lastFrame().includes('Completed')) // the row changed groups under the cursor
   stdin.write('\x18')
   await waitFor(() => deps.client.deleteSession.mock.calls.length > 0)
   expect(deps.client.deleteSession).toHaveBeenCalledWith('s1', '/x/alpha')
@@ -187,14 +187,14 @@ test('the selection follows a session that changes state group, so a late second
   // old first-session fallback would jump to once s1 left `working`.
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'busy' } } })
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's2', status: { type: 'busy' } } })
-  await waitFor(() => sectionOf('sleep 301 command') === 'working' && sectionOf('sleep 300 quietly') === 'working')
+  await waitFor(() => sectionOf('sleep 301 command') === 'Working' && sectionOf('sleep 300 quietly') === 'Working')
   // ^x until it lands: Node can drop the first stdin chunk (see pressUntil). Re-pressing is safe
   // while nothing is armed — an unarmed press only ever arms and stops.
   await pressUntil(stdin, '\x18', () => deps.client.abortSession.mock.calls.length > 0)
   expect(deps.client.abortSession).toHaveBeenCalledWith('s1', '/x/alpha')
   onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's1', status: { type: 'idle' } } })
   // Let the 2s arm window lapse: s1 is released into `completed`, which renames its row key.
-  await waitFor(() => sectionOf('sleep 300 quietly') === 'completed', 5000)
+  await waitFor(() => sectionOf('sleep 300 quietly') === 'Completed', 5000)
   const beforeSecond = deps.client.abortSession.mock.calls.length
   stdin.write('\x18') // second ^x, too late to confirm the delete — it must re-target s1, not s2
   await waitFor(() => deps.client.abortSession.mock.calls.length > beforeSecond || deps.client.deleteSession.mock.calls.length > 0)
@@ -204,7 +204,7 @@ test('the selection follows a session that changes state group, so a late second
   const late = [...deps.client.abortSession.mock.calls.slice(beforeSecond), ...deps.client.deleteSession.mock.calls]
   expect(late.length).toBeGreaterThan(0)
   expect(late.every((c: any[]) => c[0] === 's1')).toBe(true)
-  expect(sectionOf('sleep 301 command')).toBe('working') // the other session is untouched
+  expect(sectionOf('sleep 301 command')).toBe('Working') // the other session is untouched
 }, 15000) // the 2s arm window is real time
 
 test('@agent dispatches the session as that subagent and keeps it out of the prompt', async () => {
@@ -1085,4 +1085,107 @@ test('a dispatch runs in its own worktree, and the row still says the repository
   // and the confirmation names the repository, not a hashed cache path
   await waitFor(() => lastFrame().includes('dispatched into alpha'))
   expect(lastFrame()).not.toContain('/wt/alpha')
+})
+
+test('no suggestions while the input is a name filter', async () => {
+  const deps = withVocab(makeDeps())
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => deps.client.listAgents.mock.calls.length > 0)
+  stdin.write('@rev') // the vocabulary is loaded once this suggests
+  await waitFor(() => lastFrame().includes('@reviewer'))
+  stdin.write('\x1B')
+  await waitFor(() => !lastFrame().includes('@rev'))
+  stdin.write('n:fix @rev')
+  await waitFor(() => lastFrame().includes('n:fix @rev'))
+  expect(lastFrame()).toContain('filtering')
+  expect(lastFrame()).not.toContain('@reviewer')
+})
+
+test('⏎ on a filter opens the first match, even inside a collapsed group', async () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'fix tests', time: { updated: Date.now() } },
+      { id: 's2', title: 'login redirect', time: { updated: Date.now() - 1000 } },
+    ]),
+  )
+  deps.roster = {
+    groupBy: 'state',
+    sessions: ['s1', 's2'].map((id) => ({ worktree: '/x/alpha', id, addedAt: 1 })),
+    collapsed: ['state:completed'],
+  }
+  const onAction = vi.fn()
+  const { stdin, lastFrame } = render(React.createElement(App, { ...deps, onAction }))
+  await waitFor(() => lastFrame().includes('collapsed'))
+  await typeText(stdin, lastFrame, 'n:login')
+  await waitFor(() => lastFrame().includes('login redirect'))
+  stdin.write('\r')
+  await waitFor(() => onAction.mock.calls.length > 0)
+  expect(onAction.mock.calls[0][0]).toMatchObject({ type: 'enter', sessionId: 's2' })
+  expect(deps.client.createSession).not.toHaveBeenCalled()
+})
+
+// Three sessions, the third selected by hand.
+const thirdSelected = async (roster = {}) => {
+  const deps = makeDeps()
+  const now = Date.now()
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'fix tests', time: { updated: now } },
+      { id: 's2', title: 'login redirect', time: { updated: now - 1000 } },
+      { id: 's3', title: 'write docs', time: { updated: now - 2000 } },
+    ]),
+  )
+  deps.roster = { groupBy: 'state', sessions: ['s1', 's2', 's3'].map((id) => ({ worktree: '/x/alpha', id, addedAt: 1 })), collapsed: [], ...roster }
+  const onAction = vi.fn()
+  const view = render(React.createElement(App, { ...deps, onAction }))
+  await waitFor(() => view.lastFrame().includes('write docs'))
+  const press = async (key: string) => {
+    view.stdin.write(key)
+    await new Promise((r) => setTimeout(r, 60))
+  }
+  await press('\x1B[B')
+  await press('\x1B[B')
+  const opened = async () => {
+    await waitFor(() => onAction.mock.calls.length > 0)
+    return onAction.mock.calls[0][0].sessionId
+  }
+  return { press, opened, onAction, lastFrame: view.lastFrame }
+}
+
+test.each(['n:login', 'n:nothing', 's:idle', '\x06'])('clearing the filter %j selects the row that was selected before it', async (filter) => {
+  const { press, opened } = await thirdSelected()
+  await press(filter)
+  await press('\x1B')
+  await press('\x1B[C')
+  expect(await opened()).toBe('s3')
+})
+
+test('clearing a filter keeps a row picked with ↑/↓', async () => {
+  const { press, opened } = await thirdSelected()
+  await press('s:idle')
+  await press('\x1B[B')
+  await press('\x1B')
+  await press('\x1B[C')
+  expect(await opened()).toBe('s2')
+})
+
+test('a match opened from a filter stays selected once the filter is cleared', async () => {
+  const { press, opened, onAction, lastFrame } = await thirdSelected()
+  onAction.mockImplementation(() => Promise.resolve())
+  await press('n:login')
+  await press('\r')
+  expect(await opened()).toBe('s2')
+  onAction.mockClear()
+  // ^C clears the input; Esc would too, but is ignored right after a detach. Pressed again while the
+  // filter is still there, because the first key after a detach can be dropped (see pressUntil). A
+  // second apart, because ^C on an empty input quits when it comes twice.
+  const cleared = () => lastFrame().includes('write docs') // the filter hides it, and the frame is empty while attached
+  for (let i = 0; i < 10 && !cleared(); i++) {
+    await press('\x03')
+    await waitFor(cleared, 1000).catch(() => {})
+  }
+  expect(cleared()).toBe(true)
+  await press('\x1B[C')
+  expect(await opened()).toBe('s2')
 })

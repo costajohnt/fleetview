@@ -64,7 +64,7 @@ test('↑ from the first session lands on its header, and ⏎ collapses the grou
   await waitFor(() => lastFrame().includes('▾ expanded')) // the selected expanded header says so at its right edge
 
   stdin.write('\r')
-  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('completed') && l.includes('▸ collapsed')))
+  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('Completed') && l.includes('▸ collapsed')))
   expect(lastFrame()).not.toContain('fix tests') // sessions folded away
   expect(lastFrame()).toContain('(1)') // header still says how many
   expect(deps.persistRoster).toHaveBeenCalledWith(expect.objectContaining({ collapsed: ['state:completed'] }), expect.any(Array))
@@ -91,7 +91,7 @@ test('a collapsed group is restored from roster.json on the next run', async () 
   const deps = makeDeps()
   deps.roster = { ...deps.roster, collapsed: ['state:completed'] }
   const { lastFrame } = render(React.createElement(App as any, { ...deps, onAction: vi.fn() }))
-  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('completed') && l.includes('▸ collapsed')))
+  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('Completed') && l.includes('▸ collapsed')))
   expect(lastFrame()).not.toContain('fix tests')
 })
 
@@ -136,6 +136,65 @@ test('a header ^x that is not confirmed within the window deletes nothing', asyn
   await new Promise((r) => setTimeout(r, 400)) // the 300ms arm expires
   stdin.write(CTRL_X)
   await tick()
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
+})
+
+// Three sessions in one group, for the two ways a group can grow between the presses (#377).
+const withThree = () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'foo one', time: { updated: 3 } },
+      { id: 's2', title: 'foo two', time: { updated: 2 } },
+      { id: 's3', title: 'bar', time: { updated: 1 } },
+    ]),
+  )
+  deps.roster = {
+    groupBy: 'state',
+    sessions: ['s1', 's2', 's3'].map((id, i) => ({ worktree: '/x/alpha', id, addedAt: i + 1 })),
+    collapsed: [],
+  }
+  return deps
+}
+
+test('a header ^x asks again when clearing the filter brought back rows it had not counted', async () => {
+  const deps = withThree()
+  const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, stopArmMs: 60_000, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('bar'))
+  stdin.write('n:foo')
+  await waitFor(() => !lastFrame().includes('bar'))
+  stdin.write(UP)
+  await waitFor(() => lastFrame().includes('▾ expanded'))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 2 sessions'))
+
+  stdin.write('\x1B')
+  await waitFor(() => lastFrame().includes('bar'))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 3 sessions'))
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
+
+  stdin.write(CTRL_X)
+  await waitFor(() => deps.client.deleteSession.mock.calls.length === 3)
+})
+
+test('a header ^x asks again when a run finished into the group since the first press', async () => {
+  const deps = withThree()
+  const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, stopArmMs: 60_000, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('bar') && deps.connectEventsImpl.mock.calls.length > 0)
+  const { onEvent } = (deps.connectEventsImpl.mock.calls as any)[0][1]
+  const status = (type: string) => onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's3', status: { type } } })
+  status('busy')
+  await waitFor(() => lastFrame().includes('1 working'))
+  stdin.write(UP)
+  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('Completed') && l.includes('▾ expanded')))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 2 sessions'))
+
+  status('idle')
+  await waitFor(() => lastFrame().includes('3 completed'))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 3 sessions'))
   expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 

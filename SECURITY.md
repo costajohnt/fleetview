@@ -66,8 +66,9 @@ What it does touch:
 - **Hostile-repo hardening:** `git`/`gh` invocations run with `-c` /
   `GIT_CONFIG_PARAMETERS` overrides (`src/git-safe.ts`) so a malicious
   `.git/config` or `.git/hooks` in a directory the server reports can't achieve
-  code execution during PR polling or worktree checks. They run with every git
-  transport disabled (`GIT_ALLOW_PROTOCOL`), so a partial clone that is missing
+  code execution during PR polling or worktree checks. They never fetch:
+  lazy fetches, every git transport, `fetch.bundleURI` and the credential
+  commands are all turned off, so a partial clone that is missing
   objects gets no isolated worktree rather than a fetch. Every configured git
   filter driver (any scope, including a global `filter.lfs`) is blanked for the
   worktree commands, so LFS files land as pointer files in worktrees fleetview
@@ -77,6 +78,15 @@ What it does touch:
 - **State and logs** live under `~/.config/fleetview`, `~/.local/state/fleetview`,
   and the backends' own dirs, created `0o700`/`0o600` — they may contain prompts
   and output, so they are not world-readable.
+- **An opencode attach gets an override for one keybind.** To make `←` on an empty prompt go
+  back to the roster, fleetview sets one variable on the opencode client it spawns, and never
+  when you have set your own. On opencode 1.15.10+ that is `OPENCODE_TUI_CONFIG`, pointing at
+  `opencode-tui.json` (a keybind only, `0o600`) in its state dir. opencode loads a TUI config,
+  plugin entries included, so anything that can write that file can run code in the attach
+  client — but anything that can write to your state dir already runs as you. On opencode
+  2.0.6+ it is `OPENCODE_CLI_CONFIG_CONTENT`, a JSON overlay of that single keybind: nothing is
+  written to disk, and it holds only key names (your own exit keys, copied from your `cli.json`,
+  plus `left`). fleetview never edits opencode's own config.
 
 ### Known limits of the server-ownership check
 

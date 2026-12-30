@@ -681,8 +681,9 @@ export async function attachLoop(action: AttachRequest, out: TerminalGate, insta
     })
     // A detach is reported back to App with which session was left behind: the roster shows the
     // "moved to the background" notice on that row, and Esc can re-open it later. A CLEAN exit of
-    // a session that survives detach counts too: opencode's recommended `app_exit: left` keybind
-    // ends the attach client (fleetview sees 'exit', not a chord), yet the session keeps running
+    // a session that survives detach counts too: the `app_exit: left` keybind fleetview gives an
+    // opencode attach (opencode-back-arrow.ts) ends the attach client (fleetview sees 'exit', not a
+    // chord), yet the session keeps running
     // on the server — exactly "moved to the background". A dirty or instant exit stays an exit, so
     // real attach failures still surface through describeExit.
     const backgroundedCleanly =

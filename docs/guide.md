@@ -12,8 +12,8 @@ Three lines of header: `fleetview` and its version, the dispatch model (`provide
 on a narrow terminal.
 
 A row is a state glyph, the session's name, what it's doing, and its age. No directory: sessions
-group by state (`pinned`, `needs input`, `working`, `completed` — an idle session that has
-never run folds into `completed`) and the header carries
+group by state (`Pinned`, `Needs input`, `Working`, `Completed` — an idle session that has
+never run folds into `Completed`) and the header carries
 what the row doesn't. `^s` switches to project grouping, which moves the state onto the row as a
 coloured word.
 
@@ -36,10 +36,10 @@ supports it. peek lists them all with their URLs.
 
 Group headers are rows too: `↑`/`↓` land on them, `⏎` collapses (the header keeps a count, and
 the choice persists), and `^x` deletes every session in the group — twice, like the per-session
-form. `completed` folds into a `… N more` line when the screen runs out; failures, sessions with
+form. `Completed` folds into a `… N more` line when the screen runs out; failures, sessions with
 an open pull request, and the row you have selected never fold.
 
-![A pinned group on top, a folded `… 3 more` line under working, and completed collapsed to its header and count](images/groups.png)
+![A pinned group on top, a folded `… 3 more` line under Working, and Completed collapsed to its header and count](images/groups.png)
 
 ## Dispatching
 
@@ -62,6 +62,8 @@ directory, the highlighted group wins over all of these.
 | `/command args` | sent to a new session as its first prompt |
 | `! npm test` | runs a shell job instead of starting a session |
 | `s:working`, `s:blocked` | filters the list instead of dispatching. Also `s:failed`, `s:idle`, and `a:name` by agent |
+| `n:login` | filters by name or first prompt, ignoring case. `^f` types `n:` for you. `a:`, `s:` and `n:` terms combine, and all must match: `s:blocked a:reviewer n:login` |
+| `⏎` on a filter | opens the first match, or whichever one ↑/↓ moved to. Collapsed groups open while a filter is typed |
 | `s:pr`, `s:review` | filters to sessions with an open pull request — the ready-for-review view, without a fourth section |
 | `#1234` | filters to the session working on that pull request. A full PR URL works too |
 | `/model provider/model` | sets the model for sessions dispatched from here. `/model default` clears it. Lasts for this run only |
@@ -147,7 +149,7 @@ header · ⌥⏎ dispatch and attach (opencode; a claude or copilot
 dispatch selects the new row instead, attach once it finishes) · space peek · → attach (with text typed, ← → move the
 caret, ⌥← ⌥→ move it a word, ^a ^e to the start / end of the line) · ^z detach and come back ·
 ^s state/project grouping · ^t pin · ^o add/remove from the roster · ⇧↑ ⇧↓ reorder within a group · ^r rename · ^x stop,
-again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^g edit the
+again within 2s to delete (on a group header: the whole group) · ⇧⏎ or ^j newline · ^f find by name · ^g edit the
 prompt in $EDITOR · esc close peek, clear the input, or quit · ^c clear the input, again to
 quit · ? shortcuts
 
@@ -159,7 +161,7 @@ Two keys are fleetview's own, with no agent-view equivalent: `^b` browses every 
 including ones started from opencode's own TUI, and `^o` adds or removes the selected one from
 the roster. That matters because the main list only shows sessions you dispatched from fleetview
 or added yourself; removing one from the roster doesn't stop it. A member whose session has gone
-for good (deleted elsewhere, or its worktree removed) still gets a dim row under `completed` so
+for good (deleted elsewhere, or its worktree removed) still gets a dim row under `Completed` so
 `^x` can drop it, rather than becoming an invisible entry you can only clear by editing
 `roster.json`. Several fleetviews (and `fleetview bg`, `add`, `rm`) can share one roster: each
 writes only what it changed, and a running roster picks up the others' additions, removals, pins
@@ -223,42 +225,51 @@ shell command — it runs fire-and-forget on each transition with `FLEETVIEW_EVE
 `FLEETVIEW_SESSION_TITLE` and `FLEETVIEW_PROJECT` in its environment. A hook that fails is
 silent; a notifier never takes down the roster.
 
-Two chords come with caveats. `←`-on-an-empty-prompt detach isn't something fleetview can decide —
-it sits in front of opencode's TUI and can't tell whether its prompt is empty — so `←` is forwarded
-like any other key unless you set `FLEETVIEW_BACK_ARROW=1`, which trades **every** left-arrow for a
-way back. And `alt+1..9` is best-effort: it's byte-indistinguishable from Escape-then-digit, so a
-laggy link can misread an Escape in opencode as a switch; `FLEETVIEW_NO_ALT_SWITCH=1` turns it off.
-`^z` is unaffected either way: one unambiguous byte, or under the kitty keyboard protocol (which
-opencode's TUI switches on in terminals that speak it) one complete `CSI u` sequence, and fleetview
-reads both.
+Two chords come with caveats. `←` on an empty prompt works for opencode sessions on its own (see
+below), but fleetview can't decide it for `claude`/`copilot` — it sits in front of their TUIs and
+can't tell whether the prompt is empty — so there `←` goes to the session like any other key,
+unless you set `FLEETVIEW_BACK_ARROW=1`, which trades **every** left-arrow for a way back. And
+`alt+1..9` is best-effort: it's byte-indistinguishable from Escape-then-digit, so a laggy link can
+misread an Escape in opencode as a switch; `FLEETVIEW_NO_ALT_SWITCH=1` turns it off. `^z` is
+unaffected either way: one unambiguous byte, or under the kitty keyboard protocol (which opencode's
+TUI switches on in terminals that speak it) one complete `CSI u` sequence, and fleetview reads both.
 
-### `←` back on an empty prompt (recommended)
+### `←` back on an empty prompt (opencode)
 
-opencode itself knows whether its prompt is empty, and its keybind layer already resolves keys by
-input context (stock `ctrl+d`: exits on an empty prompt, deletes a character when there's text).
-Binding `left` to `app_exit` inherits that, which is exactly Claude Code agent view's back-arrow:
-`←` on an empty prompt ends the attach client and drops you back on the fleetview roster, `←` with
-text in the prompt just moves the cursor.
+While attached to an opencode session, `←` on an empty prompt drops you back on the fleetview
+roster, and `←` with text in the prompt just moves the cursor — Claude Code agent view's back-arrow.
+There is nothing to set up. opencode itself knows whether its prompt is empty (stock `ctrl+d` exits on
+an empty prompt and deletes a character otherwise), so fleetview binds `left` to opencode's exit key
+for the one `opencode attach` it launches, through opencode's own override for that process. Your
+opencode config is never written, and a standalone `opencode` never sees the override, so `←` there
+behaves as before.
 
-Add to your opencode config (`~/.config/opencode/opencode.json` or `.jsonc` — merge into an
-existing `keybinds` block rather than replacing it, keeping `app_exit`'s stock keys):
+| opencode | How it is handed over |
+|---|---|
+| 1.15.10 and newer 1.x | `OPENCODE_TUI_CONFIG`, pointing at a small file in fleetview's state dir (`opencode-tui.json`) |
+| 2.0.6 and newer 2.x | `OPENCODE_CLI_CONFIG_CONTENT`, a one-key JSON overlay merged over your `cli.json`; no file is written |
 
-```jsonc
-{
-  "keybinds": {
-    "app_exit": "ctrl+c,ctrl+d,left"
-  }
-}
-```
+Older releases don't get it and detach with `^z` as before: through 1.14 opencode checks its exit key
+inside individual dialogs, where a bound `left` would act on the dialog (a permission prompt's reject
+among them), and 2.0.5 and older 2.x don't read the override at all. The same goes for a release
+newer than the ones it was exercised on (1.18.4; 2.0.6, 2.1.0, 2.1.4, 2.2.0, 2.3.2, 2.6.7 and 2.7.0), should one change how
+its keybinds work: an override that opencode rejects is ignored, so the worst case is that `←` does
+nothing special.
 
-Then restart the opencode server (on opencode 2.x `opencode service restart`; on 1.x
-`fleetview server stop`, and the next fleetview start brings it back up) — the keybind is loaded by the **server**, not the attach client, so it takes effect on the
-next server start, not the next attach.
+If you set your own exit keys (`app_exit` in 1.x, `app.exit` in 2.x), fleetview extends them with `left`
+rather than replacing them, and the rest of your keybinds are untouched. If you have already bound
+`left` yourself, or set the override variable yourself (`OPENCODE_TUI_CONFIG`, or
+`OPENCODE_CLI_CONFIG_CONTENT` on 2.x), fleetview adds nothing. `FLEETVIEW_NO_TUI_KEYBIND=1` turns it
+off, and leave `FLEETVIEW_BACK_ARROW` unset when using it — the two would fight over the same key.
 
-Two things to know. This changes standalone `opencode` too: `←` on an empty prompt there exits the
-app. And it only covers opencode sessions — for attached `claude`/`copilot` sessions there is no
-equivalent hook, so detach stays `^z` (or the `FLEETVIEW_BACK_ARROW=1` chord). Leave
-`FLEETVIEW_BACK_ARROW` unset when using the keybind; the two would fight over the same key.
+`←` still does what the screen it is on needs: in a permission prompt it moves between Allow once,
+Allow always and Reject instead of leaving or rejecting, and a question form isn't dismissed by it.
+Other dialogs with a search box (models, settings, sessions, agents and so on) ignore it too. On 2.x
+two read-only screens have no use for the key and treat it as a way out: `←` closes the diff viewer,
+and leaves the usage-statistics screen (which, attached, brings you back to the roster).
+
+Attached `claude`/`copilot` sessions have no equivalent hook, so they detach with `^z` (or the
+`FLEETVIEW_BACK_ARROW=1` chord).
 
 ## Mouse
 
