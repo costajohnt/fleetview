@@ -7,6 +7,7 @@ import { authHeader, knownOpencodeApi, type RosterClient } from './client.ts'
 import { ownershipKnown } from './request.ts'
 import { assertSessionId } from '../session-id.ts'
 import { isAbsolute } from 'node:path'
+import { withBackArrow } from '../../opencode-back-arrow.ts'
 
 // opencode is the server-backed family, so every flag is true — which is exactly why the flags could
 // not be inferred from it. It is the parity baseline the process-backed backends are measured
@@ -20,7 +21,17 @@ const OPENCODE_CAPABILITIES = {
 
 // The client is passed in rather than built here: fleetview already holds one per server for the
 // opencode-only calls, and a second one would mean two auth headers and two timeouts to keep in step.
-export function createOpencodeBackend({ server, client }: { server: ServerRef; client: RosterClient }): Backend {
+// `tuiEnv` is a seam for tests: what an attach adds to the environment depends on the opencode
+// installed on the machine running them.
+export function createOpencodeBackend({
+  server,
+  client,
+  tuiEnv = withBackArrow,
+}: {
+  server: ServerRef
+  client: RosterClient
+  tuiEnv?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
+}): Backend {
   const url = `http://${server.host}:${server.port}`
   // A healthy probe or the client's first request has settled the server's API before anything on
   // it could be listed, so there is no guess to make here: an unknown one is refused, not handed
@@ -46,8 +57,22 @@ export function createOpencodeBackend({ server, client }: { server: ServerRef; c
     respondPermission: (requestID, reply, directory) => client.respondPermission(requestID, reply, directory),
     respondQuestion: (requestID, answers, directory) => client.respondQuestion(requestID, answers, directory),
     // The attach client authenticates with the server password, so it gets the full env; the
-    // session lives on the server, so leaving the client loses nothing.
-    attach: (session) => ({ argv: attachArgv(session), env: process.env, survivesDetach: true }),
+    // session lives on the server, so leaving the client loses nothing. The client also gets ← wired to
+    // "back to the roster" (opencode-back-arrow.ts), by whichever override its version has — that
+    // follows the binary that will run, not the server, so it is not decided by the API probed here.
+    // The environment is worked out when it is read, not when the spec is built: finding the version
+    // runs `opencode --version` and may write a file, and callers that only ask whether an attach would
+    // be refused (dropGhost) never read it.
+    attach: (session) => {
+      const argv = attachArgv(session) // throws first for an unprobed server
+      return {
+        argv,
+        get env() {
+          return tuiEnv(process.env)
+        },
+        survivesDetach: true,
+      }
+    },
     abort: (id, directory) => client.abortSession(id, directory),
     rename: (id, title, directory) => client.renameSession(id, title, directory),
     delete: (id, directory) => client.deleteSession(id, directory),

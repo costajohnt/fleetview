@@ -11,6 +11,9 @@
 // started"). FLEETVIEW_BACK_ARROW=1 opts into treating `←` as a detach chord instead — the trade is
 // explicit: every left-arrow goes to fleetview, none reach opencode's TUI, because only opencode
 // knows whether its cursor is leftmost and it offers no hook to ask.
+//
+// For opencode the real behaviour comes from opencode's own keybind layer, which does know: binding
+// `left` to app_exit. opencode-back-arrow.ts hands that binding to the attach process fleetview spawns.
 
 export const DETACH = '\x1a' // Ctrl+Z
 

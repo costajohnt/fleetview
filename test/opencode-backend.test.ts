@@ -24,7 +24,7 @@ beforeEach(() => {
   noteOpencodeApi('http://127.0.0.1:4900', 1)
 })
 
-const backend = (client: any = fakeClient()) => createOpencodeBackend({ server, client })
+const backend = (client: any = fakeClient(), tuiEnv = (env: NodeJS.ProcessEnv) => env) => createOpencodeBackend({ server, client, tuiEnv })
 
 test('every call carries the directory through to the client', async () => {
   const client = fakeClient()
@@ -67,6 +67,35 @@ test('attach hands the client the full env and survives a detach', () => {
   const spec = backend().attach({ id: 's1', directory: '/x/alpha' })
   expect(spec.env).toBe(process.env)
   expect(spec.survivesDetach).toBe(true)
+})
+
+// ← back to the roster rides in the attach client's environment, for either API: the client binary's
+// own version decides what it gets (opencode-back-arrow.ts), not the server's.
+test('an attach gets the back-arrow environment whichever API the server speaks', () => {
+  // The client binary's own version picks the mechanism (opencode-back-arrow.ts), so both argv shapes
+  // go through the same seam: 1.x's `attach` and 2.x's `--server`.
+  const tuiEnv = vi.fn((env: NodeJS.ProcessEnv) => ({ ...env, MARKER: 'on' }))
+  const one = backend(fakeClient(), tuiEnv).attach({ id: 's1', directory: '/x/alpha' })
+  expect(one.argv.slice(0, 2)).toEqual(['opencode', 'attach'])
+  expect(one.env.MARKER).toBe('on')
+  expect(tuiEnv).toHaveBeenCalledWith(process.env)
+  noteOpencodeApi('http://127.0.0.1:4900', 2)
+  tuiEnv.mockClear()
+  const two = backend(fakeClient(), tuiEnv).attach({ id: 's1', directory: '/x/alpha' })
+  expect(two.argv.slice(0, 2)).toEqual(['opencode', '--server'])
+  expect(two.env.MARKER).toBe('on')
+  expect(tuiEnv).toHaveBeenCalledWith(process.env)
+})
+
+// Working out that environment finds the client's version and may write a file, so building the spec
+// must not: dropGhost builds one only to learn whether an attach would be refused.
+test('an attach spec works out its environment only when it is read', () => {
+  const tuiEnv = vi.fn((env: NodeJS.ProcessEnv) => ({ ...env, MARKER: 'on' }))
+  const spec = backend(fakeClient(), tuiEnv).attach({ id: 's1', directory: '/x/alpha' })
+  expect(tuiEnv).not.toHaveBeenCalled()
+  expect(spec.argv.slice(0, 2)).toEqual(['opencode', 'attach'])
+  expect(spec.env.MARKER).toBe('on')
+  expect(tuiEnv).toHaveBeenCalledTimes(1)
 })
 
 // opencode is the parity baseline, so every flag is true — the flags exist to describe the backends
