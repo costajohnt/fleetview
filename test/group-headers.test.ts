@@ -139,6 +139,65 @@ test('a header ^x that is not confirmed within the window deletes nothing', asyn
   expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 
+// Three sessions in one group, for the two ways a group can grow between the presses (#377).
+const withThree = () => {
+  const deps = makeDeps()
+  deps.client.listSessions = vi.fn(() =>
+    Promise.resolve([
+      { id: 's1', title: 'foo one', time: { updated: 3 } },
+      { id: 's2', title: 'foo two', time: { updated: 2 } },
+      { id: 's3', title: 'bar', time: { updated: 1 } },
+    ]),
+  )
+  deps.roster = {
+    groupBy: 'state',
+    sessions: ['s1', 's2', 's3'].map((id, i) => ({ worktree: '/x/alpha', id, addedAt: i + 1 })),
+    collapsed: [],
+  }
+  return deps
+}
+
+test('a header ^x asks again when clearing the filter brought back rows it had not counted', async () => {
+  const deps = withThree()
+  const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, stopArmMs: 60_000, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('bar'))
+  stdin.write('n:foo')
+  await waitFor(() => !lastFrame().includes('bar'))
+  stdin.write(UP)
+  await waitFor(() => lastFrame().includes('▾ expanded'))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 2 sessions'))
+
+  stdin.write('\x1B')
+  await waitFor(() => lastFrame().includes('bar'))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 3 sessions'))
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
+
+  stdin.write(CTRL_X)
+  await waitFor(() => deps.client.deleteSession.mock.calls.length === 3)
+})
+
+test('a header ^x asks again when a run finished into the group since the first press', async () => {
+  const deps = withThree()
+  const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, stopArmMs: 60_000, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('bar') && deps.connectEventsImpl.mock.calls.length > 0)
+  const { onEvent } = (deps.connectEventsImpl.mock.calls as any)[0][1]
+  const status = (type: string) => onEvent('/x/alpha', { type: 'session.status', properties: { sessionID: 's3', status: { type } } })
+  status('busy')
+  await waitFor(() => lastFrame().includes('1 working'))
+  stdin.write(UP)
+  await waitFor(() => lastFrame().split('\n').some((l: string) => l.includes('Completed') && l.includes('▾ expanded')))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 2 sessions'))
+
+  status('idle')
+  await waitFor(() => lastFrame().includes('3 completed'))
+  stdin.write(CTRL_X)
+  await waitFor(() => lastFrame().includes('^x again to delete 3 sessions'))
+  expect(deps.client.deleteSession).not.toHaveBeenCalled()
+})
+
 // Row actions must not fire while a header is highlighted — there is no session to act on.
 test('row keys do nothing while a group header is selected', async () => {
   const deps = makeDeps()

@@ -15,8 +15,8 @@ import type { RosterSession } from './ui/view-types.ts'
 
 // `settled: false` while a stop's abort is still out: the second press must not delete a row whose
 // run may not have stopped (#281). `left`: what still exists of the run that stop signalled, which the
-// second press waits for too.
-export type StopArm = { key: string; at: number; held?: { group: string | undefined; updatedAt: number }; settled?: boolean; left?: () => number[] }
+// second press waits for too. `rows`: the rows a group's first press counted; the second deletes no other.
+export type StopArm = { key: string; at: number; rows?: Set<string>; held?: { group: string | undefined; updatedAt: number }; settled?: boolean; left?: () => number[] }
 
 // ^x on a row (stop, then delete) and on a group header (delete the group), lifted out of App the
 // same way useDispatch was. Re-invoked per render, so both callbacks close over that render's
@@ -170,9 +170,12 @@ export function useStopDelete({
     const rows: RosterSession[] = (group?.sessions ?? []).filter((row) => !deleting.has(rowKey(row)))
     if (rows.length === 0) return
     const armKey = `group:${projectKey}`
-    const armed = stopArm.current && stopArm.current.key === armKey && Date.now() - stopArm.current.at < stopArmMs
+    // A row that joined the group since the first press (a filter cleared, a run finished) was not in
+    // the count the user confirmed, so the press asks again (#377). One that left needs no new answer.
+    const counted = stopArm.current?.key === armKey ? stopArm.current.rows : undefined
+    const armed = stopArm.current && Date.now() - stopArm.current.at < stopArmMs && rows.every((row) => counted?.has(rowKey(row)))
     if (!armed) {
-      stopArm.current = { key: armKey, at: Date.now() }
+      stopArm.current = { key: armKey, at: Date.now(), rows: new Set(rows.map(rowKey)) }
       return flash(`^x again to delete ${rows.length} session${rows.length === 1 ? '' : 's'} in ${group?.repoName}`, stopArmMs)
     }
     stopArm.current = null
