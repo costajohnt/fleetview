@@ -21,7 +21,7 @@ const SHORTCUTS = [
   ['^a ^e', 'move the caret to the start / end of the line in any text input'],
   ['^z', 'detach from an attached session and come back here'],
   ['⌥1..9', 'while attached, jump to that row (best-effort; see FLEETVIEW_NO_ALT_SWITCH)'],
-  ['←', 'while attached, back on empty prompt (opencode app_exit keybind, see docs/guide.md)'],
+  ['←', 'while attached to opencode, back on empty prompt (see docs/guide.md)'],
   ['^s', 'switch grouping between state and project'],
   ['^t', 'pin or unpin the selected session — pinned sit in their own group on top, bold'],
   ['⇧↑ ⇧↓', "move the selected row within its group; the group's order sticks from then on"],
