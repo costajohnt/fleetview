@@ -305,7 +305,7 @@ export async function runRm(
       })()
       const repo = members.find((m) => m.worktree === found.worktree && m.id === found.id)?.repo
       prune()
-      const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${found.worktree}`)
+      const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${stripControl(found.worktree)}`)
       if (typeof repo !== 'string' || repo === '') return kept('its repository is not recorded')
       const others = members.filter((m) => m.worktree === found.worktree && m.id !== found.id).length
       const result = await removeSessionWorktree({

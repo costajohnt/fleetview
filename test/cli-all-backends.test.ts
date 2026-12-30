@@ -20,17 +20,17 @@ const server = { host: '127.0.0.1', port: 4900 }
 // What the real ensureServer's probe records; the fake one below probes nothing.
 noteOpencodeApi('http://127.0.0.1:4900', 1)
 
-function setup({ opencodeUp = true, opencodeSessions = [{ id: 'ses_open1', title: 'opencode work', time: { created: 1, updated: 3000 } }] as any[] } = {}) {
+function setup({ opencodeUp = true, opencodeSessions = [{ id: 'ses_open1', title: 'opencode work', time: { created: 1, updated: 3000 } }] as any[], beta = '/x/beta' } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'fleetview-all-home-'))
   const runDir = mkdtempSync(join(tmpdir(), 'fleetview-all-runs-'))
   const rosterFile = join(mkdtempSync(join(tmpdir(), 'fleetview-all-roster-')), 'roster.json')
   // /x/beta is known only from the roster, which is how a claude-only directory is found.
-  writeFileSync(rosterFile, JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [{ worktree: '/x/beta', id: CLAUDE_ID, addedAt: 1, backend: 'claude' }] }))
-  const transcriptDir = join(home, '.claude', 'projects', encodeProjectDir('/x/beta'))
+  writeFileSync(rosterFile, JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [{ worktree: beta, id: CLAUDE_ID, addedAt: 1, backend: 'claude' }] }))
+  const transcriptDir = join(home, '.claude', 'projects', encodeProjectDir(beta))
   mkdirSync(transcriptDir, { recursive: true })
   writeFileSync(
     join(transcriptDir, `${CLAUDE_ID}.jsonl`),
-    `${JSON.stringify({ type: 'user', cwd: '/x/beta', sessionId: CLAUDE_ID, timestamp: '2026-10-01T00:00:00Z', message: { role: 'user', content: 'fix the flaky test' } })}\n`,
+    `${JSON.stringify({ type: 'user', cwd: beta, sessionId: CLAUDE_ID, timestamp: '2026-10-01T00:00:00Z', message: { role: 'user', content: 'fix the flaky test' } })}\n`,
   )
   const killImpl = vi.fn()
   const claude = createClaudeBackend({ home, runDir, killImpl, psImpl: () => ({ startedAt: 0, command: `claude --resume ${CLAUDE_ID}` }) })
@@ -261,10 +261,10 @@ test('rm on a claude session refuses, because claude cannot delete one, and leav
 
 // A claude dispatch fleetview isolated in a local worktree: rm forgets the row and takes the worktree
 // with it, under the same guards as ^x^x.
-function localWorktreeRoster(h: ReturnType<typeof setup>, extra: object[] = []) {
+function localWorktreeRoster(h: ReturnType<typeof setup>, extra: object[] = [], beta = '/x/beta') {
   writeFileSync(
     h.rosterFile,
-    JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [{ worktree: '/x/beta', id: CLAUDE_ID, addedAt: 1, backend: 'claude', repo: '/x/repo' }, ...extra] }),
+    JSON.stringify({ groupBy: 'state', collapsed: [], sessions: [{ worktree: beta, id: CLAUDE_ID, addedAt: 1, backend: 'claude', repo: '/x/repo' }, ...extra] }),
   )
 }
 
@@ -291,6 +291,15 @@ test('rm on a claude session in a local worktree keeps a worktree with work in i
   )
   expect(removeLocalWorktreeImpl).not.toHaveBeenCalled()
   expect(h.out).toEqual([`removed ${CLAUDE_ID} — kept its worktree (uncommitted changes): /x/beta`])
+})
+
+// The path includes the repository's directory name, which whoever made the repository chose.
+test('rm on a claude session strips control characters from the worktree path it prints', async () => {
+  const beta = '/x/\x1b]8;;http:evil\x07beta'
+  const h = setup({ beta })
+  localWorktreeRoster(h, [], beta)
+  await runRm({ command: 'rm', id: CLAUDE_ID }, { ...h.deps, isLocalWorktreeImpl: () => true, worktreeSafetyImpl: () => ({ removable: false, reason: 'uncommitted changes' }) })
+  expect(h.out).toEqual([`removed ${CLAUDE_ID} — kept its worktree (uncommitted changes): /x/]8;;http:evilbeta`])
 })
 
 test('rm on a claude session in a local worktree keeps it while another session uses it', async () => {
