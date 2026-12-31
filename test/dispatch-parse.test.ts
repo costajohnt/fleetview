@@ -180,6 +180,11 @@ test('/fork is a view command, with the optional prompt as its args', () => {
     command: 'fork',
     args: 'try the other approach',
   })
+  expect(parseInput('/fork look:\n  - a\n  - b', vocab)).toEqual({
+    kind: 'view-command',
+    command: 'fork',
+    args: 'look:\n  - a\n  - b',
+  })
 })
 
 // #51: `/exit` and `/quit` are the only view commands that take no arguments, and the only two
