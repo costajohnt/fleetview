@@ -487,10 +487,9 @@ test('rm on a claude session in a local worktree keeps it while an unlisted-in-t
   localWorktreeRoster(h)
   const removeLocalWorktreeImpl = vi.fn()
   const other = { id: 'c1a0de00-0000-4000-8000-000000000003', title: 'by hand', directory: '/x/beta', updatedAt: 1 }
-  const listSessions = h.deps.backends.claude.listSessions
-  const claude = { ...h.deps.backends.claude, listSessions: async (dir: string) => [...(await listSessions(dir)), ...(dir === '/x/beta' ? [other] : [])] } as any
-  const rm = (backend: any) => runRm({ command: 'rm', id: CLAUDE_ID }, { ...h.deps, backends: { claude: backend }, isLocalWorktreeImpl: () => true, removeLocalWorktreeImpl, worktreeSafetyImpl: () => ({ removable: true, reason: null }) })
-  await rm(claude)
+  const real = h.deps.backends.claude
+  const claude = { ...real, listSessionsIn: async (dirs: string[], prefix?: string) => new Map([...(await real.listSessionsIn(dirs, prefix))].map(([dir, list]) => [dir, dir === '/x/beta' ? [...list, other] : list])) }
+  await runRm({ command: 'rm', id: CLAUDE_ID }, { ...h.deps, backends: { claude }, isLocalWorktreeImpl: () => true, removeLocalWorktreeImpl, worktreeSafetyImpl: () => ({ removable: true, reason: null }) })
   expect(removeLocalWorktreeImpl).not.toHaveBeenCalled()
   expect(h.out).toEqual([`removed ${CLAUDE_ID} — kept its worktree (1 other session still uses it): /x/beta`])
 })

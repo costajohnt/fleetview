@@ -307,7 +307,7 @@ export async function runRm(
       const repo = typeof recorded === 'string' && recorded !== '' ? recorded : localWorktreeRepo(found.worktree)
       // Listed sessions too, as ^x^x counts: one started by hand in the worktree is on no roster, and
       // would lose the directory under it. A listing that fails is not proof of "nobody there".
-      const listed = await Promise.all(Object.values(backends).filter(isProcessBackend).map((b) => b.listSessions(found.worktree))).catch(() => null)
+      const listed = await Promise.all(Object.values(backends).filter(isProcessBackend).map(async (b) => (await b.listSessionsIn([found.worktree])).get(found.worktree) ?? [])).catch(() => null)
       prune()
       const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${stripControl(found.worktree)}`)
       if (!repo) return kept('its repository is not recorded')
