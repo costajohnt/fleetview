@@ -7,7 +7,7 @@ import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { OpencodeClient } from './backends/opencode/client.ts'
 import { createOpencodeBackend } from './backends/opencode/index.ts'
-import { DEFAULT_BACKEND } from './backends/index.ts'
+import { DEFAULT_BACKEND, isProcessBackend } from './backends/index.ts'
 import { loadServer } from './registry.ts'
 import { withFileLock } from './paths.ts'
 import { OPENCODE_MISSING } from './backends/opencode/server-manager.ts'
@@ -303,11 +303,17 @@ export async function runRm(
           return []
         }
       })()
-      const repo = members.find((m) => m.worktree === found.worktree && m.id === found.id)?.repo
+      const recorded = members.find((m) => m.worktree === found.worktree && m.id === found.id)?.repo
+      const repo = typeof recorded === 'string' && recorded !== '' ? recorded : localWorktreeRepo(found.worktree)
+      // Listed sessions too, as ^x^x counts: one started by hand in the worktree is on no roster, and
+      // would lose the directory under it. A listing that fails is not proof of "nobody there".
+      const listed = await Promise.all(Object.values(backends).filter(isProcessBackend).map((b) => b.listSessions(found.worktree))).catch(() => null)
       prune()
       const kept = (reason: string) => log(`removed ${found.id} — kept its worktree (${reason}): ${stripControl(found.worktree)}`)
-      if (typeof repo !== 'string' || repo === '') return kept('its repository is not recorded')
-      const others = members.filter((m) => m.worktree === found.worktree && m.id !== found.id).length
+      if (!repo) return kept('its repository is not recorded')
+      if (!listed) return kept('could not list its sessions')
+      const here = [...members.filter((m) => m.worktree === found.worktree), ...listed.flat()]
+      const others = new Set(here.map((s) => s.id).filter((id) => id !== found.id)).size
       const result = await removeSessionWorktree({
         dir: found.worktree,
         repo,
@@ -840,7 +846,7 @@ export async function listSessions(
       sessionJson(
         {
           ...session,
-          title: memberTitle(session.title, byKey.get(`${projectKey}:${session.id}`)),
+          title: memberTitle(session.title, byKey.get(`${projectKey}:${session.id}`)) || session.id,
           // #253: the request `answer --request` names, so a script can tie its reply to it.
           permission: fleet.store.pendingFor(projectKey, session.id)[0],
         },

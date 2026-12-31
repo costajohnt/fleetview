@@ -194,6 +194,16 @@ test('copilot listings project onto the row shape and drop the liveness flag', (
   ).toEqual([{ id: 'k1', title: 'fix', time: { created: 1, updated: 2 } }])
 })
 
+// #387, as #46 for claude: each relist used to replace the prompt with the session's UUID.
+test('a dispatched copilot session keeps its prompt as the title until copilot names it', () => {
+  const store = createStore()
+  const row = { id: 'f1e5ddfa-e8e3-45ff', title: '', time: { created: 1, updated: 2 } }
+  store.setSessions('/x/alpha', normaliseSessions('copilot', [row]), undefined)
+  store.setProvisionalTitle('/x/alpha', row.id, 'fix the flaky roster test')
+  store.setSessions('/x/alpha', normaliseSessions('copilot', [row]), undefined)
+  expect(store.get('/x/alpha', row.id)?.title).toBe('fix the flaky roster test')
+})
+
 // The regression this test exists for: `busy` does not clear pending state in the store, and a
 // pending entry outranks `running`, so the synthetic denial has to be retired explicitly or an
 // unblocked session reads `needs input` while it is visibly working.

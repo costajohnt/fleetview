@@ -746,6 +746,16 @@ test('@backend routes the dispatch to that backend, never to the opencode client
   expect(deps.client.createSession).not.toHaveBeenCalled()
 })
 
+// #387: after a restart the dispatch prompt lives only on the roster member.
+test('an unnamed copilot session shows its dispatch prompt, or its id when it has none', async () => {
+  const deps = makeDeps()
+  deps.roster = { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'k1', addedAt: 1, backend: 'copilot', prompt: 'tidy the docs' }, { worktree: '/x/alpha', id: 'k2-by-hand', addedAt: 2, backend: 'copilot' }] }
+  const row = (id: string) => ({ id, title: '', directory: '/x/alpha', running: false, time: { created: 1, updated: Date.now() } })
+  const copilot = fakeBackend('copilot', {}, [row('k1'), row('k2-by-hand')])
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), copilot } }))
+  await waitFor(() => lastFrame().includes('tidy the docs') && lastFrame().includes('k2-by-hand'))
+})
+
 // Audit 2026-11-07 H1: a process backend's headless run can't be attached to while it works, so
 // alt+enter must not attach (it would be refused) and must not leave the selection on the old row,
 // where the "^x to stop it" advice would stop the wrong session. It selects the new row instead.

@@ -480,3 +480,17 @@ test('--json escapes the control bytes JSON.stringify leaves raw', async () => {
   expect(text).not.toMatch(/[\x7f-\x9f]/)
   expect(JSON.parse(text).find((r: any) => r.id === 'ses_open1').agent).toBe('build\u009b')
 })
+
+// #387: a session started by hand in the worktree is on no roster, but it runs there all the same.
+test('rm on a claude session in a local worktree keeps it while an unlisted-in-the-roster session is there', async () => {
+  const h = setup()
+  localWorktreeRoster(h)
+  const removeLocalWorktreeImpl = vi.fn()
+  const other = { id: 'c1a0de00-0000-4000-8000-000000000003', title: 'by hand', directory: '/x/beta', updatedAt: 1 }
+  const listSessions = h.deps.backends.claude.listSessions
+  const claude = { ...h.deps.backends.claude, listSessions: async (dir: string) => [...(await listSessions(dir)), ...(dir === '/x/beta' ? [other] : [])] } as any
+  const rm = (backend: any) => runRm({ command: 'rm', id: CLAUDE_ID }, { ...h.deps, backends: { claude: backend }, isLocalWorktreeImpl: () => true, removeLocalWorktreeImpl, worktreeSafetyImpl: () => ({ removable: true, reason: null }) })
+  await rm(claude)
+  expect(removeLocalWorktreeImpl).not.toHaveBeenCalled()
+  expect(h.out).toEqual([`removed ${CLAUDE_ID} — kept its worktree (1 other session still uses it): /x/beta`])
+})
