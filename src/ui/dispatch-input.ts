@@ -107,7 +107,7 @@ export function DispatchInput({ value, view, notice, kind, attachable, suggestio
             React.createElement(Text, { dimColor: true }, `${caret ? `${caret} ` : ''}describe a task and press ⏎`),
           )
         : // Keep the caret visible on a long prompt by scrolling the caret's line around it. Only
-          // the caret's line carries the caret; the other lines are ordinary text showing their tail.
+          // the caret's line carries the caret; the other lines show their start, so text doesn't shift when the caret leaves a line.
           React.createElement(
             Box,
             { flexDirection: 'column' },
@@ -115,28 +115,18 @@ export function DispatchInput({ value, view, notice, kind, attachable, suggestio
               React.createElement(
                 Box,
                 { key: `line${i}` },
-                React.createElement(Text, { dimColor: i > 0 }, i === 0 ? '❯ ' : '  '),
+                // Never shrunk: a truncated line beside it would otherwise take the marker's space.
+                React.createElement(Box, { flexShrink: 0 }, React.createElement(Text, { dimColor: i > 0 }, i === 0 ? '❯ ' : '  ')),
                 first + i === caretLine
                   ? React.createElement(Text, null, ...caretChildren(aroundCaret(line, caretCol, caret, Math.max(8, columns - 5))))
-                  : React.createElement(Text, null, tailOf(line, Math.max(8, columns - 5))),
+                  : // Cut before Ink measures it: a line can be huge, and this runs on every render.
+                    React.createElement(Text, { wrap: 'truncate-end' }, line.slice(0, Math.max(8, columns) * 8)),
               ),
             ),
           ),
     ),
     React.createElement(Text, { dimColor: true }, fit(hints({ empty, view, kind, attachable }))),
   )
-}
-
-// The last `width` cells, so typing past the terminal edge scrolls instead of wrapping.
-//
-// Pre-slices by code unit before segmenting, the same trick session-store uses for snippets: a
-// pasted prompt can be enormous, this runs on every render, and segmenting the whole string to
-// keep 80 cells is the kind of per-keystroke cost that shows up as input lag. No grapheme
-// cluster is anywhere near 8 code units per character, so the tail is always intact.
-export function tailOf(text: string, width: number) {
-  if (!text) return text
-  const g = graphemes(text.slice(-width * 8))
-  return g.slice(startFitting(g, g.length, width)).join('')
 }
 
 // The first index from which `cells[start..end)` fits in `width` terminal cells.
@@ -153,7 +143,7 @@ function startFitting(cells: string[], end: number, width: number) {
 // caretParts), scrolled so the caret is always on screen: the head while the caret fits, otherwise
 // the window ending at the caret plus whatever follows it fits. Mid-line the caret sits on the
 // grapheme at `col` and takes no cell of its own; only at the end of the line does it take the
-// empty cell after it. With the caret at the end this is exactly tailOf plus the caret.
+// empty cell after it. With the caret at the end this is the line's tail plus the caret.
 // `caret` empty (unfocused): no caret at all, `at` is empty and nothing is highlighted.
 function aroundCaret(line: string, col: number, caret: string, width: number): CaretParts {
   const before = graphemes(line.slice(0, col))

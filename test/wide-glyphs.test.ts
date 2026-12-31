@@ -4,7 +4,7 @@ import { render as inkRender } from 'ink-testing-library'
 import stringWidth from 'string-width'
 import { Roster } from '../src/ui/roster.ts'
 import { Header } from '../src/ui/header.ts'
-import { DispatchInput, tailOf } from '../src/ui/dispatch-input.ts'
+import { DispatchInput } from '../src/ui/dispatch-input.ts'
 import { truncateCells, cellWidth } from '../src/text-utils.ts'
 import { move } from '../src/text-cursor.ts'
 
@@ -27,11 +27,6 @@ test('truncateCells never exceeds the cell budget or splits a glyph', () => {
   expect(truncateCells('ab修复', 4)).toBe('ab修')
   expect(truncateCells('👩‍💻x', 1)).toBe('')
   expect(cellWidth('a\tb')).toBe(10)
-})
-
-test('tailOf keeps the last glyphs that fit', () => {
-  expect(tailOf('abc修复', 4)).toBe('修复')
-  expect(tailOf('abc修复', 3)).toBe('复')
 })
 
 test('a roster row with wide glyphs stays on one line with its age visible', () => {

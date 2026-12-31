@@ -8,7 +8,7 @@ import { Help, helpLines, helpPage } from '../src/ui/help.ts'
 import { Peek } from '../src/ui/peek.ts'
 import { Header, headerRows } from '../src/ui/header.ts'
 import { Roster, windowLines } from '../src/ui/roster.ts'
-import { DispatchInput, tailOf } from '../src/ui/dispatch-input.ts'
+import { DispatchInput } from '../src/ui/dispatch-input.ts'
 
 // Ink cannot repaint above the visible region, so a frame taller than the terminal scrolls its own
 // top away permanently. Every one of these asserts the thing the row arithmetic claims: what is
@@ -141,7 +141,7 @@ test('a prompt longer than the terminal scrolls rather than wrapping', () => {
     React.createElement(DispatchInput, { value: 'p'.repeat(300), view: 'main', columns: 80 }),
   ).lastFrame()
   expect(widest(frame)).toBeLessThanOrEqual(80)
-  expect(tailOf('abcdef', 3)).toBe('def') // the caret end is what stays visible
+  expect(frame).toContain('ppp█') // the caret end is what stays visible
 })
 
 // The whole point: App reserves rows by counting the components it draws, so the total has to fit.
@@ -214,20 +214,12 @@ test('the roster frame fits the terminal with a notice and a suggestion list ope
   expect(rowsOf(withSuggestions)).toBeLessThanOrEqual(rows)
 })
 
-// tailOf runs on every render and the input can hold a pasted prompt of any size, so it must not
-// segment the whole string to keep the last 80 graphemes.
-test('tailOf stays cheap on a huge pasted prompt', () => {
-  const huge = 'x'.repeat(500_000) + '🙂end'
-  // #185: what is pinned is the work, not a wall-clock budget a loaded runner can blow: the
-  // segmenter only ever sees a bounded window off the end, never the whole paste.
-  const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment')
-  try {
-    const tail = tailOf(huge, 20)
-    expect([...tail].length).toBeLessThanOrEqual(20)
-    expect(tail.endsWith('🙂end')).toBe(true) // and the boundary emoji survives intact
-    expect(segment).toHaveBeenCalled()
-    for (const [text] of segment.mock.calls) expect(text.length).toBeLessThanOrEqual(20 * 8)
-  } finally {
-    segment.mockRestore()
-  }
+test('a long line without the caret shows its start, on one row', () => {
+  const value = `START ${'x'.repeat(100_000)} END\nshort`
+  const frame = render(React.createElement(DispatchInput, { value, view: 'main', columns: 40 })).lastFrame()!
+  const rows = frame.split('\n')
+  expect(rows.find((l) => l.includes('❯'))).toMatch(/❯ START x+…/)
+  expect(frame).not.toContain('END')
+  expect(rows.filter((l) => l.includes('│'))).toHaveLength(2)
+  expect(widest(frame)).toBeLessThanOrEqual(40)
 })
