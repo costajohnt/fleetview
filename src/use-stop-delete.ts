@@ -323,5 +323,5 @@ export function useStopDelete({
     }
   }
 
-  return { deleteGroup, stopOrDelete }
+  return { deleteGroup, stopOrDelete, removeWorktreeFor }
 }
