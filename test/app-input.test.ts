@@ -1140,7 +1140,7 @@ const thirdSelected = async (roster = {}) => {
   const onAction = vi.fn()
   const view = render(React.createElement(App, { ...deps, onAction }))
   // The highlighted row is the only one drawn with a background colour.
-  const selected = (title: string) => view.lastFrame().split('\n').some((l) => l.includes(title) && l.includes('\x1b[48;'))
+  const selected = (title: string) => view.rawFrame().split('\n').some((l) => l.includes(title) && l.includes('\x1b[48;'))
   await waitFor(() => selected('fix tests'))
   // With a title, waits until that row is highlighted: a key sent sooner acts on the old selection.
   const press = async (key: string, title?: string) => {
