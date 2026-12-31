@@ -105,11 +105,12 @@ export function useDispatch({
     a?.id === b?.id && a?.projectKey === b?.projectKey
   // The post-dispatch tail every route shares (H2): the immediate relist that makes the new
   // row reflect the backend's own record now rather than on the next poll, and the offline-list
-  // cleanup a successful dispatch has just proven right.
-  const noteDispatchedProject = (worktree: string, list: ListedSession[]) => {
-    discovery.noteSeeded(worktree)
+  // cleanup a successful dispatch has just proven right. Only opencode's own listing says anything
+  // about its sessions there: marked after a claude one, its live members would read as gone.
+  const noteDispatchedProject = (worktree: string, list: ListedSession[], opencode: boolean) => {
+    if (opencode) discovery.noteSeeded(worktree, list)
     store.setSessions(worktree, list, seen)
-    discovery.setOffline(worktree, false)
+    if (opencode) discovery.setOffline(worktree, false)
   }
 
   // Where a dispatch's backend-specific steps differ, as hooks on the one dispatch below (#187).
@@ -121,8 +122,8 @@ export function useDispatch({
     // Whether ⌥⏎ attaches straight after. A process backend's headless run is still working, and an
     // interactive --resume beside it is a second writer (audit 2026-11-07 H1), so it only says so.
     attaches: boolean
-    // Whether a failure to reach the backend flags the project offline. A process backend's failure
-    // is its CLI, not reachability, so only opencode's does.
+    // Whether a failure to reach the backend flags the project offline, and a listing clears it. A
+    // process backend's failure is its CLI, not reachability, so only opencode's does.
     marksOffline: boolean
     // Makes the isolated worktree and returns its directory; a throw falls back to the checkout.
     makeWorktree: (target: string, text: string) => Promise<string>
@@ -318,7 +319,7 @@ export function useDispatch({
       // refresh problem, not a dispatch problem — handing the prompt back would invite the user
       // to dispatch a second identical session.
       dispatched = true
-      noteDispatchedProject(directory, await route.relist(directory))
+      noteDispatchedProject(directory, await route.relist(directory), route.marksOffline)
       const attachNow = thenAttach && route.attaches
       // Select the row this dispatch just created — the next Enter attaches to it instead of
       // whatever happened to be under the cursor. By identity, not pendingSelect: the row may not

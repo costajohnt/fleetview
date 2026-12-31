@@ -26,6 +26,7 @@ export function fleetRows({
   hasOpencode,
   knownSandboxes,
   seededProjectKeys,
+  cutShort,
   processListed,
   knownWorktrees,
   projectsListed,
@@ -39,6 +40,7 @@ export function fleetRows({
   hasOpencode: boolean
   knownSandboxes: Map<string, string>
   seededProjectKeys: ReadonlySet<string>
+  cutShort: ReadonlySet<string>
   processListed: ReadonlySet<string>
   knownWorktrees: ReadonlySet<string>
   projectsListed: boolean
@@ -140,7 +142,8 @@ export function fleetRows({
     }
     // Without opencode its members are unreachable, not gone: ghosting them would invite a ^x that
     // drops a membership the next run with opencode still wants.
-    return hasOpencode && !offlineProjects.has(m.worktree) && (seededProjectKeys.has(m.worktree) || vanishedProject(m.worktree))
+    // A listing cut short proves nothing about a session missing from it.
+    return hasOpencode && !offlineProjects.has(m.worktree) && !cutShort.has(m.worktree) && (seededProjectKeys.has(m.worktree) || vanishedProject(m.worktree))
   }
   const ghostMembers = rosterState.sessions
     .filter(isGone)
