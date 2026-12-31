@@ -424,7 +424,7 @@ test('a refetch that fails keeps the transcript already on screen', async () => 
 // #385: space refuses a gone row, so the arrows must not land on one either.
 test('the arrows in peek skip a gone row', async () => {
   const deps = makeDeps()
-  deps.roster = { ...deps.roster, sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }, { worktree: '/x/alpha', id: 'dead', addedAt: 2, prompt: 'dead work' }] }
+  deps.roster = { ...deps.roster, sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }, { worktree: '/x/alpha', id: 'dead', addedAt: 2, prompt: 'dead work' }] as any }
   const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, onAction: vi.fn() }))
   await waitFor(() => lastFrame().includes('fix tests') && lastFrame().includes('dead work'))
   stdin.write(SPACE)
