@@ -5,9 +5,10 @@ import { outputEvents, statusEvents, type StoreEvent } from '../normalise.ts'
 
 // Already carries id/title/time in milliseconds (sessions.ts converts them deliberately), so
 // this is a projection rather than a conversion — `running` is dropped because liveness reaches
-// the store through the event path, where it can be told apart from a finished run.
+// the store through the event path, where it can be told apart from a finished run. An unnamed session
+// keeps an empty title, never its id: that would replace the prompt a dispatched row shows (#46).
 export const normaliseCopilotSessions = (rows: ListedSession[] | null | undefined): ListedSession[] =>
-  (rows ?? []).map((s) => ({ id: s.id, title: typeof s.title === 'string' && s.title ? s.title : s.id, time: s.time }))
+  (rows ?? []).map((s) => ({ id: s.id, title: typeof s.title === 'string' ? s.title : '', time: s.time }))
 
 // Copilot CLI: index.ts already folds the JSONL and emits one `copilot.session` per change, so the
 // state arrives whole and this only has to diff it against what was reported last.
