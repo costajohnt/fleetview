@@ -462,10 +462,6 @@ export function App({
   const promptOf = (s: RosterSession): string | undefined =>
     asString(rosterState.sessions.find((m) => m.worktree === s.projectKey && m.id === s.id)?.prompt)
 
-  // Shell jobs reap themselves ~5 minutes after finishing — see use-shell-job-expiry.ts.
-  // updateRoster is wrapped because it is declared further down this render.
-  useShellJobExpiry({ rosterState, byProjectSessions, client, store, projectPollMs, updateRoster: (u) => updateRoster(u) })
-
   const stateGroups = () => {
     // #34: ghosts join here rather than in `allMembers`, which is deliberately "every member's
     // session" — the header counts, the notification snapshot and the tab title all read that and
@@ -1034,7 +1030,7 @@ export function App({
   }
 
   // ^x — stop, then delete on a second press — lives in use-stop-delete.ts.
-  const { deleteGroup, stopOrDelete } = useStopDelete({
+  const { deleteGroup, stopOrDelete, removeWorktreeFor } = useStopDelete({
     client,
     store,
     parents,
@@ -1053,6 +1049,9 @@ export function App({
     flash,
     setNotice,
   })
+  // Shell jobs reap themselves ~5 minutes after finishing — see use-shell-job-expiry.ts. The empty set
+  // keeps a worktree another session shares without a notice: nobody pressed anything.
+  useShellJobExpiry({ rosterState, byProjectSessions, client, store, projectPollMs, updateRoster, removeWorktreeFor: (dir, id) => removeWorktreeFor(dir, id, new Set()) })
 
   // The roster's keyboard lives in use-roster-keys.ts: a pure `rosterKey` decision plus the hook
   // that performs it. Everything it reads or drives is handed over here.

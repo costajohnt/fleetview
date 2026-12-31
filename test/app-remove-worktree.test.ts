@@ -4,6 +4,7 @@ import { waitFor } from './helpers.ts'
 import { pressUntil } from './app-helpers.ts'
 import { render } from 'ink-testing-library'
 import { App } from '../src/app.ts'
+import { SHELL_JOB_TTL_MS } from '../src/use-shell-job-expiry.ts'
 
 // The TUI half of the worktree-removal guard: ^x^x on the last session in an isolated worktree asks
 // the server to remove it, and a rejection there must be said out loud, not swallowed. Same deps
@@ -106,4 +107,76 @@ test('^x^x on a group holding every session of a worktree removes the worktree a
   await waitFor(() => client.deleteSession.mock.calls.length === 2 && client.removeWorktree.mock.calls.length > 0)
   expect(client.removeWorktree).toHaveBeenCalledTimes(1)
   expect(client.removeWorktree).toHaveBeenCalledWith(wt, repo)
+})
+
+// #378: the 5-minute cleanup of a finished `!` job. Nothing leads back to the worktree afterwards, so it
+// goes the way ^x^x takes it.
+const expiredJob = async ({ deleteSession = () => Promise.resolve({}), safety = { removable: true, reason: null as string | null }, sibling = false } = {}) => {
+  const old = Date.now() - SHELL_JOB_TTL_MS - 1000
+  const client = {
+    listProjects: vi.fn(() =>
+      Promise.resolve([
+        { id: 'a-1', worktree: repo, vcs: 'git', sandboxes: [wt], time: { created: 1, updated: 1000 } },
+        { id: 'a-2', worktree: wt, vcs: 'git', sandboxes: [], time: { created: 2, updated: 2000 } },
+      ]),
+    ),
+    listSessions: vi.fn((dir: string) =>
+      Promise.resolve(dir === wt ? [{ id: 's9', title: 'npm test', time: { updated: old } }, ...(sibling ? [{ id: 's10', title: 'a fork', time: { updated: old } }] : [])] : []),
+    ),
+    deleteSession: vi.fn(deleteSession),
+    removeWorktree: vi.fn(() => Promise.resolve({})),
+    listMessages: vi.fn(() => Promise.resolve([])),
+    sessionStatus: vi.fn(() => Promise.resolve({})),
+    listPermissions: vi.fn(() => Promise.resolve([])),
+    listQuestions: vi.fn(() => Promise.resolve([])),
+    abortSession: vi.fn(() => Promise.resolve({})),
+  }
+  const persistRoster = vi.fn()
+  const worktreeSafetyImpl = vi.fn(() => safety)
+  const instance = render(
+    React.createElement(App as any, {
+      server,
+      client,
+      connectEventsImpl: vi.fn(() => ({ done: Promise.resolve(), stop: vi.fn() })),
+      ensureServerImpl: vi.fn(() => Promise.resolve({ ok: true, server })),
+      serverReady: true,
+      roster: { groupBy: 'state', sessions: [{ worktree: wt, id: 's9', addedAt: 1, shell: true }] },
+      persistRoster,
+      persistSeen: vi.fn(),
+      dirExistsImpl: () => true,
+      worktreeSafetyImpl,
+      projectPollMs: 40,
+      onAction: vi.fn(),
+    }),
+  )
+  live.push(instance)
+  await waitFor(() => client.deleteSession.mock.calls.length > 0)
+  return { client, worktreeSafetyImpl, persistRoster, frame: () => stripAnsi(instance.lastFrame() ?? '') }
+}
+const settle = () => new Promise((r) => setTimeout(r, 300)) // several polls
+
+test('an expired shell job takes its worktree with it', async () => {
+  const { client } = await expiredJob()
+  await waitFor(() => client.removeWorktree.mock.calls.length > 0)
+  await settle()
+  expect(client.deleteSession).toHaveBeenCalledTimes(1)
+  expect(client.removeWorktree.mock.calls).toEqual([[wt, repo]])
+})
+
+test('an expired shell job already deleted elsewhere is not retried', async () => {
+  const { client, persistRoster } = await expiredJob({ deleteSession: () => Promise.reject(Object.assign(new Error('404'), { status: 404 })) })
+  await waitFor(() => client.removeWorktree.mock.calls.length > 0)
+  await settle()
+  expect(client.deleteSession).toHaveBeenCalledTimes(1)
+  expect(persistRoster.mock.lastCall![0].sessions).toEqual([])
+})
+
+test('an expired shell job keeps a worktree that holds work or another session', async () => {
+  const dirty = await expiredJob({ safety: { removable: false, reason: 'uncommitted changes' } })
+  await waitFor(() => dirty.frame().includes('kept the worktree — uncommitted changes'))
+  expect(dirty.client.removeWorktree).not.toHaveBeenCalled()
+  const shared = await expiredJob({ sibling: true })
+  await settle()
+  expect(shared.client.removeWorktree).not.toHaveBeenCalled()
+  expect(shared.worktreeSafetyImpl).not.toHaveBeenCalled()
 })
