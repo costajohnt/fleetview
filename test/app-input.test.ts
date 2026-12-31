@@ -1139,33 +1139,46 @@ const thirdSelected = async (roster = {}) => {
   deps.roster = { groupBy: 'state', sessions: ['s1', 's2', 's3'].map((id) => ({ worktree: '/x/alpha', id, addedAt: 1 })), collapsed: [], ...roster }
   const onAction = vi.fn()
   const view = render(React.createElement(App, { ...deps, onAction }))
-  await waitFor(() => view.lastFrame().includes('write docs'))
-  const press = async (key: string) => {
+  // The highlighted row is the only one drawn with a background colour.
+  const selected = (title: string) => view.rawFrame().split('\n').some((l) => l.includes(title) && l.includes('\x1b[48;'))
+  await waitFor(() => selected('fix tests'))
+  // With a title, waits until that row is highlighted: a key sent sooner acts on the old selection.
+  const press = async (key: string, title?: string) => {
     view.stdin.write(key)
-    await new Promise((r) => setTimeout(r, 60))
+    if (title) await waitFor(() => selected(title))
+    else await new Promise((r) => setTimeout(r, 60))
   }
-  await press('\x1B[B')
-  await press('\x1B[B')
+  const clearFilter = async (title: string) => {
+    view.stdin.write('\x1B')
+    await waitFor(() => !view.lastFrame().includes('filtering') && selected(title))
+  }
+  await press('\x1B[B', 'login redirect')
+  await press('\x1B[B', 'write docs')
   const opened = async () => {
     await waitFor(() => onAction.mock.calls.length > 0)
     return onAction.mock.calls[0][0].sessionId
   }
-  return { press, opened, onAction, lastFrame: view.lastFrame }
+  return { press, clearFilter, opened, onAction, lastFrame: view.lastFrame }
 }
 
-test.each(['n:login', 'n:nothing', 's:idle', '\x06'])('clearing the filter %j selects the row that was selected before it', async (filter) => {
-  const { press, opened } = await thirdSelected()
-  await press(filter)
-  await press('\x1B')
+test.each([
+  ['n:login', 'login redirect'],
+  ['n:nothing', undefined], // no match, so no row to wait for
+  ['s:idle', 'fix tests'],
+  ['\x06', 'fix tests'],
+])('clearing the filter %j selects the row that was selected before it', async (filter, match) => {
+  const { press, clearFilter, opened } = await thirdSelected()
+  await press(filter, match)
+  await clearFilter('write docs')
   await press('\x1B[C')
   expect(await opened()).toBe('s3')
 })
 
 test('clearing a filter keeps a row picked with ↑/↓', async () => {
-  const { press, opened } = await thirdSelected()
-  await press('s:idle')
-  await press('\x1B[B')
-  await press('\x1B')
+  const { press, clearFilter, opened } = await thirdSelected()
+  await press('s:idle', 'fix tests')
+  await press('\x1B[B', 'login redirect')
+  await clearFilter('login redirect')
   await press('\x1B[C')
   expect(await opened()).toBe('s2')
 })
@@ -1173,7 +1186,7 @@ test('clearing a filter keeps a row picked with ↑/↓', async () => {
 test('a match opened from a filter stays selected once the filter is cleared', async () => {
   const { press, opened, onAction, lastFrame } = await thirdSelected()
   onAction.mockImplementation(() => Promise.resolve())
-  await press('n:login')
+  await press('n:login', 'login redirect')
   await press('\r')
   expect(await opened()).toBe('s2')
   onAction.mockClear()
