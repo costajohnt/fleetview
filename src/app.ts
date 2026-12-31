@@ -327,7 +327,7 @@ export function App({
     }),
   )
   useEffect(() => discovery.subscribe(rerender), [discovery, rerender])
-  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, processListed, knownWorktrees, projectsListed, listed } = discovery.snapshot()
+  const { offlineProjects, serverDown, projects, pullRequests, seededProjectKeys, cutShort, processListed, knownWorktrees, projectsListed, listed } = discovery.snapshot()
 
   useEffect(() => {
     if (!serverReady || !hasOpencode) return
@@ -375,9 +375,9 @@ export function App({
       try {
         const snapshot = store.snapshot()
         // Without opencode a seeded project is one a dispatch listed, which says nothing about
-        // opencode's own sessions there.
-        const { seededProjectKeys, processListed } = discovery.snapshot()
-        const keys = [...(hasOpencode ? seededProjectKeys : []), ...processListed]
+        // opencode's own sessions there. Nor does a listing cut short, for the sessions it left out.
+        const { seededProjectKeys, cutShort, processListed } = discovery.snapshot()
+        const keys = [...(hasOpencode ? [...seededProjectKeys].filter((k) => !cutShort.has(k)) : []), ...processListed]
         const payload = JSON.stringify([snapshot, keys])
         if (payload === written) return
         skipped = persistSeen(snapshot, keys) === false
@@ -412,6 +412,7 @@ export function App({
     hasOpencode,
     knownSandboxes: knownSandboxes.current,
     seededProjectKeys,
+    cutShort,
     processListed,
     knownWorktrees,
     projectsListed,
