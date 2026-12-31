@@ -133,7 +133,7 @@ export type Discovery = {
   // worktree the dispatch just made locally: in no project record yet, or ever.
   activateBackend: (name: string, directory?: string) => Promise<void>
   // A dispatch's own evidence: the directory listed fine, or failed and is offline.
-  noteSeeded: (worktree: string, list?: { truncated?: boolean }) => void
+  noteSeeded: (worktree: string, list?: ListedSession[] & { truncated?: boolean }) => void
   setOffline: (worktree: string, offline: boolean) => void
 }
 
@@ -193,7 +193,7 @@ export function createDiscovery({
     state = { ...state, ...patch }
     for (const fn of [...listeners]) fn()
   }
-  const noteSeeded = (w: string, list?: { truncated?: boolean }) =>
+  const noteSeeded = (w: string, list?: ListedSession[] & { truncated?: boolean }) =>
     update({ seededProjectKeys: withAdded(state.seededProjectKeys, w), cutShort: list?.truncated ? withAdded(state.cutShort, w) : withDeleted(state.cutShort, w) })
   const noteKnown = (w: string) => update({ knownWorktrees: withAdded(state.knownWorktrees, w) })
   const forgetKnown = (w: string) => update({ knownWorktrees: withDeleted(state.knownWorktrees, w) })
