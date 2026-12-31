@@ -4,7 +4,7 @@ import { waitFor } from './helpers.ts'
 import { pressUntil } from './app-helpers.ts'
 import { render } from 'ink-testing-library'
 import { App } from '../src/app.ts'
-import { SHELL_JOB_TTL_MS } from '../src/use-shell-job-expiry.ts'
+import { SHELL_JOB_TTL_MS, useShellJobExpiry } from '../src/use-shell-job-expiry.ts'
 
 // The TUI half of the worktree-removal guard: ^x^x on the last session in an isolated worktree asks
 // the server to remove it, and a rejection there must be said out loud, not swallowed. Same deps
@@ -179,4 +179,29 @@ test('an expired shell job keeps a worktree that holds work or another session',
   await settle()
   expect(shared.client.removeWorktree).not.toHaveBeenCalled()
   expect(shared.worktreeSafetyImpl).not.toHaveBeenCalled()
+})
+
+// A poll that lands before the roster update has rendered still sees the job. Here it never renders.
+test('an expired shell job is deleted once, even while the roster still shows it', async () => {
+  const job = { worktree: wt, id: 's9', addedAt: 1, shell: true }
+  const row: any = { projectKey: wt, id: 's9', status: 'idle', updatedAt: Date.now() - SHELL_JOB_TTL_MS - 1000 }
+  const client: any = { deleteSession: vi.fn(() => Promise.resolve({})) }
+  const removeWorktreeFor = vi.fn(() => Promise.resolve())
+  const Sweeper = () => {
+    useShellJobExpiry({
+      rosterState: { groupBy: 'state', sessions: [job], collapsed: [] } as any,
+      byProjectSessions: new Map([[wt, [row]]]),
+      client,
+      store: { apply: vi.fn() } as any,
+      projectPollMs: 10,
+      updateRoster: vi.fn(),
+      removeWorktreeFor,
+    })
+    return null
+  }
+  live.push(render(React.createElement(Sweeper)))
+  await waitFor(() => removeWorktreeFor.mock.calls.length > 0)
+  await settle()
+  expect(client.deleteSession).toHaveBeenCalledTimes(1)
+  expect(removeWorktreeFor).toHaveBeenCalledTimes(1)
 })
