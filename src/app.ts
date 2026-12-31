@@ -1000,7 +1000,7 @@ export function App({
     if (parsed.kind === 'empty') return current ? attach(current) : undefined
     // A filter is not a thing to dispatch — ⏎ opens the selected match.
     if (parsed.kind === 'filter') return current ? attach(current) : undefined
-    if (parsed.kind === 'view-command') return runSlashCommand(parsed.command, parsed.args)
+    if (parsed.kind === 'view-command') return runSlashCommand(parsed.command, expandPastes(parsed.args ?? ''))
     if (!hasOpencode && (parsed.kind === 'shell' || parsed.backend === DEFAULT_BACKEND)) {
       return needsOpencode(parsed.kind === 'shell' ? '! shell dispatch' : '@opencode')
     }

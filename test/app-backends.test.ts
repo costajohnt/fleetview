@@ -595,6 +595,27 @@ test('/fork copies the selected session and sends the argument as the fork promp
   )
 })
 
+test('/fork expands pasted text placeholders and preserves newlines in the fork prompt', async () => {
+  const deps = makeDeps()
+  deps.client.forkSession = vi.fn(() => Promise.resolve({ id: 'ses_forked' }))
+  const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  const pasted = 'line 1\nline 2\nline 3\nline 4'
+  stdin.write('/fork look: ')
+  await tick()
+  stdin.write(pasted)
+  await waitFor(() => lastFrame().includes('[Pasted text #1]'))
+  stdin.write('\r')
+  await waitFor(() => deps.client.promptAsync.mock.calls.some((c: any) => c[0] === 'ses_forked'))
+  expect(deps.client.promptAsync).toHaveBeenCalledWith('ses_forked', `look: ${pasted}`, '/x/alpha')
+  expect(deps.persistRoster).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessions: expect.arrayContaining([expect.objectContaining({ id: 'ses_forked', prompt: `look: ${pasted}` })]),
+    }),
+    expect.any(Array),
+  )
+})
+
 test('^t pins the selected session: pinned group on top, bold name, ^t again unpins', async () => {
   const deps = makeDeps()
   const { lastFrame, stdin } = render(React.createElement(App, { ...deps, onAction: vi.fn() }))

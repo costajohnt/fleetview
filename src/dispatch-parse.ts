@@ -111,15 +111,16 @@ export function parseInput(
   if (/^https?:\/\/\S+$/.test(text)) return { kind: 'filter', filter: { url: text } }
 
   if (text.startsWith('/')) {
-    const [word, ...rest] = text.slice(1).split(/\s+/)
+    const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text)
     // A bare `/` names no command; dispatching it would start a session whose entire prompt is a
     // slash.
-    if (!word) return { kind: 'empty' }
-    const isView = VIEW_COMMANDS.has(word) && !(rest.length && NO_ARG_VIEW_COMMANDS.has(word))
+    if (!match) return { kind: 'empty' }
+    const [, word, args = ''] = match
+    const isView = VIEW_COMMANDS.has(word) && !(args.length > 0 && NO_ARG_VIEW_COMMANDS.has(word))
     return {
       kind: isView ? 'view-command' : 'command',
       command: word,
-      args: rest.join(' '),
+      args,
     }
   }
 
