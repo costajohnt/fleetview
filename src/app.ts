@@ -887,6 +887,7 @@ export function App({
     attached,
     permissionFit,
     watchShell,
+    tell,
   })
 
   // #113.4: only for a finished session in its own worktree — a session still working has commits

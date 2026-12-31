@@ -5,6 +5,7 @@ import { parseMouseEvents } from './ui/mouse.ts'
 import { questionOptions, severalQuestions, suggestedReply, approvalProblem, type PermissionFit } from './ui/peek.ts'
 import { DEFAULT_BACKEND } from './backends/index.ts'
 import { STILL_WORKING } from './backends/ps.ts'
+import { httpStatus, isRecord } from './types.ts'
 import type { AttachTarget, Backend, OpencodeMessage, SeedChain } from './types.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterLine, RosterSession } from './ui/view-types.ts'
@@ -34,6 +35,17 @@ function useRepeatGuard(target: RosterSession | null, id: string | undefined) {
   }
 }
 
+// Why a reply that failed must not be saved for a retry, or null when the server can't be reached and it
+// should be. A refusal (400, 404) would be refused again on every poll. A request that timed out has been
+// read, so sending it again could prompt twice. A 401 is saved: fleetview withholds the password until it
+// has re-checked a server it lost the connection to (opencode/request.ts).
+const whyNotSaved = (e: unknown): string | null => {
+  if (e instanceof Error && e.name === 'TimeoutError') return 'no answer in time, so it may have been sent'
+  const status = httpStatus(e)
+  if (status === undefined || status === 401) return null
+  return `refused: ${(isRecord(e) && typeof e.detail === 'string' && e.detail) || status}`
+}
+
 export function usePeek({
   store,
   navRows,
@@ -55,6 +67,7 @@ export function usePeek({
   // #253: written by Peek on each render. Until it names this request as fully shown, y/a refuse.
   permissionFit = { current: { fits: false, always: false } },
   watchShell,
+  tell,
 }: {
   store: SessionStore
   navRows: RosterLine[]
@@ -71,6 +84,7 @@ export function usePeek({
   backendRegistry: Record<string, Backend>
   permissionFit?: { current: PermissionFit }
   watchShell: (running: Promise<unknown> | undefined, projectKey: string, id: string, command: string, failed?: () => void) => void
+  tell: (line: string) => void
 }) {
   // "Undeliverable replies are saved and sent when the session's process starts again." Keyed by
   // `${projectKey}:${id}` so a saved reply follows its session and nothing else. Replies prefixed
@@ -190,6 +204,8 @@ export function usePeek({
       // A backend that doesn't declare saved replies (a process backend refusing a resume) gets the
       // failure reported rather than a silent retry on every poll.
       if (external) return setPeekError({ id: row.id, message: `couldn't send — ${backend.name} refused the resume` })
+      const lost = whyNotSaved(e)
+      if (lost) return setPeekError({ id: row.id, message: `couldn't send — ${lost}` })
       savedReplies.current.set(key, { body, backend: backend.name })
       setPeekError({ id: row.id, message: "couldn't send — saved for when it's reachable" })
       rerender()
@@ -199,7 +215,7 @@ export function usePeek({
   // Retried on the project poll rather than on a reachability signal. Waiting for one meant waiting
   // for `offlineProjects` to change, which a failed reply never does — so the queue sat there until
   // something unrelated happened. Just trying again on a timer is simpler and self-correcting: a
-  // send that fails goes straight back in the queue for the next tick.
+  // send that can't reach the server goes straight back in the queue for the next tick.
   const flushSavedReplies = useRef(() => {})
   flushSavedReplies.current = () => {
     for (const [key, saved] of [...savedReplies.current]) {
@@ -213,14 +229,20 @@ export function usePeek({
       // gone from the registry is a failed send: the reply stays queued.
       ;(backend ? backend.prompt(id, saved.body, projectKey) : Promise.reject(new Error(`no ${saved.backend} backend`)))
         .then(() => rerender())
-        .catch(() => {
+        .catch((e: unknown) => {
           // Compare-and-swap: only re-queue when the slot is still empty AND no send for this key
           // succeeded since the flush started (M15). The user can type a new reply while this send
           // is in flight — an unconditional re-add would overwrite it with the stale body — and a
           // direct sendReply success leaves the slot empty, so without the epoch check a failed
           // flush would resurrect a reply the user already superseded.
           if (!savedReplies.current.has(key) && (replyEpochs.current.get(key) ?? 0) === epoch) {
-            savedReplies.current.set(key, saved)
+            const lost = whyNotSaved(e)
+            if (!lost) savedReplies.current.set(key, saved)
+            else {
+              // Both, as a failed `!` does: the panel for a peek still open here, the notice for any other.
+              setPeekError({ id, message: `couldn't send the saved reply — ${lost}` })
+              tell(`couldn't send the saved reply to "${store.get(projectKey, id)?.title ?? id}": ${lost}`)
+            }
           }
           rerender()
         })
@@ -319,8 +341,8 @@ export function usePeek({
         const sessRows = navRows.flatMap((r) => (r.type === 'session' ? [r] : []))
         const cur = sessRows.findIndex((r) => r.key === selectedKey)
         const base = cur >= 0 ? cur : 0
-        const i = key.upArrow ? Math.max(0, base - 1) : Math.min(sessRows.length - 1, base + 1)
-        const nr = sessRows[i]
+        // Past gone rows, which space refuses too: a reply there goes to a session that doesn't exist.
+        const nr = key.upArrow ? sessRows.slice(0, base).findLast((r) => !r.session.ghost) : sessRows.slice(base + 1).find((r) => !r.session.ghost)
         if (nr) {
           setSelectedKey(nr.key)
           setPeekTarget(nr.session)

@@ -145,6 +145,48 @@ test('a reply that cannot be delivered is saved, said so, and sent when it becom
   await waitFor(() => !lastFrame().includes('saved — will send'))
 })
 
+// #385: a refusal is an answer, and it would be the same one on every poll.
+test.each([
+  ['a refusal', Object.assign(new Error('POST → 400'), { status: 400, detail: 'bad model' }), "couldn't send — refused: bad model"],
+  ['a timeout', Object.assign(new Error('timed out'), { name: 'TimeoutError' }), "couldn't send — no answer in time, so it may have been sent"],
+])('%s is reported and never retried', async (_name, error, said) => {
+  const deps = makeDeps()
+  deps.client.promptAsync = vi.fn(() => Promise.reject(error))
+  const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, onAction: vi.fn(), projectPollMs: 40 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write(SPACE)
+  await waitFor(() => lastFrame().includes('reply · ! runs a shell command'))
+  stdin.write('try again')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes(said))
+  expect(lastFrame()).not.toContain('saved')
+  await new Promise((r) => setTimeout(r, 300)) // several polls
+  expect(deps.client.promptAsync).toHaveBeenCalledTimes(1)
+})
+
+test('a saved reply the server then refuses is dropped, and said so', async () => {
+  const deps = makeDeps()
+  let error: Error = new Error('down')
+  deps.client.promptAsync = vi.fn(() => Promise.reject(error))
+  const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, onAction: vi.fn(), projectPollMs: 40 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  stdin.write(SPACE)
+  await waitFor(() => lastFrame().includes('reply · ! runs a shell command'))
+  stdin.write('try again')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => lastFrame().includes("couldn't send — saved"))
+  error = Object.assign(new Error('POST → 404'), { status: 404, detail: 'no such session' })
+  await waitFor(() => lastFrame().includes("couldn't send the saved reply — refused: no such session"), 4000)
+  expect(lastFrame()).not.toContain('saved — will send')
+  const calls = deps.client.promptAsync.mock.calls.length
+  await new Promise((r) => setTimeout(r, 300))
+  expect(deps.client.promptAsync).toHaveBeenCalledTimes(calls)
+  stdin.write('\x1b')
+  await waitFor(() => lastFrame().includes('couldn\'t send the saved reply to "fix tests": refused: no such session'))
+})
+
 // A shell command that arrives minutes later is a different instruction than the one that was meant.
 test('a shell reply that fails is reported and never queued', async () => {
   const deps = makeDeps()
@@ -377,4 +419,25 @@ test('a refetch that fails keeps the transcript already on screen', async () => 
   await tick()
   expect(lastFrame()).toContain('first answer')
   expect(lastFrame()).not.toContain("couldn't load messages")
+})
+
+// #385: space refuses a gone row, so the arrows must not land on one either.
+test('the arrows in peek skip a gone row', async () => {
+  const deps = makeDeps()
+  deps.roster = { ...deps.roster, sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1 }, { worktree: '/x/alpha', id: 'dead', addedAt: 2, prompt: 'dead work' }] }
+  const { lastFrame, stdin } = render(React.createElement(App as any, { ...deps, onAction: vi.fn() }))
+  await waitFor(() => lastFrame().includes('fix tests') && lastFrame().includes('dead work'))
+  stdin.write(SPACE)
+  await waitFor(() => lastFrame().includes('reply · ! runs a shell command'))
+  stdin.write('\x1b[B')
+  await tick()
+  stdin.write('\x1b[A')
+  await tick()
+  stdin.write('\x1b[B')
+  await tick()
+  stdin.write('hello')
+  await tick()
+  stdin.write('\r')
+  await waitFor(() => deps.client.promptAsync.mock.calls.length > 0)
+  expect(deps.client.promptAsync).toHaveBeenCalledWith('s1', 'hello', '/x/alpha')
 })
