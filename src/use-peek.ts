@@ -241,7 +241,7 @@ export function usePeek({
             else {
               // Both, as a failed `!` does: the panel for a peek still open here, the notice for any other.
               setPeekError({ id, message: `couldn't send the saved reply — ${lost}` })
-              tell(`couldn't send the saved reply to "${store.get(projectKey, id)?.title ?? id}": ${lost}`)
+              tell(`couldn't send the saved reply to "${store.get(projectKey, id)?.title || id}": ${lost}`)
             }
           }
           rerender()
