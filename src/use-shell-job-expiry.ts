@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { FINISHED_STATUSES } from './session-store.ts'
 import { withMember, withoutMember, type Roster, type RosterSession as RosterMember } from './roster-store.ts'
+import { httpStatus } from './types.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterClient } from './backends/opencode/client.ts'
 import type { RosterSession } from './ui/view-types.ts'
@@ -34,7 +35,7 @@ export function expiredShellJobs(
 // session is deleted (a job's output is ephemeral by contract; `fleetview logs` reads it before
 // the window closes) and the row goes with it. In-flight guard: the effect runs per render and
 // a delete takes longer than one. Keyed to "not before" times: Infinity while a delete is in
-// flight, and after a failure the next project poll (M13) — the rollback re-renders, which re-runs
+// flight and after one that worked, and after a failure the next project poll (M13) — the rollback re-renders, which re-runs
 // this effect, so clearing the key on failure retried a persistently failing delete in a tight
 // loop of HTTP calls and roster rewrites.
 export function useShellJobExpiry({
@@ -44,6 +45,7 @@ export function useShellJobExpiry({
   store,
   projectPollMs,
   updateRoster,
+  removeWorktreeFor,
 }: {
   rosterState: Roster
   byProjectSessions: Map<string, RosterSession[]>
@@ -51,6 +53,8 @@ export function useShellJobExpiry({
   store: SessionStore
   projectPollMs: number
   updateRoster: (updater: (prev: Roster) => Roster) => void
+  // ^x^x's worktree removal, with its safety check: nothing leads back to the worktree afterwards.
+  removeWorktreeFor: (worktree: string, deletedId: string) => Promise<void>
 }) {
   const cleaningJobs = useRef(new Map<string, number>())
   // Run on every render (a status change) and on the project poll's interval: an idle roster no
@@ -70,16 +74,20 @@ export function useShellJobExpiry({
       ;(async () => {
         try {
           updateRoster((prev) => withoutMember(prev, m.worktree, m.id))
-          await client.deleteSession(m.id, m.worktree)
+          await client.deleteSession(m.id, m.worktree).catch((e: unknown) => {
+            if (httpStatus(e) !== 404) throw e // 404: already gone, which is what was asked for
+          })
           store.apply(m.worktree, { type: 'session.deleted', properties: { info: { id: m.id } } })
-          cleaningJobs.current.delete(key)
+          // The key stays: a poll can sweep again before the roster without this job has rendered.
         } catch {
           cleaningJobs.current.set(key, Date.now() + projectPollMs)
           // Put it back: a failed delete must not orphan a running server-side session invisibly.
           // The whole member, not a `{ shell: true }` stand-in — same reason as deleteGroup's
           // rollback: a rebuilt member loses the row's pin, rank and prompt.
           updateRoster((prev) => withMember(prev, m.worktree, m.id, m))
+          return
         }
+        await removeWorktreeFor(m.worktree, m.id)
       })()
     }
   }

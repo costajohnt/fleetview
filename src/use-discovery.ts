@@ -64,6 +64,8 @@ export type DiscoverySnapshot = {
   seededProjectKeys: ReadonlySet<string>
   // The same for the process backends: listedKey of each directory one has listed.
   processListed: ReadonlySet<string>
+  // Worktrees whose last opencode listing stopped at the page cap: a session absent from it may exist.
+  cutShort: ReadonlySet<string>
   // Worktrees already handed to seedAndStream: the poll's new-vs-repeat gate, and (#43) the
   // just-dispatched window the ghost arm must not judge.
   knownWorktrees: ReadonlySet<string>
@@ -131,7 +133,7 @@ export type Discovery = {
   // worktree the dispatch just made locally: in no project record yet, or ever.
   activateBackend: (name: string, directory?: string) => Promise<void>
   // A dispatch's own evidence: the directory listed fine, or failed and is offline.
-  noteSeeded: (worktree: string) => void
+  noteSeeded: (worktree: string, list?: ListedSession[] & { truncated?: boolean }) => void
   setOffline: (worktree: string, offline: boolean) => void
 }
 
@@ -177,6 +179,7 @@ export function createDiscovery({
     offlineProjects: new Set(),
     pullRequests: { byBranch: new Map(), branches: new Map(), reasons: new Map() },
     seededProjectKeys: new Set(),
+    cutShort: new Set(),
     processListed: new Set(),
     knownWorktrees: new Set(),
     projectsListed: false,
@@ -190,7 +193,8 @@ export function createDiscovery({
     state = { ...state, ...patch }
     for (const fn of [...listeners]) fn()
   }
-  const noteSeeded = (w: string) => update({ seededProjectKeys: withAdded(state.seededProjectKeys, w) })
+  const noteSeeded = (w: string, list?: ListedSession[] & { truncated?: boolean }) =>
+    update({ seededProjectKeys: withAdded(state.seededProjectKeys, w), cutShort: list?.truncated ? withAdded(state.cutShort, w) : withDeleted(state.cutShort, w) })
   const noteKnown = (w: string) => update({ knownWorktrees: withAdded(state.knownWorktrees, w) })
   const forgetKnown = (w: string) => update({ knownWorktrees: withDeleted(state.knownWorktrees, w) })
   const setOffline = (w: string, offline: boolean) =>
@@ -284,7 +288,7 @@ export function createDiscovery({
         const list = await client.listSessions(worktree)
         listed = list
         if (cancelled) return { permissions: false, questions: false }
-        noteSeeded(worktree)
+        noteSeeded(worktree, list)
         // The one reconcileListing caller, because it is the one chainSeed serializes per worktree —
         // so a stale listing can never land after a newer one and delete what the newer one just
         // saw. Every other listing goes through setSessions, which never retires.
@@ -332,7 +336,7 @@ export function createDiscovery({
     try {
       const sessions = await client.listSessions(worktree)
       if (cancelled) return
-      noteSeeded(worktree)
+      noteSeeded(worktree, sessions)
       store.setSessions(worktree, sessions, seen)
       const conn = connectEventsImpl(
         { ...server, directory: worktree },
@@ -359,7 +363,7 @@ export function createDiscovery({
             client
               .listSessions(directory)
               .then((list) => {
-                noteSeeded(directory)
+                noteSeeded(directory, list)
                 store.setSessions(directory, list, seen)
                 chainSeed(directory)
               })
