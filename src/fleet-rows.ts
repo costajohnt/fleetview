@@ -5,6 +5,7 @@ import { rememberSandboxes, isRootProject, displayProject, isSandbox } from './w
 import { listedKey } from './seen-store.ts'
 import { asNumber, asString } from './types.ts'
 import type { Project, PullRequest } from './types.ts'
+import { memberTitle } from './session-store.ts'
 import type { SessionStore } from './session-store.ts'
 import type { RosterSession } from './ui/view-types.ts'
 
@@ -26,6 +27,7 @@ export function fleetRows({
   hasOpencode,
   knownSandboxes,
   seededProjectKeys,
+  cutShort,
   processListed,
   knownWorktrees,
   projectsListed,
@@ -39,6 +41,7 @@ export function fleetRows({
   hasOpencode: boolean
   knownSandboxes: Map<string, string>
   seededProjectKeys: ReadonlySet<string>
+  cutShort: ReadonlySet<string>
   processListed: ReadonlySet<string>
   knownWorktrees: ReadonlySet<string>
   projectsListed: boolean
@@ -77,7 +80,9 @@ export function fleetRows({
         // `backend` is only ever set for a row that isn't opencode's — absent is the default, so an
         // opencode-only roster carries no new field and nothing downstream changes shape.
         // `rank` is a roster-member field off the JSON file, so it is narrowed like every other one.
-        return { ...s, prs: prsFor(s.projectKey), pinned: Boolean(m?.pinned), rank: asNumber(m?.rank), ...(s.origin ? { backend: s.origin } : {}) }
+        // A session its CLI has not named shows the prompt it was dispatched with, else its id.
+        const title = s.title || memberTitle('', { prompt: m?.prompt }) || s.id
+        return { ...s, title, prs: prsFor(s.projectKey), pinned: Boolean(m?.pinned), rank: asNumber(m?.rank), ...(s.origin ? { backend: s.origin } : {}) }
       }),
     ]),
   )
@@ -140,7 +145,8 @@ export function fleetRows({
     }
     // Without opencode its members are unreachable, not gone: ghosting them would invite a ^x that
     // drops a membership the next run with opencode still wants.
-    return hasOpencode && !offlineProjects.has(m.worktree) && (seededProjectKeys.has(m.worktree) || vanishedProject(m.worktree))
+    // A listing cut short proves nothing about a session missing from it.
+    return hasOpencode && !offlineProjects.has(m.worktree) && !cutShort.has(m.worktree) && (seededProjectKeys.has(m.worktree) || vanishedProject(m.worktree))
   }
   const ghostMembers = rosterState.sessions
     .filter(isGone)

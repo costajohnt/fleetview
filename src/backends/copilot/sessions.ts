@@ -141,8 +141,8 @@ export function sessionsIn(scan: CopilotScan, directories: string[]): Map<string
         id: workspace.id,
         directory,
         // Copilot names an unnamed session after its first prompt, which is what the roster wants to
-        // show; the id is the fallback because a titleless row is unidentifiable.
-        title: workspace.name || workspace.id,
+        // show. Until then it is empty, and the row shows the dispatch prompt or the id (fleet-rows).
+        title: workspace.name || '',
         running,
         time: { created: ms(workspace.created_at), updated: ms(workspace.updated_at) },
       })

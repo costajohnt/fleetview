@@ -101,6 +101,18 @@ test('rm stops a live run before it removes the row and the worktree', async () 
   expect(h.codes).toEqual([])
 })
 
+// #387: an older roster entry records no repository, but the worktree itself says which one it is.
+test('rm removes a worktree whose member records no repository', async () => {
+  const h = await liveRun(':')
+  const deps = h.deps()
+  const roster = JSON.parse(readFileSync(deps.rosterFile, 'utf8'))
+  delete roster.sessions[0].repo
+  writeFileSync(deps.rosterFile, JSON.stringify(roster))
+  await runRm({ command: 'rm', id: ID }, deps)
+  expect(existsSync(h.dir)).toBe(false)
+  expect(h.out).toEqual([`stopped ${ID}`, `removed ${ID} and its worktree`])
+})
+
 // The run writes a file on its way out: the worktree is only judged once it has exited.
 test('rm waits for a run that is still exiting, and keeps what it wrote', async () => {
   const h = await liveRun('sleep 0.6; echo late > late.txt')

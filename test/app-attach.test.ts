@@ -223,6 +223,22 @@ test('#34: a member whose session is gone renders a selectable row and ^x drops 
   expect(deps.client.deleteSession).not.toHaveBeenCalled()
 })
 
+// #386: a 2.x listing that stops at the page cap leaves out old sessions that still exist.
+test('a member missing from a listing that was cut short is not shown as gone, and keeps its seen entry', async () => {
+  const deps = makeDeps()
+  deps.roster = { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'old1', addedAt: 1, prompt: 'an old session' }, { worktree: '/x/alpha', id: 's1', addedAt: 2 }] }
+  let truncated = true
+  deps.client.listSessions = vi.fn(() => Promise.resolve(Object.assign([{ id: 's1', title: 'fix tests', time: { updated: Date.now() } }], truncated ? { truncated } : {})))
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), projectPollMs: 40, resyncMs: 40 }))
+  await waitFor(() => lastFrame().includes('fix tests'))
+  await waitFor(() => deps.persistSeen.mock.calls.length > 0, 3000)
+  expect(lastFrame()).not.toContain('an old session')
+  expect(deps.persistSeen.mock.lastCall![1]).not.toContain('/x/alpha')
+  // The next full listing does say so.
+  truncated = false
+  await waitFor(() => lastFrame().includes('∙ an old session'), 3000)
+})
+
 // F1's offline protection is load-bearing and the ghost row must not weaken it: a project whose
 // stream is down has members that are coming back, and eating them on a dropped connection would
 // be far worse than the bug being fixed.

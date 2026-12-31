@@ -746,6 +746,25 @@ test('@backend routes the dispatch to that backend, never to the opencode client
   expect(deps.client.createSession).not.toHaveBeenCalled()
 })
 
+// #386: only opencode's own listing says anything about opencode's sessions in the directory.
+test('a claude dispatch does not make a live opencode member there read as gone', async () => {
+  const deps = makeDeps()
+  deps.roster = { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 's1', addedAt: 1, prompt: 'opencode work' }] }
+  deps.client.listSessions = vi.fn(() => Promise.reject(new Error('down')))
+  const claude = fakeBackend('claude', {}, [claudeRow('claude-9', 'do a thing')])
+  const frames: string[] = []
+  const { stdin, lastFrame } = render(
+    React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), claude }, initialBackend: 'claude', projectPollMs: 60_000 }),
+  )
+  await waitFor(() => deps.client.listSessions.mock.calls.length > 0)
+  await typeText(stdin, lastFrame, 'do a thing')
+  stdin.write('\r')
+  await waitFor(() => claude.dispatch.mock.calls.length > 0)
+  await waitFor(() => (frames.push(lastFrame()), deps.persistSeen.mock.calls.length > 0), 3000)
+  expect(frames.some((f) => f.includes('∙ opencode work'))).toBe(false)
+  expect(deps.persistSeen.mock.lastCall![1]).not.toContain('/x/alpha')
+})
+
 // Audit 2026-11-07 H1: a process backend's headless run can't be attached to while it works, so
 // alt+enter must not attach (it would be refused) and must not leave the selection on the old row,
 // where the "^x to stop it" advice would stop the wrong session. It selects the new row instead.
@@ -2020,4 +2039,14 @@ test('peek never shows one session the merge-back command of another', async () 
   await tick()
   expect(lastFrame()).toContain("merge 'fleetview/one'")
   expect(asked).toEqual([wts[0], wts[1], wts[0]])
+})
+
+// #387: after a restart the dispatch prompt lives only on the roster member.
+test('an unnamed copilot session shows its dispatch prompt, or its id when it has none', async () => {
+  const deps = makeDeps()
+  deps.roster = { groupBy: 'state', sessions: [{ worktree: '/x/alpha', id: 'k1', addedAt: 1, backend: 'copilot', prompt: 'tidy the docs' }, { worktree: '/x/alpha', id: 'k2-by-hand', addedAt: 2, backend: 'copilot' }] }
+  const row = (id: string) => ({ id, title: '', directory: '/x/alpha', running: false, time: { created: 1, updated: Date.now() } })
+  const copilot = fakeBackend('copilot', {}, [row('k1'), row('k2-by-hand')])
+  const { lastFrame } = render(React.createElement(App, { ...deps, onAction: vi.fn(), backends: { opencode: opencodeStub(deps), copilot } }))
+  await waitFor(() => lastFrame().includes('tidy the docs') && lastFrame().includes('k2-by-hand'))
 })

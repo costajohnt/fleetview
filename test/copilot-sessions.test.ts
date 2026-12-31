@@ -117,8 +117,8 @@ test('a session directory without metadata is skipped rather than crashing the l
   expect(listSessions('/repo/alpha', stateDir).map((s) => s.id)).toEqual(['good'])
 })
 
-test('a session copilot never named falls back to its id', () => {
+test('a session copilot never named has no title, so its prompt or id can stand in', () => {
   const stateDir = tmp()
   writeSession(stateDir, 'unnamed', 'id: unnamed\ncwd: /repo/alpha\nname:\n')
-  expect(listSessions('/repo/alpha', stateDir)[0].title).toBe('unnamed')
+  expect(listSessions('/repo/alpha', stateDir)[0].title).toBe('')
 })
